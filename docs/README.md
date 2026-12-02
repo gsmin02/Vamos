@@ -33,7 +33,7 @@
 - [ ] SQLAlchemy 연결과 세션, 설정의 `DATABASE_URL` 사용 (NFR-009)
 - [ ] 데이터 모델: User, Trip, TripMember, SharedItem, Place, Candidate, Vote (13.2)
 - [ ] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), SharedItem(trip_id, client_request_id), 버리지 않은 SharedItem(trip_id, normalized_url), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016, NFR-002)
-- [ ] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용
+- [ ] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용, DB 드라이버와 마이그레이션 방식 결정 기록
 - [ ] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
 
 ### S-02 공통 오류 형식과 기기 인증 `server`
@@ -252,7 +252,7 @@
 
 ### X-01 AI로 다시 찾기 `server`
 
-- [ ] LLM 단서 추출 어댑터(구조화 출력)와 `?mode=ai` (FR-007)
+- [ ] LLM 단서 추출 어댑터(구조화 출력)와 `?mode=ai`, 모델과 호출 비용 결정 기록 (FR-007)
 - [ ] 예외: 스키마 불일치·거부·8초 초과·결과 없음이면 공유 항목을 바꾸지 않고 422 `AI_NO_RESULT`, 규칙 기반 결과 유지 (TC-19, NFR-001)
 - [ ] LLM에는 단서 추출에 필요한 텍스트만 보내고 닉네임·토큰은 보내지 않음 (16.2)
 

@@ -85,6 +85,7 @@ Should(M5)는 Must(M1~M3)가 끝난 뒤 시작한다(설계서 R7). FR-020(Could
 | `README.md` | 실행 방법이 바뀐 단위(A-01, O-01 등)가 해당 절만 고친다 |
 | `docs/README.md` | 자기 단위의 체크박스만 고친다 |
 | `docs/api.md` | 계약을 바꿀 때만 고친다(api.md 10장) |
+| `docs/decisions.md` | 결정을 남기는 단위(미결 항목을 정하는 S-01, O-01, R-04, A-04, Q-01, X-01, X-05 등)가 요약 표 한 행과 본문 한 절을 더한다. 번호는 병합 순서로 정한다. 나중에 병합하는 단위가 충돌을 풀 때 다음 번호로 바꾸고, 그 번호를 쓴 자기 문서도 같이 고친다 |
 | `docs/test-matrix.md` | Q-02가 만든다. TC-19 행은 X-01의 테스트를 적는다. X-01이 먼저 병합되면 Q-02가, 나중이면 X-01이 채운다 |
 
 ### 3.4 앱 화면 경로
@@ -183,6 +184,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
   - 제약 위반이 DB 오류가 되는 테스트가 있다: 같은 여행방·장소의 후보 2개, 같은 후보·사용자의 의사 2개, HARD인데 hard_reason 없음, 같은 여행방 닉네임 중복, 같은 여행방·`client_request_id`의 공유 항목 2개, 같은 여행방에서 버리지 않은 같은 정규화 링크 2개.
   - 정규화 링크 제약은 DISCARDED를 뺀 부분 유니크 인덱스다. 버린 항목과 같은 링크는 다시 저장할 수 있다.
   - 테스트는 매번 빈 DB에서 시작한다.
+  - DB 드라이버와 마이그레이션 세부를 decisions.md에 기록한다(미결 항목).
   - CI에 PostgreSQL 서비스 컨테이너로 같은 테스트를 도는 작업이 있다.
 
 #### S-02 공통 오류 형식과 기기 인증
@@ -329,7 +331,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 
 - 목표: 장소 검색을 인터페이스 뒤에 두고 fake와 Kakao Local 구현을 만든다.
 - 요구사항: FR-004, FR-011, NFR-004, NFR-008, NFR-009, TC-01, TC-13, 13.3
-- 파일: `adapters/place_search.py`, `adapters/kakao_local.py`, `adapters/fake_place_search.py`, `core/config.py`, `server/tests/test_place_search.py`
+- 파일: `adapters/place_search.py`, `adapters/kakao_local.py`, `adapters/fake_place_search.py`, `core/config.py`, `server/.env.example`, `server/tests/test_place_search.py`
 - 의존: P0
 - 키·기기: 실제 호출에는 `KAKAO_REST_API_KEY`가 필요하다.
 - 키·기기 없이 검증: Kakao 응답 형식의 고정 데이터를 모킹한 전송 계층으로 돌려준다. fake 구현은 고정 데이터로 결정적인 결과를 낸다.
@@ -608,6 +610,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
   - LLM에는 단서 추출에 필요한 텍스트만 보내고 닉네임·토큰은 보내지 않는다.
   - 링크 설명은 캐시에 없으므로 필요하면 링크를 다시 조회한다. LLM 호출은 Q-01의 호출 로그 형식으로 남긴다(D26).
   - 비정형 캡션 세트로 규칙 기반과 정확도를 비교한 표를 남긴다(키가 있을 때).
+  - 사용할 LLM 모델과 호출 비용을 decisions.md에 기록한다. 호출량과 비용은 키가 있을 때 측정한다(설계서 9.4, 미결 항목).
 
 #### X-02 스크린샷 글자 인식
 
