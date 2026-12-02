@@ -45,6 +45,7 @@
 - `message`: 사용자에게 그대로 보여 줘도 되는 한국어 문장이다.
 - `field`: 입력값 오류일 때 문제가 된 요청 필드 이름이다. 그 밖에는 `null`이다.
 - 429 응답에는 `Retry-After` 헤더(초)를 붙인다.
+- 호출 제한은 외부 API를 부를 수 있는 요청(해석, 재검색, 확정, 스크린샷)을 합쳐 사용자당 분당 20회다(NFR-008, D26). 제한에 걸린 요청은 공유 항목을 바꾸지 않는다.
 
 | 코드 | HTTP | 의미 | 메시지 예 | 앱 처리 | 출처 |
 |---|---|---|---|---|---|
@@ -63,7 +64,7 @@
 | `CANDIDATE_LOCKED` | 409 | 확정된 후보의 의사 변경 | 확정된 후보는 의사를 바꿀 수 없어요. | 잠금 표시 | 설계서 |
 | `INVALID_STATE` | 409 | 지금 상태에서 할 수 없는 동작(8장) | 이미 처리된 항목이에요. | 새로고침 | 추가(D15) |
 | `INVITE_EXPIRED` | 410 | 만료·재발급·없는 초대 토큰 | 만료된 초대예요. | 방장에게 재요청 안내 | 설계서 |
-| `RATE_LIMITED` | 429 | 해석·검색 요청 한도 초과 | 잠시 후 다시 시도해 주세요. | `Retry-After` 뒤 재시도 | 설계서 |
+| `RATE_LIMITED` | 429 | 해석·재검색·확정·스크린샷 요청 한도 초과 | 잠시 후 다시 시도해 주세요. | `Retry-After` 뒤 재시도 | 설계서 |
 | `INTERNAL_ERROR` | 500 | 예상하지 못한 서버 오류 | 잠시 후 다시 시도해 주세요. | 재시도 | 추가(D15) |
 | `EXTERNAL_UNAVAILABLE` | 503 | 재검색·확정 중 외부 API 장애 | 지금은 장소를 찾을 수 없어요. 나중에 다시 시도해 주세요. | 나중에 다시 | 설계서 |
 
@@ -607,7 +608,7 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 
 허용 상태: NEEDS_CONFIRMATION. 확정 후 공유 항목은 CONFIRMED다.
 
-오류: 422 `INVALID_CATEGORY`, 422 `INVALID_INPUT`, 422 `PLACE_NOT_FOUND`, 503 `EXTERNAL_UNAVAILABLE`, 409 `INVALID_STATE`, 404, 403.
+오류: 422 `INVALID_CATEGORY`, 422 `INVALID_INPUT`, 422 `PLACE_NOT_FOUND`, 503 `EXTERNAL_UNAVAILABLE`, 429 `RATE_LIMITED`, 409 `INVALID_STATE`, 404, 403.
 
 ### 7.16 `GET /v1/trips/{trip_id}/candidates`
 
