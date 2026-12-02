@@ -1,6 +1,18 @@
 import pytest
 
-from vamos.resolver.source_parser import detect_source_type, find_first_url, normalize_url
+from vamos.resolver.source_parser import (
+    InvalidUrlError,
+    detect_source_type,
+    find_first_url,
+    normalize_url,
+    validate_url,
+)
+
+LINK_PREFIX = "https://example.com/"
+
+
+def _link_of_length(length: int, filler: str = "a") -> str:
+    return LINK_PREFIX + filler * (length - len(LINK_PREFIX))
 
 
 @pytest.mark.parametrize(
@@ -333,3 +345,102 @@ def test_normalize_url_treats_variants_as_same_link(first: str, second: str) -> 
 )
 def test_normalize_url_keeps_different_links_apart(first: str, second: str) -> None:
     assert normalize_url(first) != normalize_url(second)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        pytest.param(
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            id="https",
+        ),
+        pytest.param("http://example.com", "http://example.com", id="http-without-path"),
+        pytest.param(
+            "  https://naver.me/5AbCdEfG\n",
+            "https://naver.me/5AbCdEfG",
+            id="strips-surrounding-whitespace",
+        ),
+        pytest.param(
+            "https://namu.wiki/w/해운대",
+            "https://namu.wiki/w/해운대",
+            id="non-ascii-path",
+        ),
+    ],
+)
+def test_validate_url_returns_link(url: str, expected: str) -> None:
+    assert validate_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("hello", id="not-a-link-tc11"),
+        pytest.param("", id="empty"),
+        pytest.param("   ", id="blank"),
+        pytest.param("ftp://example.com/menu.pdf", id="ftp-scheme"),
+        pytest.param("javascript:alert(1)", id="javascript-scheme"),
+        pytest.param("www.instagram.com/p/C1a2B3c4D5e/", id="no-scheme"),
+        pytest.param("//example.com/cafe", id="scheme-relative"),
+        pytest.param("http://", id="no-host"),
+        pytest.param("https:///cafe", id="empty-host"),
+        pytest.param("https:example.com", id="no-slashes"),
+        pytest.param("https://naver.me/5AbCdEfG 여기 맛집", id="whitespace-inside"),
+        pytest.param("https://example.com/\x00cafe", id="control-character"),
+        pytest.param("http://example.com:99999/cafe", id="port-out-of-range"),
+        pytest.param("http://example.com:abc/cafe", id="port-not-number"),
+        pytest.param("http://[::1/cafe", id="broken-ipv6-host"),
+    ],
+)
+def test_validate_url_rejects_non_http_link(url: str) -> None:
+    with pytest.raises(InvalidUrlError):
+        validate_url(url)
+
+
+@pytest.mark.parametrize(
+    "filler",
+    [pytest.param("a", id="ascii"), pytest.param("가", id="hangul-code-points")],
+)
+def test_validate_url_accepts_up_to_2048_characters(filler: str) -> None:
+    link = _link_of_length(2048, filler)
+
+    assert validate_url(link) == link
+
+
+@pytest.mark.parametrize(
+    "filler",
+    [pytest.param("a", id="ascii"), pytest.param("가", id="hangul-code-points")],
+)
+def test_validate_url_rejects_over_2048_characters(filler: str) -> None:
+    with pytest.raises(InvalidUrlError):
+        validate_url(_link_of_length(2049, filler))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            f"{_link_of_length(2049)} https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="skips-over-2048",
+        ),
+        pytest.param(
+            f"{_link_of_length(2048)} https://naver.me/5AbCdEfG",
+            _link_of_length(2048),
+            id="keeps-2048",
+        ),
+        pytest.param(
+            "https://... 그리고 https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="skips-host-less",
+        ),
+        pytest.param(
+            "http://example.com:99999/cafe https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="skips-bad-port",
+        ),
+        pytest.param(_link_of_length(2049), None, id="none-when-only-invalid"),
+    ],
+)
+def test_find_first_url_skips_invalid_links(text: str, expected: str | None) -> None:
+    assert find_first_url(text) == expected
