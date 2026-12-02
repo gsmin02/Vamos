@@ -22,7 +22,7 @@
 - [x] 개발 계획: 마일스톤, 작업 단위, 병렬 레인 — `docs/plan.md`
 - [x] 서버 골격: FastAPI, Python 3.12, uv, ruff, mypy, pytest, `GET /health` 테스트 (NFR-004, NFR-009)
 - [x] 앱 골격: Expo SDK 58, Expo Router, TypeScript, ESLint, Prettier, Jest, 첫 화면 렌더 테스트
-- [ ] 개발용 PostgreSQL — `docker-compose.yml`
+- [x] 개발용 PostgreSQL — `docker-compose.yml`
 - [ ] CI: PR마다 server 린트·포맷·타입·테스트, app 타입·린트·포맷·테스트 — `.github/workflows/ci.yml`
 - [ ] 프로젝트 소개와 실행 방법 — `README.md` (NFR-009)
 
