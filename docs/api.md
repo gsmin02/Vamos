@@ -502,15 +502,29 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
+| `client_request_id` | string | O | 앱이 임시 보관함 항목마다 한 번 만든 UUID. 재전송에도 같은 값을 보낸다(D22) |
 | `url` | string \| null | X | http/https 절대 주소, 2048자 이하. 어기면 400 `INVALID_URL` |
 | `text` | string \| null | X | 공유 텍스트 또는 직접 입력한 장소명, 2000자 이하 |
+
+```json
+{ "client_request_id": "0f8e…", "url": "https://www.instagram.com/p/XXXXXXXX/", "text": null }
+```
 
 - `url`과 `text`가 모두 비면 422 `INVALID_INPUT`이다.
 - `url`이 없으면 `text`에서 첫 http/https 링크를 찾아 `source_url`로 쓴다.
 - 링크가 하나도 없으면 `source_type`은 `OTHER`이고, 해석 때 `text`를 검색어로 쓴다.
-- 같은 여행방에 정규화한 링크가 같은 항목(DISCARDED 제외)이 있으면 새로 만들지 않고 기존 항목을 200으로 돌려준다.
+
+서버는 다음 순서로 기존 항목을 찾는다(D22).
+
+1. 같은 여행방에 같은 `client_request_id`로 만든 항목이 있으면 그 항목을 200으로 돌려준다. 응답을 받지 못한 앱의 재전송이므로 `duplicate`는 false다.
+2. 정규화한 링크가 같은 항목(DISCARDED 제외)이 있으면 새로 만들지 않고 그 항목을 200으로 돌려준다. `duplicate`는 true다. 두 요청이 같은 링크를 동시에 처음 저장해도 항목은 하나다.
+3. 둘 다 없으면 새로 만든다.
+
+링크 없이 같은 장소명을 따로 두 번 공유하면 `client_request_id`가 달라 항목도 두 개다.
 
 응답: 새 항목이면 201, 기존 항목이면 200이다. 본문은 Share에 `duplicate`(boolean) 필드를 더한 것이다.
+
+앱은 응답 항목의 `status`로 다음 화면을 정한다. CONFIRMED면 이미 후보가 된 링크다. "이미 후보에 있어요"를 보여 주고 `candidate_id`의 후보 상세(S8)로 안내한다. 그 밖의 상태면 그 항목으로 장소 확인(S6)을 이어 간다(설계서 15장 데이터 오류).
 
 오류: 400 `INVALID_URL`, 422 `INVALID_INPUT`, 404 `NOT_FOUND`, 403 `NOT_A_MEMBER`.
 

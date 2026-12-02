@@ -32,7 +32,7 @@
 
 - [ ] SQLAlchemy 연결과 세션, 설정의 `DATABASE_URL` 사용 (NFR-009)
 - [ ] 데이터 모델: User, Trip, TripMember, SharedItem, Place, Candidate, Vote (13.2)
-- [ ] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016)
+- [ ] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), SharedItem(trip_id, client_request_id), 버리지 않은 SharedItem(trip_id, normalized_url), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016, NFR-002)
 - [ ] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용
 - [ ] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
 
@@ -123,7 +123,8 @@
 
 - [ ] 공유 항목 저장: 외부 호출 없이 RECEIVED로 저장 — `POST /v1/trips/{trip_id}/shares` (FR-001, FR-002, NFR-002)
 - [ ] 예외: `url`이 링크가 아니면 400 `INVALID_URL`, 빈 공유·텍스트 2000자 초과는 422 `INVALID_INPUT` (TC-11)
-- [ ] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`) (15 데이터 오류)
+- [ ] 재전송: 같은 `client_request_id`면 처음 만든 항목을 돌려줌 (NFR-002)
+- [ ] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
 - [ ] 공유 항목 목록과 상태 필터 — `GET /v1/trips/{trip_id}/shares` (FR-006)
 - [ ] 공유 항목 버리기 — `POST /v1/shares/{share_id}/discard` (FR-006)
 - [ ] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)
@@ -153,8 +154,9 @@
 
 - [ ] 링크 붙여넣기·장소명 입력으로 공유 항목 저장 (FR-002)
 - [ ] 예외: 링크가 아니면 장소명 검색 안내 (TC-11, US-01)
-- [ ] 임시 보관함: 서버 저장이 끝날 때까지 기기에 보관하고 연결되면 다시 보냄 (NFR-002)
+- [ ] 임시 보관함: 서버 저장이 끝날 때까지 기기에 보관하고 연결되면 같은 `client_request_id`로 다시 보냄 (NFR-002)
 - [ ] 저장 완료 표시 (US-01)
+- [ ] 예외: 이미 후보가 된 링크는 "이미 후보에 있어요"와 후보 상세로 안내 (15 데이터 오류)
 
 ### A-06 공유 메뉴 수신 `app`
 
