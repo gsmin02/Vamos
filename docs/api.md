@@ -9,7 +9,8 @@
 - JSON 필드 이름은 snake_case다.
 - 모든 ID는 UUID 문자열이다. 예: `"7c1e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90"`.
 - 일시는 ISO 8601 UTC(`"2026-12-20T09:30:00Z"`), 날짜는 `"YYYY-MM-DD"`다.
-- 값이 없는 선택 필드는 `null`로 보낸다. 응답은 필드를 생략하지 않는다.
+- 응답은 필드를 생략하지 않는다. 값이 없는 필드는 `null`이다.
+- 요청의 선택 필드는 생략해도 되고 `null`로 보내도 된다. 둘 다 '값 없음'이다. 다만 `PATCH`는 생략한 필드를 바꾸지 않고, `null`인 필드는 지운다(JSON Merge Patch, RFC 7396과 같은 뜻, D24). 예시는 7.18과 7.19에 있다.
 - 서버는 문자열의 앞뒤 공백을 지운 뒤 검사하고 저장한다. 글자 수는 유니코드 코드 포인트 수다.
 - MVP의 목록 API는 페이지를 나누지 않는다.
 - 이 문서의 예시 값(`○○커피` 등)은 설명용이다.
@@ -581,7 +582,7 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 | `provider` | Provider | O | `KAKAO` |
 | `provider_place_id` | string | O | 1~40자 |
 | `query` | string | O | 1~100자. 이 장소를 찾은 ResolveResult의 `query` |
-| `categories` | Category[] | X | 1~3개, 중복 없음. 없으면 고른 장소의 `category_hint` |
+| `categories` | Category[] | X | 1~3개, 중복 없음. 생략하거나 `null`이면 고른 장소의 `category_hint` |
 | `reason` | string \| null | X | 추천 이유, 200자 이하 |
 
 서버는 `query`로 여행 지역 범위를 다시 검색(캐시 우선)해 `provider_place_id`를 찾는다. 찾은 정보로 Place를 저장한다(D14).
@@ -615,10 +616,16 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
-| `categories` | Category[] | X | 1~3개, 중복 없음 |
+| `categories` | Category[] | X | 1~3개, 중복 없음. `null`은 422 `INVALID_CATEGORY` |
 | `reason` | string \| null | X | 200자 이하. `null`이면 지운다 |
 
-둘 중 하나는 있어야 한다. 보내지 않은 필드는 바꾸지 않는다. 확정된 후보도 고칠 수 있다. 응답 200 CandidateSummary.
+보내지 않은 필드는 바꾸지 않는다. 둘 다 보내지 않으면 422 `INVALID_INPUT`이다. 확정된 후보도 고칠 수 있다. 응답 200 CandidateSummary.
+
+| 요청 본문 | 결과 |
+|---|---|
+| `{ "categories": ["CAFE", "SHOP"] }` | 범주만 바꾼다. 추천 이유는 그대로다 |
+| `{ "reason": "바다 보이는 루프탑" }` | 추천 이유만 바꾼다 |
+| `{ "reason": null }` | 추천 이유를 지운다 |
 
 오류: 422 `INVALID_CATEGORY`, 422 `INVALID_INPUT`, 404, 403.
 
@@ -627,10 +634,12 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
 | `choice` | Choice | O | |
-| `hard_reason` | HardReason \| null | 조건부 | `choice`가 HARD면 필수(없으면 422 `HARD_REASON_REQUIRED`), 아니면 `null` |
-| `memo` | string \| null | X | `choice`가 HARD일 때만, 100자 이하 |
+| `hard_reason` | HardReason \| null | 조건부 | `choice`가 HARD면 필수(생략·`null`이면 422 `HARD_REASON_REQUIRED`). 아니면 생략하거나 `null` |
+| `memo` | string \| null | X | `choice`가 HARD일 때만 값을 둔다. 100자 이하 |
 
-`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`를 보내면 422 `INVALID_INPUT`이다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
+`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`에 값이 있으면 422 `INVALID_INPUT`이다. 생략이나 `null`은 괜찮다. PUT은 의사 표시 전체를 새로 쓰므로 생략한 `memo`는 지워진다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
+
+요청 예는 `{ "choice": "WANT" }`와 `{ "choice": "HARD", "hard_reason": "DIET", "memo": "회는 못 먹어요" }`다. 응답 200:
 
 ```json
 {

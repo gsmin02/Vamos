@@ -67,7 +67,7 @@
 ### A-01 앱 기반 `app`
 
 - [ ] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
-- [ ] API 타입과 클라이언트: api.md의 모든 엔드포인트, 오류 형식 해석
+- [ ] API 타입과 클라이언트: api.md의 모든 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분
 - [ ] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
 - [ ] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
 - [ ] 오류 코드별 안내 문구 (12.4, 15)
@@ -179,7 +179,7 @@
 
 - [ ] 후보 목록: 범주 필터, 투표순·등록순 정렬, 투표 현황과 내 의사 — `GET /v1/trips/{trip_id}/candidates` (FR-010)
 - [ ] 후보 상세: 장소, 출처 링크 목록, 추천 이유, 의사 집계, 어려워요 사유·메모(작성자 없이) — `GET /v1/candidates/{candidate_id}` (FR-012, FR-016)
-- [ ] 범주·추천 이유 수정 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
+- [ ] 범주·추천 이유 수정: 보낸 필드만 바꾸고 `reason: null`이면 지움 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
 - [ ] 예외: 범주 개수·허용값 422 `INVALID_CATEGORY`, 이유 201자 422 `INVALID_INPUT` (TC-08, TC-09)
 
 ### S-09 의사 표시 `server`
