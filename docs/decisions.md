@@ -116,7 +116,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | 구분 | 선택 | 고정 위치 |
 |---|---|---|
 | 앱 | Expo SDK 58, React Native 0.88, React 19.3, TypeScript 6.0, Expo Router | `app/package.json`, `app/package-lock.json` |
-| Node.js | 24(LTS) | `app/.nvmrc` |
+| Node.js | 24(LTS). Expo SDK 58이 24 계열에서 24.3.0 이상을 요구한다 | `app/.nvmrc` |
 | 서버 | Python 3.12, FastAPI, Pydantic, pydantic-settings. SQLAlchemy는 S-01에서 추가 | `server/.python-version`, `server/pyproject.toml`, `server/uv.lock` |
 | DB | PostgreSQL 17. 로컬 개발·테스트는 SQLite(설계서 9.4) | `docker-compose.yml` |
 | 장소 검색 | Kakao Local 키워드 검색 | R-04 |

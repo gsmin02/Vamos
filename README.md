@@ -41,7 +41,7 @@
 
 | 구분 | 선택 |
 |---|---|
-| 앱 | Expo SDK 58, React Native 0.88, TypeScript 6.0, Expo Router, Node.js 24 |
+| 앱 | Expo SDK 58, React Native 0.88, TypeScript 6.0, Expo Router, Node.js 24.3.0 이상(24.x) |
 | 서버 | Python 3.12, FastAPI, Pydantic, uv |
 | DB | PostgreSQL 17(docker compose), 로컬 기본값과 테스트는 SQLite |
 | 장소 검색 | Kakao Local API. 기본값은 키가 필요 없는 fake 구현 |
@@ -70,7 +70,7 @@
 
 ## 실행 방법
 
-준비물은 Python 3.12와 [uv](https://docs.astral.sh/uv/) 0.11 이상, Node.js 24와 npm이다. PostgreSQL을 쓰려면 Docker가 필요하다.
+준비물은 Python 3.12와 [uv](https://docs.astral.sh/uv/) 0.11 이상, Node.js 24.3.0 이상(24.x)과 npm이다. PostgreSQL을 쓰려면 Docker가 필요하다.
 
 ### 서버
 
