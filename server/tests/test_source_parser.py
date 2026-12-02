@@ -1,6 +1,6 @@
 import pytest
 
-from vamos.resolver.source_parser import detect_source_type, find_first_url
+from vamos.resolver.source_parser import detect_source_type, find_first_url, normalize_url
 
 
 @pytest.mark.parametrize(
@@ -205,3 +205,131 @@ def test_detect_source_type_by_link_table(url: str, expected: str) -> None:
 )
 def test_detect_source_type_matches_host_not_text(url: str, expected: str) -> None:
     assert detect_source_type(url) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        pytest.param(
+            "https://www.instagram.com/p/C1a2B3c4D5e/?igsh=MWZ0bGZ",
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            id="igsh",
+        ),
+        pytest.param(
+            "https://www.instagram.com/reel/C1a2B3c4D5e/?igshid=YmMyMTA2M2Y=",
+            "https://www.instagram.com/reel/C1a2B3c4D5e/",
+            id="igshid",
+        ),
+        pytest.param(
+            "https://m.blog.naver.com/haeundae_cafe/223456789012?utm_source=kakao&utm_medium=share",
+            "https://m.blog.naver.com/haeundae_cafe/223456789012",
+            id="utm-prefix",
+        ),
+        pytest.param(
+            "https://example.com/cafe?fbclid=IwAR0abc&gclid=Cj0KCQ",
+            "https://example.com/cafe",
+            id="click-ids",
+        ),
+        pytest.param(
+            "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&utm_source=kakao&logNo=223456789012",
+            "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&logNo=223456789012",
+            id="keeps-other-params-in-order",
+        ),
+        pytest.param(
+            "https://example.com/search?q=%EB%B6%80%EC%82%B0%20%EC%B9%B4%ED%8E%98&utm_campaign=x",
+            "https://example.com/search?q=%EB%B6%80%EC%82%B0%20%EC%B9%B4%ED%8E%98",
+            id="keeps-param-encoding",
+        ),
+        pytest.param(
+            "HTTPS://WWW.Instagram.COM/p/C1a2B3c4D5e/",
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            id="lowercases-scheme-and-host-only",
+        ),
+        pytest.param(
+            "https://example.com:443/cafe",
+            "https://example.com/cafe",
+            id="default-https-port",
+        ),
+        pytest.param(
+            "http://example.com:80/cafe",
+            "http://example.com/cafe",
+            id="default-http-port",
+        ),
+        pytest.param(
+            "https://example.com:8443/cafe",
+            "https://example.com:8443/cafe",
+            id="keeps-other-port",
+        ),
+        pytest.param("https://example.com", "https://example.com/", id="empty-path"),
+        pytest.param(
+            "https://example.com?utm_source=kakao",
+            "https://example.com/",
+            id="empty-path-and-query",
+        ),
+        pytest.param(
+            "https://place.map.kakao.com/12345678#comment",
+            "https://place.map.kakao.com/12345678#comment",
+            id="keeps-fragment",
+        ),
+        pytest.param(
+            "https://example.com/cafe?utm_source=kakao#menu",
+            "https://example.com/cafe#menu",
+            id="fragment-after-removed-query",
+        ),
+        pytest.param(
+            "https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="already-normalized",
+        ),
+    ],
+)
+def test_normalize_url(url: str, expected: str) -> None:
+    assert normalize_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param(
+            "https://www.instagram.com/p/C1a2B3c4D5e/?igsh=MWZ0bGZ",
+            "https://www.instagram.com/p/C1a2B3c4D5e/?igsh=ZGQ5ZjM4",
+            id="same-post-other-sharer",
+        ),
+        pytest.param(
+            "https://www.instagram.com/p/C1a2B3c4D5e/?utm_source=ig_web_copy_link",
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            id="web-copy-link",
+        ),
+        pytest.param(
+            "https://Blog.Naver.com:443/haeundae_cafe/223456789012",
+            "https://blog.naver.com/haeundae_cafe/223456789012",
+            id="host-case-and-port",
+        ),
+    ],
+)
+def test_normalize_url_treats_variants_as_same_link(first: str, second: str) -> None:
+    assert normalize_url(first) == normalize_url(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param(
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            "https://www.instagram.com/p/c1a2b3c4d5e/",
+            id="post-code-case",
+        ),
+        pytest.param(
+            "https://naver.me/5AbCdEfG",
+            "https://naver.me/5abcdefg",
+            id="short-link-case",
+        ),
+        pytest.param(
+            "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&logNo=223456789012",
+            "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&logNo=223456789013",
+            id="post-in-query",
+        ),
+    ],
+)
+def test_normalize_url_keeps_different_links_apart(first: str, second: str) -> None:
+    assert normalize_url(first) != normalize_url(second)
