@@ -364,7 +364,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
   - 메타데이터 3초 초과, 내부 주소, 단서 없음, 결과 없음, 장소 검색 429·시간 초과는 공유 항목을 유지한 채 NEEDS_INPUT과 api.md 4장의 `fail_reason`으로 응답한다(TC-12, TC-13, TC-18).
   - 전체 해석이 5초 예산을 넘으면 NEEDS_INPUT(`EXTERNAL_TIMEOUT`)이다.
   - 링크 없는 100자 텍스트는 그대로 검색어가 된다. 101자 텍스트는 단서로 검색어를 만들고, 단서가 없으면 NEEDS_INPUT(`NO_CLUE`)이다. 응답의 `query`는 `null`이거나 1~100자다(D23).
-  - `mode=ai`를 받으면 LLM이 꺼져 있을 때 규칙 기반 결과를 준다.
+  - `mode=ai`를 받았는데 LLM이 꺼져 있으면 공유 항목을 바꾸지 않고 422 `AI_NO_RESULT`다(D25).
   - 재검색의 외부 장애는 503 `EXTERNAL_UNAVAILABLE`이고 상태를 바꾸지 않는다. 확정·버린 항목은 409 `INVALID_STATE`다.
 
 #### S-07 장소 확정과 중복 통합
@@ -590,9 +590,10 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 파일: `adapters/llm_clue.py`, `resolver/clue_extractor.py`, `services/resolve_service.py`, `core/config.py`, `server/.env.example`, `docs/test-matrix.md`
 - 의존: S-06. Must(M3)가 끝난 뒤 시작한다(설계서 R7). 이하 X 단위도 같다.
 - 키·기기: 실제 호출에는 `ANTHROPIC_API_KEY`가 필요하다(`CLUE_LLM_PROVIDER=anthropic`).
-- 키·기기 없이 검증: fake LLM이 올바른 JSON, 스키마가 깨진 JSON, 거부, 시간 초과를 돌려주게 해 대체 경로를 테스트한다.
+- 키·기기 없이 검증: fake LLM이 올바른 JSON, 스키마가 깨진 JSON, 거부, 시간 초과, 빈 단서를 돌려주게 해 실패 경로를 테스트한다.
 - 수용 기준
-  - 스키마 불일치·거부·8초 초과면 규칙 기반 결과를 유지한다(TC-19).
+  - LLM 단서로 결과를 찾으면 200 NEEDS_CONFIRMATION이고 공유 항목에 LLM 단서가 저장된다.
+  - 스키마 불일치·거부·8초 초과·빈 단서·결과 없음이면 422 `AI_NO_RESULT`이고 공유 항목의 상태·단서·`fail_reason`이 그대로다. 규칙 기반 결과가 NEEDS_CONFIRMATION인 항목과 NEEDS_INPUT인 항목에서 모두 확인한다(TC-19, D25).
   - TC-19 테스트를 `docs/test-matrix.md`에 적는다(3.3).
   - LLM에는 단서 추출에 필요한 텍스트만 보내고 닉네임·토큰은 보내지 않는다.
   - 비정형 캡션 세트로 규칙 기반과 정확도를 비교한 표를 남긴다(키가 있을 때).
@@ -628,7 +629,9 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 의존: A-06, A-07
 - 키·기기: 없음(API 모킹)
 - 수용 기준
-  - AI 재해석 진행·실패 안내("AI도 찾지 못했어요. 직접 검색해 주세요"), 이미지 형식·용량 안내를 모킹한 API로 테스트한다.
+  - AI 재해석 중에는 진행을 표시한다. 422 `AI_NO_RESULT`면 보던 결과를 그대로 두고 "AI도 찾지 못했어요. 직접 검색해 주세요"와 검색어 입력을 안내한다(D25).
+  - 스크린샷은 이미지 형식·용량 안내를 보여 준다.
+  - 위 동작을 모킹한 API로 테스트한다.
 
 #### X-05 앱 지도 보기·의견
 
