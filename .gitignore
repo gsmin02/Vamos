@@ -1,0 +1,40 @@
+# 공개 저장소 제외 규칙. 이유는 docs/decisions.md의 D1, D6을 참고한다.
+
+# 발표 산출물(DOCX·PPTX·대본)
+output/
+
+# 강의 자료 PDF(저작권). 저장소 루트의 PDF만 해당한다
+/*.pdf
+
+# 비밀값. 저장소에는 .env.example만 둔다(NFR-004)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.coverage
+htmlcov/
+
+# 로컬 DB 파일
+*.db
+*.sqlite3
+
+# Node·Expo (앱 전용 규칙은 app/.gitignore)
+node_modules/
+.expo/
+web-build/
+
+# 편집기·OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
