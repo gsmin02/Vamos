@@ -1,8 +1,9 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,7 @@ from vamos.repositories.models import (
 
 KST = timezone(timedelta(hours=9))
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
+LINK = "https://www.instagram.com/p/XXXXXXXX/"
 
 
 def add[T](session: Session, record: T) -> T:
@@ -69,6 +71,23 @@ def add_place(session: Session, provider_place_id: str = "12345678") -> Place:
 def add_candidate(session: Session, trip: Trip, place: Place, user: User) -> Candidate:
     candidate = Candidate(trip_id=trip.id, place_id=place.id, added_by=user.id, categories=["CAFE"])
     return add(session, candidate)
+
+
+def new_share(trip: Trip, user: User, **fields: Any) -> SharedItem:
+    """요청마다 새 client_request_id를 가진 공유 항목. fields로 값을 바꾼다."""
+    values: dict[str, Any] = {
+        "client_request_id": uuid.uuid4(),
+        "source_type": SourceType.INSTAGRAM,
+        "source_url": LINK,
+        "normalized_url": LINK,
+    }
+    return SharedItem(trip_id=trip.id, shared_by=user.id, **(values | fields))
+
+
+def assert_rejected(session: Session, record: object) -> None:
+    session.add(record)
+    with pytest.raises(IntegrityError):
+        session.flush()
 
 
 def test_saved_records_load_back_with_python_types(db_session: Session) -> None:
@@ -228,3 +247,119 @@ def test_value_outside_enum_is_rejected(db_session: Session) -> None:
 
     with pytest.raises(IntegrityError):
         db_session.execute(text("UPDATE trip_members SET role = 'OWNER'"))
+
+
+def test_place_is_saved_once_per_provider_id(db_session: Session) -> None:
+    add_place(db_session, "12345678")
+
+    duplicate = Place(
+        provider=Provider.KAKAO, provider_place_id="12345678", name="○○커피", lat=35.1, lng=129.1
+    )
+    assert_rejected(db_session, duplicate)
+
+
+def test_trip_has_one_candidate_per_place(db_session: Session) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    place = add_place(db_session)
+    add_candidate(db_session, trip, place, host)
+
+    duplicate = Candidate(trip_id=trip.id, place_id=place.id, added_by=host.id, categories=["FOOD"])
+    assert_rejected(db_session, duplicate)
+
+
+def test_member_has_one_vote_per_candidate(db_session: Session) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    candidate = add_candidate(db_session, trip, add_place(db_session), host)
+    vote = {"candidate_id": candidate.id, "user_id": host.id}
+    db_session.execute(insert(Vote).values(**vote, choice=Choice.WANT))
+
+    with pytest.raises(IntegrityError):
+        db_session.execute(insert(Vote).values(**vote, choice=Choice.NEUTRAL))
+
+
+@pytest.mark.parametrize(
+    ("choice", "hard_reason"),
+    [(Choice.HARD, None), (Choice.WANT, HardReason.DIET), (Choice.NEUTRAL, HardReason.BUDGET)],
+)
+def test_hard_reason_goes_with_hard_vote_only(
+    db_session: Session, choice: Choice, hard_reason: HardReason | None
+) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    candidate = add_candidate(db_session, trip, add_place(db_session), host)
+
+    vote = Vote(candidate_id=candidate.id, user_id=host.id, choice=choice, hard_reason=hard_reason)
+    assert_rejected(db_session, vote)
+
+
+def test_nickname_is_unique_within_trip(db_session: Session) -> None:
+    host = add_user(db_session)
+    guest = add_user(db_session)
+    trip = add_trip(db_session, host)
+    add_member(db_session, trip, host, "서윤")
+
+    duplicate = TripMember(trip_id=trip.id, user_id=guest.id, nickname="서윤", role=Role.MEMBER)
+    assert_rejected(db_session, duplicate)
+
+
+def test_same_nickname_is_allowed_in_another_trip(db_session: Session) -> None:
+    host = add_user(db_session)
+    other_host = add_user(db_session)
+    add_member(db_session, add_trip(db_session, host), host, "서윤")
+
+    add_member(db_session, add_trip(db_session, other_host), other_host, "서윤")
+
+
+def test_client_request_id_is_unique_within_trip(db_session: Session) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    request_id = uuid.uuid4()
+    add(db_session, new_share(trip, host, client_request_id=request_id, normalized_url=None))
+
+    duplicate = new_share(trip, host, client_request_id=request_id, normalized_url=None)
+    assert_rejected(db_session, duplicate)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ShareStatus.RECEIVED,
+        ShareStatus.NEEDS_CONFIRMATION,
+        ShareStatus.NEEDS_INPUT,
+        ShareStatus.CONFIRMED,
+    ],
+)
+def test_link_cannot_repeat_while_share_is_kept(db_session: Session, status: ShareStatus) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    add(db_session, new_share(trip, host, status=status))
+
+    assert_rejected(db_session, new_share(trip, host))
+
+
+def test_discarded_link_can_be_shared_again(db_session: Session) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    add(db_session, new_share(trip, host, status=ShareStatus.DISCARDED))
+    add(db_session, new_share(trip, host, status=ShareStatus.DISCARDED))
+
+    add(db_session, new_share(trip, host))
+
+
+def test_same_link_is_allowed_in_another_trip(db_session: Session) -> None:
+    host = add_user(db_session)
+    add(db_session, new_share(add_trip(db_session, host), host))
+
+    add(db_session, new_share(add_trip(db_session, host), host))
+
+
+def test_shares_without_link_can_repeat_in_trip(db_session: Session) -> None:
+    """링크 없이 같은 장소명을 따로 두 번 공유하면 항목이 두 개다(D22)."""
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    no_link = {"source_type": SourceType.OTHER, "source_url": None, "normalized_url": None}
+    add(db_session, new_share(trip, host, **no_link, shared_text="○○커피"))
+
+    add(db_session, new_share(trip, host, **no_link, shared_text="○○커피"))

@@ -12,15 +12,19 @@ from enum import StrEnum
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     Date,
     DateTime,
     Dialect,
     Enum,
     ForeignKey,
+    Index,
     MetaData,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -147,6 +151,7 @@ class Trip(Base):
 
 class TripMember(Base):
     __tablename__ = "trip_members"
+    __table_args__ = (UniqueConstraint("trip_id", "nickname"),)
 
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id"), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
@@ -155,8 +160,23 @@ class TripMember(Base):
     joined_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
 
 
+_SHARE_KEPT = text("status <> 'DISCARDED'")
+
+
 class SharedItem(Base):
     __tablename__ = "shared_items"
+    __table_args__ = (
+        UniqueConstraint("trip_id", "client_request_id"),
+        # 같은 링크는 여행방에 하나만 둔다. 버린 항목은 빼서 같은 링크를 다시 저장할 수 있다(D22).
+        Index(
+            "uq_shared_items_trip_id_normalized_url",
+            "trip_id",
+            "normalized_url",
+            unique=True,
+            sqlite_where=_SHARE_KEPT,
+            postgresql_where=_SHARE_KEPT,
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id"))
@@ -180,6 +200,7 @@ class SharedItem(Base):
 
 class Place(Base):
     __tablename__ = "places"
+    __table_args__ = (UniqueConstraint("provider", "provider_place_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     provider: Mapped[Provider] = mapped_column(_enum(Provider, "provider"))
@@ -195,6 +216,7 @@ class Place(Base):
 
 class Candidate(Base):
     __tablename__ = "candidates"
+    __table_args__ = (UniqueConstraint("trip_id", "place_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id"))
@@ -212,6 +234,13 @@ class Candidate(Base):
 
 class Vote(Base):
     __tablename__ = "votes"
+    __table_args__ = (
+        CheckConstraint(
+            "(choice = 'HARD' AND hard_reason IS NOT NULL)"
+            " OR (choice <> 'HARD' AND hard_reason IS NULL)",
+            name="hard_reason_matches_choice",
+        ),
+    )
 
     candidate_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("candidates.id"), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
