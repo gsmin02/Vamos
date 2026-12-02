@@ -1,0 +1,336 @@
+import {
+  confirmCandidate,
+  confirmShare,
+  createComment,
+  createShare,
+  createTrip,
+  discardShare,
+  getCandidate,
+  getDecisions,
+  getHealth,
+  getResults,
+  getTrip,
+  joinTrip,
+  listCandidates,
+  listComments,
+  listRegions,
+  listShares,
+  listTrips,
+  registerDevice,
+  reissueInvite,
+  resolveShare,
+  saveVote,
+  searchShare,
+  unconfirmCandidate,
+  updateCandidate,
+  uploadScreenshot,
+} from '@/api/endpoints';
+import type { Trip } from '@/api/types';
+import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
+
+const BASE_URL = 'https://api.test';
+process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+const FORM_DATA = 'multipart/form-data';
+
+type EndpointCase = {
+  name: string;
+  call: () => Promise<unknown>;
+  line: string;
+  /** 보낸 JSON 본문. undefined면 본문이 없고, FORM_DATA면 multipart 본문이다. */
+  body?: unknown;
+};
+
+// api.md 5장의 엔드포인트. GET /i/{invite_token}은 브라우저가 여는 HTML 페이지라 앱 함수가 없다.
+const ENDPOINTS: EndpointCase[] = [
+  { name: 'getHealth', call: () => getHealth(), line: 'GET /health' },
+  { name: 'registerDevice', call: () => registerDevice(), line: 'POST /v1/devices' },
+  { name: 'listRegions', call: () => listRegions(), line: 'GET /v1/regions' },
+  {
+    name: 'createTrip',
+    call: () =>
+      createTrip({
+        name: '부산 2박 3일',
+        region_code: 'BUSAN',
+        region_name: '부산',
+        start_date: '2026-12-20',
+        end_date: '2026-12-22',
+        nickname: '서윤',
+      }),
+    line: 'POST /v1/trips',
+    body: {
+      name: '부산 2박 3일',
+      region_code: 'BUSAN',
+      region_name: '부산',
+      start_date: '2026-12-20',
+      end_date: '2026-12-22',
+      nickname: '서윤',
+    },
+  },
+  { name: 'listTrips', call: () => listTrips(), line: 'GET /v1/trips' },
+  { name: 'getTrip', call: () => getTrip('trip-1'), line: 'GET /v1/trips/trip-1' },
+  {
+    name: 'reissueInvite',
+    call: () => reissueInvite('trip-1'),
+    line: 'POST /v1/trips/trip-1/invite',
+  },
+  {
+    name: 'joinTrip',
+    call: () => joinTrip('q3ZkP0_-token', { nickname: '민준' }),
+    line: 'POST /v1/invites/q3ZkP0_-token/join',
+    body: { nickname: '민준' },
+  },
+  {
+    name: 'createShare',
+    call: () =>
+      createShare('trip-1', {
+        client_request_id: '0f8e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90',
+        url: 'https://www.instagram.com/p/XXXXXXXX/',
+        text: null,
+      }),
+    line: 'POST /v1/trips/trip-1/shares',
+    body: {
+      client_request_id: '0f8e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90',
+      url: 'https://www.instagram.com/p/XXXXXXXX/',
+      text: null,
+    },
+  },
+  { name: 'listShares', call: () => listShares('trip-1'), line: 'GET /v1/trips/trip-1/shares' },
+  {
+    name: 'discardShare',
+    call: () => discardShare('share-1'),
+    line: 'POST /v1/shares/share-1/discard',
+  },
+  {
+    name: 'resolveShare',
+    call: () => resolveShare('share-1'),
+    line: 'POST /v1/shares/share-1/resolve',
+  },
+  {
+    name: 'searchShare',
+    call: () => searchShare('share-1', { query: '○○커피 해운대점' }),
+    line: 'POST /v1/shares/share-1/search',
+    body: { query: '○○커피 해운대점' },
+  },
+  {
+    name: 'confirmShare',
+    call: () =>
+      confirmShare('share-1', {
+        provider: 'KAKAO',
+        provider_place_id: '12345678',
+        query: '○○커피 해운대점',
+        categories: ['CAFE'],
+        reason: '바다 보이는 루프탑',
+      }),
+    line: 'POST /v1/shares/share-1/confirm',
+    body: {
+      provider: 'KAKAO',
+      provider_place_id: '12345678',
+      query: '○○커피 해운대점',
+      categories: ['CAFE'],
+      reason: '바다 보이는 루프탑',
+    },
+  },
+  {
+    name: 'listCandidates',
+    call: () => listCandidates('trip-1'),
+    line: 'GET /v1/trips/trip-1/candidates',
+  },
+  {
+    name: 'getCandidate',
+    call: () => getCandidate('candidate-1'),
+    line: 'GET /v1/candidates/candidate-1',
+  },
+  {
+    name: 'updateCandidate',
+    call: () => updateCandidate('candidate-1', { categories: ['CAFE', 'SHOP'] }),
+    line: 'PATCH /v1/candidates/candidate-1',
+    body: { categories: ['CAFE', 'SHOP'] },
+  },
+  {
+    name: 'saveVote',
+    call: () =>
+      saveVote('candidate-1', { choice: 'HARD', hard_reason: 'DIET', memo: '회는 못 먹어요' }),
+    line: 'PUT /v1/candidates/candidate-1/vote',
+    body: { choice: 'HARD', hard_reason: 'DIET', memo: '회는 못 먹어요' },
+  },
+  { name: 'getResults', call: () => getResults('trip-1'), line: 'GET /v1/trips/trip-1/results' },
+  {
+    name: 'confirmCandidate',
+    call: () => confirmCandidate('candidate-1'),
+    line: 'POST /v1/candidates/candidate-1/confirm',
+  },
+  {
+    name: 'unconfirmCandidate',
+    call: () => unconfirmCandidate('candidate-1'),
+    line: 'DELETE /v1/candidates/candidate-1/confirm',
+  },
+  {
+    name: 'getDecisions',
+    call: () => getDecisions('trip-1'),
+    line: 'GET /v1/trips/trip-1/decisions',
+  },
+  {
+    name: 'uploadScreenshot',
+    call: () =>
+      uploadScreenshot('trip-1', {
+        uri: 'file:///tmp/screenshot.jpg',
+        name: 'screenshot.jpg',
+        type: 'image/jpeg',
+      }),
+    line: 'POST /v1/trips/trip-1/screenshots',
+    body: FORM_DATA,
+  },
+  {
+    name: 'createComment',
+    call: () => createComment('candidate-1', { body: '오픈 시간 맞춰 가요' }),
+    line: 'POST /v1/candidates/candidate-1/comments',
+    body: { body: '오픈 시간 맞춰 가요' },
+  },
+  {
+    name: 'listComments',
+    call: () => listComments('candidate-1'),
+    line: 'GET /v1/candidates/candidate-1/comments',
+  },
+];
+
+describe('API 엔드포인트 함수', () => {
+  it.each(ENDPOINTS)('$name → $line', async ({ call, line, body }) => {
+    const requests = fakeFetch(BASE_URL, { [line]: [jsonResponse(200, {})] });
+
+    await call();
+
+    expect(requestLines(requests)).toEqual([line]);
+    const sent = requests[0].body;
+    if (body === undefined) {
+      expect(sent).toBeUndefined();
+    } else if (body === FORM_DATA) {
+      expect(sent).toBeInstanceOf(FormData);
+    } else {
+      expect(JSON.parse(String(sent))).toEqual(body);
+    }
+  });
+
+  it('응답 본문을 그대로 돌려준다', async () => {
+    const trip: Trip = {
+      trip_id: 'trip-1',
+      name: '부산 2박 3일',
+      region_code: 'BUSAN',
+      region_name: '부산',
+      start_date: '2026-12-20',
+      end_date: '2026-12-22',
+      my_role: 'HOST',
+      members: [
+        { user_id: 'user-1', nickname: '서윤', role: 'HOST', joined_at: '2026-12-01T10:00:00Z' },
+      ],
+      candidate_count: 3,
+      confirmed_count: 1,
+      unresolved_count: 1,
+      created_at: '2026-12-01T10:00:00Z',
+    };
+    fakeFetch(BASE_URL, { 'GET /v1/trips/trip-1': [jsonResponse(200, trip)] });
+
+    await expect(getTrip('trip-1')).resolves.toEqual(trip);
+  });
+
+  it('JSON 본문을 보낼 때만 Content-Type: application/json을 붙인다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      'POST /v1/trips/trip-1/shares': [jsonResponse(201, {})],
+      'GET /v1/trips/trip-1': [jsonResponse(200, {})],
+    });
+
+    await createShare('trip-1', { client_request_id: 'request-1', text: '○○커피 해운대점' });
+    await getTrip('trip-1');
+
+    expect(requests[0].headers['content-type']).toBe('application/json');
+    expect(requests[1].headers['content-type']).toBeUndefined();
+  });
+
+  it('경로에 넣는 값은 인코딩해 다른 경로로 새지 않게 한다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      'POST /v1/invites/a%2Fb%3Fc%23d/join': [jsonResponse(200, {})],
+    });
+
+    await joinTrip('a/b?c#d', { nickname: '민준' });
+
+    expect(requestLines(requests)).toEqual(['POST /v1/invites/a%2Fb%3Fc%23d/join']);
+  });
+});
+
+describe('쿼리 문자열', () => {
+  it('공유 항목 상태는 같은 이름으로 여러 번 붙인다(D18)', async () => {
+    const line =
+      'GET /v1/trips/trip-1/shares?status=RECEIVED&status=NEEDS_CONFIRMATION&status=NEEDS_INPUT';
+    const requests = fakeFetch(BASE_URL, { [line]: [jsonResponse(200, { shares: [] })] });
+
+    await listShares('trip-1', ['RECEIVED', 'NEEDS_CONFIRMATION', 'NEEDS_INPUT']);
+
+    expect(requestLines(requests)).toEqual([line]);
+  });
+
+  it('후보 목록의 범주와 정렬을 붙인다', async () => {
+    const line = 'GET /v1/trips/trip-1/candidates?category=CAFE&sort=created';
+    const requests = fakeFetch(BASE_URL, { [line]: [jsonResponse(200, { candidates: [] })] });
+
+    await listCandidates('trip-1', { category: 'CAFE', sort: 'created' });
+
+    expect(requestLines(requests)).toEqual([line]);
+  });
+
+  it('AI 재해석은 mode=ai를 붙인다', async () => {
+    const line = 'POST /v1/shares/share-1/resolve?mode=ai';
+    const requests = fakeFetch(BASE_URL, { [line]: [jsonResponse(200, {})] });
+
+    await resolveShare('share-1', 'ai');
+
+    expect(requestLines(requests)).toEqual([line]);
+  });
+});
+
+describe('PATCH /v1/candidates/{candidate_id} 본문(D24)', () => {
+  async function sentPatchBody(patch: Parameters<typeof updateCandidate>[1]): Promise<string> {
+    const requests = fakeFetch(BASE_URL, {
+      'PATCH /v1/candidates/candidate-1': [jsonResponse(200, {})],
+    });
+    await updateCandidate('candidate-1', patch);
+    return String(requests[0].body);
+  }
+
+  it('범주만 넘기면 범주만 보내 추천 이유를 그대로 둔다', async () => {
+    expect(await sentPatchBody({ categories: ['CAFE', 'SHOP'] })).toBe(
+      '{"categories":["CAFE","SHOP"]}',
+    );
+  });
+
+  it('reason: null은 null로 보내 추천 이유를 지운다', async () => {
+    expect(await sentPatchBody({ reason: null })).toBe('{"reason":null}');
+  });
+
+  it('undefined인 필드는 생략으로 보고 보내지 않는다', async () => {
+    expect(await sentPatchBody({ categories: ['FOOD'], reason: undefined })).toBe(
+      '{"categories":["FOOD"]}',
+    );
+  });
+});
+
+describe('스크린샷 업로드', () => {
+  it('image 필드 하나를 multipart로 보내고 Content-Type은 fetch가 정하게 둔다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      'POST /v1/trips/trip-1/screenshots': [jsonResponse(201, {})],
+    });
+
+    await uploadScreenshot('trip-1', {
+      uri: 'file:///tmp/screenshot.png',
+      name: 'screenshot.png',
+      type: 'image/png',
+    });
+
+    const body = requests[0].body as FormData;
+    expect(body.has('image')).toBe(true);
+    expect(requests[0].headers['content-type']).toBeUndefined();
+  });
+});
