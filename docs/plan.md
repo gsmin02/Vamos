@@ -73,7 +73,7 @@ Should(M5)는 Must(M1~M3)가 끝난 뒤 시작한다(설계서 R7). FR-020(Could
 
 | 파일 | 규칙 |
 |---|---|
-| `server/src/vamos/main.py` | 단위마다 라우터 등록 한 줄을 더한다. 동시에 진행한 단위끼리 충돌하면 두 줄을 모두 남긴다 |
+| `server/src/vamos/main.py` | 단위마다 라우터 등록 한 줄을 더한다. S-04는 접근 로그 필터 등록도 더한다. 동시에 진행한 단위끼리 충돌하면 두 줄을 모두 남긴다 |
 | `server/src/vamos/core/errors.py` | S-02가 api.md의 오류 코드를 모두 정의한다. 이후 단위는 고치지 않는다 |
 | `server/src/vamos/repositories/models.py` | S-01이 Must 테이블을 모두 만든다. 이후 테이블을 더하는 단위는 X-03(Comment)뿐이다 |
 | `server/tests/conftest.py` | S-01~S-03이 공용 픽스처(앱, DB, 인증 사용자, 여행방)를 만든다. 이후 단위는 픽스처를 자기 테스트 파일에 둔다 |
@@ -209,8 +209,8 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 #### S-04 초대와 참여
 
 - 목표: 초대 링크 재발급, 닉네임 참여, 초대 안내 페이지를 만든다.
-- 요구사항: FR-014, NFR-005, TC-10, TC-20
-- 파일: `api/invites.py`, `api/invite_page.py`, `services/invite_service.py`, `repositories/trip_repo.py`, `core/permissions.py`(방장 확인 추가), `server/tests/test_invites.py`. 동시에 진행하는 S-05는 이 파일들을 고치지 않는다.
+- 요구사항: FR-014, NFR-005, TC-10, TC-20, 16.1(로그)
+- 파일: `api/invites.py`, `api/invite_page.py`, `services/invite_service.py`, `repositories/trip_repo.py`, `core/permissions.py`(방장 확인 추가), `core/access_log.py`(접근 로그 필터), `main.py`(필터 등록), `server/tests/test_invites.py`. 동시에 진행하는 S-05는 이 파일들을 고치지 않는다.
 - 의존: S-03
 - 키·기기: 없음
 - 수용 기준
@@ -218,6 +218,8 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
   - 같은 여행방 닉네임 중복은 409 `NICKNAME_TAKEN`, 이미 멤버인 사용자의 재참여는 200이다.
   - 방장이 아닌 멤버의 재발급은 403 `HOST_ONLY`다.
   - `GET /i/{token}`은 유효한 토큰에 200 HTML(`vamos://join/{token}` 링크 포함), 무효 토큰에 410 HTML을 준다.
+  - 앱이 Uvicorn 접근 로그(`uvicorn.access`)에 필터를 달아 초대 토큰 자리를 가린다. 필터는 앱을 만들 때 등록해 README의 기본 실행 명령에도 적용된다(D21).
+  - 참여 성공(201·200)·만료(410)와 안내 페이지(200·410) 요청에서 서버 로그에 토큰 원문이 없다. 접근 로그는 Uvicorn 접근 로그 형식의 기록을 필터에 통과시켜 확인한다.
 
 #### A-01 앱 기반
 
@@ -262,7 +264,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 #### O-01 개발용 HTTPS 주소
 
 - 목표: 실기기가 개발 서버에 HTTPS로 접속하고 초대 링크를 열 수 있게 한다.
-- 요구사항: 설계서 9.4(배포 미정), 17.1(9주차 개발용 HTTPS 주소)
+- 요구사항: 설계서 9.4(배포 미정), 16.1(로그), 17.1(9주차 개발용 HTTPS 주소)
 - 파일: 루트 `README.md`의 실행 방법, 필요하면 `server/scripts/`
 - 의존: P0
 - 키·기기: 터널 도구(예: 계정 없이 쓰는 Cloudflare 임시 터널) 또는 무료 PaaS 계정
@@ -271,6 +273,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
   - 공개 HTTPS 주소에서 `/health`가 200이다.
   - `PUBLIC_BASE_URL`을 그 주소로 두면 초대 링크가 그 주소로 만들어진다.
   - 주소가 바뀔 때 다시 설정하는 방법을 문서에 적는다. 선택한 방식은 decisions.md에 기록한다.
+  - 터널·프록시가 요청 경로를 기록하면 초대 경로(`/i/`, `/v1/invites/`)의 토큰 자리를 가리거나 요청 로그를 끈다. 임의 토큰 경로(`/i/test-token`)로 요청해 로그에 토큰이 남지 않음을 확인하고 설정을 문서에 적는다(D21).
 
 ### M2 공유 수집과 장소 확정
 
