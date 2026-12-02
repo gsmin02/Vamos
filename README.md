@@ -1,1 +1,155 @@
-# Vamos
+# 바모스 (Vamos)
+
+> 공유한 링크가 여행 후보가 되는 서비스
+
+인스타그램·블로그·지도 앱에서 본 장소를 휴대폰 공유 버튼으로 보내면, 바모스가 그 링크를 여행 후보로 바꾼다. 일행은 후보마다 의사를 표시하고, 방장은 합의된 곳부터 확정한다. 바모스(Vamos)는 스페인어로 "가자!"라는 뜻이다.
+
+| ① 공유 | ② 장소 확인 | ③ 후보 저장 | ④ 의사 표시 | ⑤ 확정 |
+|---|---|---|---|---|
+| 다른 앱에서 바모스로 공유하거나 링크를 붙여넣는다 | 링크에서 찾은 장소가 맞는지 고른다 | 범주별 후보 목록에 담고, 같은 장소는 하나로 합친다 | 가고 싶어요 / 상관없어요 / 어려워요(사유 필수) | 방장이 확정 목록에 정리한다 |
+
+현재는 M0(기반 준비) 단계다. 진행 상황은 [기능 목록](docs/README.md)의 체크로 확인한다.
+
+## 🔍 진행 방식
+
+우아한테크코스 프리코스의 진행 방식을 따른다([D2](docs/decisions.md#d2-문서-방식)). 요구 사항은 기능, 프로그래밍, 진행의 세 가지다. 구현 전에 기능 목록을 정리하고, 기능 목록 항목 단위로 커밋한다.
+
+## 🚀 기능 요구 사항
+
+범위는 MoSCoW로 나눈다. MVP는 Must 15개가 공유부터 확정까지 끝까지 동작하는 상태다.
+
+| 우선순위 | 요구사항 |
+|---|---|
+| Must (15) | 공유 메뉴·붙여넣기 수집(FR-001, FR-002), 링크 해석과 장소 검색(FR-003, FR-004), 장소 확정(FR-005), 미확인 보관(FR-006), 여행방(FR-009), 후보 목록(FR-010), 범주와 추천 이유(FR-011), 중복 통합(FR-012), 초대와 닉네임 참여(FR-014), 3종 의사 표시(FR-015), 어려워요 사유(FR-016), 집계(FR-017), 방장 확정(FR-018) |
+| Should (4) | AI로 다시 찾기(FR-007), 스크린샷 글자 인식(FR-008), 지도 보기(FR-013), 후보 의견(FR-019) |
+| Could (1) | 지역별 인기 후보(FR-020), 후속 |
+| Won't | 인스타그램 DM 수집, 사진만으로 장소 특정, 자동 크롤링, 일정표·동선, 예약·결제, 실시간 채팅, 이메일·소셜 회원가입, 웹 버전, 해외 장소 검색 |
+
+주요 규칙은 다음과 같다.
+
+- 공유 항목은 외부 호출 없이 먼저 저장한다. 장소를 찾지 못해도 미확인으로 남아 잃지 않는다(FR-006, NFR-002).
+- 장소는 사용자가 검색 결과에서 고른 뒤에만 후보가 된다(FR-005).
+- 같은 여행방에 같은 장소가 다시 들어오면 새 후보를 만들지 않고 출처를 더한다(FR-012).
+- '어려워요'는 사유를 반드시 고른다. 결과 화면은 합의 가능, 조율 필요, 관심 낮음으로 나눈다(FR-016, FR-017).
+- 확정과 확정 취소는 방장만 한다. 확정된 후보의 의사 표시는 잠긴다(FR-018).
+
+구현 순서와 예외 처리는 [기능 목록](docs/README.md), 요구사항 전체는 [설계서](docs/design.md) 4~8장, 요청·응답 형식은 [API 계약](docs/api.md)에 있다.
+
+## 🎯 프로그래밍 요구 사항
+
+### 기술 스택
+
+| 구분 | 선택 |
+|---|---|
+| 앱 | Expo SDK 58, React Native 0.88, TypeScript 6.0, Expo Router, Node.js 24 |
+| 서버 | Python 3.12, FastAPI, Pydantic, uv |
+| DB | PostgreSQL 17(docker compose), 로컬 기본값과 테스트는 SQLite |
+| 장소 검색 | Kakao Local API. 기본값은 키가 필요 없는 fake 구현 |
+| 품질 도구 | 서버: ruff, mypy(strict), pytest / 앱: ESLint, Prettier, tsc, Jest, React Native Testing Library |
+| CI | GitHub Actions. PR마다 서버와 앱을 검사한다 |
+
+버전과 선택 이유는 [D8~D10](docs/decisions.md#d8-기술-스택과-버전)에 있다.
+
+### 품질 기준
+
+- 기능 목록의 동작은 테스트로 확인한다. 서버는 pytest, 앱은 Jest로 확인한다.
+- 린트, 포맷, 타입 검사, 테스트가 모두 통과해야 PR을 병합한다. CI가 PR마다 같은 명령을 실행한다.
+- 라우터는 요청 검증, 인증·권한 확인, 응답 변환만 맡는다. 업무 규칙은 서비스 계층에 둔다(설계서 9.3).
+- 외부 API(장소 검색, 링크 조회, LLM, 글자 인식)는 인터페이스 뒤에 둔다. 기본값은 fake 구현이고, 실제 연동은 환경 변수로 켠다([D11](docs/decisions.md#d11-외부-연동-기본값)).
+- 비밀값은 환경 변수로만 받는다. 저장소에는 `.env.example`만 두고, 앱 번들에는 외부 API 키를 넣지 않는다(NFR-004).
+- 함수는 한 가지 일만 하도록 작게 나눈다.
+
+## ✏️ 진행 요구 사항
+
+- 구현 전에 [docs/README.md](docs/README.md)에 기능 목록을 정리한다. 구현한 항목은 그 PR에서 체크한다.
+- 기능 목록 항목 하나를 커밋 하나로 만든다.
+- 커밋 메시지는 [AngularJS Git Commit Message Conventions](https://gist.github.com/stephenparish/9941e89d80e2bc58a153)의 `type(scope): subject` 형식을 따른다. type은 feat, fix, docs, style, refactor, test, chore 중 하나이고, 제목은 한국어로 쓸 수 있다.
+- 작업 단위마다 브랜치 → PR → CI 통과 → Codex 리뷰 → 수정 → merge commit 순서로 진행한다([D3](docs/decisions.md#d3-작업-흐름)). 작업 단위는 [개발 계획](docs/plan.md)에 있다.
+- PR은 [템플릿](.github/pull_request_template.md)을 채운다.
+- 설계서에 없거나 설계서와 다르게 정한 내용은 [결정 기록](docs/decisions.md)에 남긴다.
+
+## 실행 방법
+
+준비물은 Python 3.12와 [uv](https://docs.astral.sh/uv/) 0.11 이상, Node.js 24와 npm이다. PostgreSQL을 쓰려면 Docker가 필요하다.
+
+### 서버
+
+```bash
+cd server
+uv sync
+cp .env.example .env
+uv run uvicorn vamos.main:app --reload
+```
+
+`http://localhost:8000/health`가 `{"status":"ok"}`를 돌려주면 정상이다. API 문서는 `http://localhost:8000/docs`에서 본다. 환경 변수는 [server/.env.example](server/.env.example)에 설명이 있다.
+
+```bash
+uv run ruff check .          # 린트
+uv run ruff format --check . # 포맷
+uv run mypy                  # 타입 검사
+uv run pytest                # 테스트
+```
+
+### 앱
+
+```bash
+cd app
+npm ci
+npm start
+```
+
+Expo 개발 서버가 뜨면 iOS 시뮬레이터나 Android 에뮬레이터로 연다.
+
+```bash
+npm run typecheck    # 타입 검사
+npm run lint         # 린트
+npm run format:check # 포맷
+npm test             # 테스트
+```
+
+### PostgreSQL(선택)
+
+```bash
+docker compose up -d db
+```
+
+`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾼다. DB는 S-01(DB 기반과 데이터 모델)부터 쓴다. 이 계정은 로컬 개발 전용이다.
+
+## 디렉터리 구조
+
+```
+.
+├─ README.md
+├─ docker-compose.yml            # 개발용 PostgreSQL
+├─ .github/
+│  ├─ workflows/ci.yml           # PR마다 서버·앱 검사
+│  └─ pull_request_template.md
+├─ docs/                         # 기능 목록, 개발 계획, API 계약, 결정 기록, 설계서
+├─ server/                       # FastAPI 서버
+│  ├─ pyproject.toml, uv.lock    # 의존성(uv)
+│  ├─ .env.example               # 환경 변수 예시
+│  ├─ src/vamos/
+│  │  ├─ main.py                 # 앱 생성과 라우터 등록
+│  │  ├─ api/                    # 라우터
+│  │  └─ core/                   # 설정
+│  └─ tests/
+└─ app/                          # Expo 앱
+   ├─ app.json
+   ├─ package.json
+   ├─ src/
+   │  ├─ app/                    # Expo Router 화면
+   │  └─ __tests__/
+   └─ assets/
+```
+
+서버의 `services/`, `repositories/`, `resolver/`, `adapters/`와 앱의 기능별 폴더는 작업 단위가 진행되며 채운다(설계서 9.5, [plan.md](docs/plan.md) 3장).
+
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [docs/README.md](docs/README.md) | 기능 목록. 구현 순서와 예외 처리, 요구사항 ID, 진행 체크 |
+| [docs/plan.md](docs/plan.md) | 개발 계획. 마일스톤, 작업 단위, 병렬 진행, 수용 기준 |
+| [docs/api.md](docs/api.md) | API 계약. 엔드포인트, 요청·응답, 오류 코드 |
+| [docs/decisions.md](docs/decisions.md) | 결정 기록 |
+| [docs/design.md](docs/design.md) | 프로젝트 설계서 |
