@@ -66,7 +66,7 @@
 | `INVITE_EXPIRED` | 410 | 만료·재발급·없는 초대 토큰 | 만료된 초대예요. | 방장에게 재요청 안내 | 설계서 |
 | `RATE_LIMITED` | 429 | 해석·재검색·확정·스크린샷 요청 한도 초과 | 잠시 후 다시 시도해 주세요. | `Retry-After` 뒤 재시도 | 설계서 |
 | `INTERNAL_ERROR` | 500 | 예상하지 못한 서버 오류 | 잠시 후 다시 시도해 주세요. | 재시도 | 추가(D15) |
-| `EXTERNAL_UNAVAILABLE` | 503 | 재검색·확정 중 외부 API 장애 | 지금은 장소를 찾을 수 없어요. 나중에 다시 시도해 주세요. | 나중에 다시 | 설계서 |
+| `EXTERNAL_UNAVAILABLE` | 503 | 재검색·확정·스크린샷 글자 인식 중 외부 API 장애 | 지금은 장소를 찾을 수 없어요. 나중에 다시 시도해 주세요. | 나중에 다시 | 설계서 |
 
 ## 4. 값 목록
 
@@ -87,7 +87,7 @@
 | 값 | 조건 |
 |---|---|
 | `METADATA_UNAVAILABLE` | 링크의 메타데이터를 얻지 못했고(차단, 시간 초과, 내부 주소), 공유 텍스트에서도 단서를 찾지 못함 |
-| `NO_CLUE` | 단서를 찾지 못함(메타데이터를 얻었거나 링크가 없음) |
+| `NO_CLUE` | 단서를 찾지 못함(메타데이터를 얻었거나 링크가 없음, 스크린샷에 글자나 단서가 없음) |
 | `NO_RESULT` | 단서나 검색어로 검색했지만 결과가 0개 |
 | `EXTERNAL_TIMEOUT` | 장소 검색이 시간 초과·한도 초과·오류로 재시도 후에도 실패했거나 기본 해석의 시간 예산(5초)을 넘김 |
 
@@ -539,6 +539,8 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 응답 200 `{ "shares": [Share] }`. 최근 생성순이다. 앱의 미확인 목록은 `RECEIVED`, `NEEDS_CONFIRMATION`, `NEEDS_INPUT`을 요청한다(D18).
 
+오류: 422 `INVALID_INPUT`(허용값 밖의 `status`), 404, 403.
+
 ### 7.12 `POST /v1/shares/{share_id}/discard`
 
 요청 본문은 없다. 응답 200 Share(status DISCARDED). 이미 DISCARDED면 그대로 200이다.
@@ -619,6 +621,8 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 
 응답 200 `{ "candidates": [CandidateSummary] }`. ACTIVE와 CONFIRMED 후보를 모두 준다.
 
+오류: 422 `INVALID_CATEGORY`(허용값 밖의 `category`), 422 `INVALID_INPUT`(허용값 밖의 `sort`), 404, 403.
+
 ### 7.17 `GET /v1/candidates/{candidate_id}`
 
 응답 200 CandidateDetail. 오류: 404, 403.
@@ -684,9 +688,17 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 
 `multipart/form-data`의 `image` 필드 하나다. JPG 또는 PNG, 10MB 이하다.
 
-서버는 글자를 인식해 단서를 뽑고 검색한 뒤, `source_type`이 SCREENSHOT인 공유 항목을 만든다. 원본 이미지는 저장하지 않는다(설계서 16.2). 응답 201 ResolveResult.
+서버는 글자를 인식해 단서를 뽑고 검색한 뒤, `source_type`이 SCREENSHOT인 공유 항목을 만든다. 원본 이미지와 인식한 글자는 저장하지 않고 단서만 남긴다(설계서 16.2). 경우별 응답은 다음과 같다(D27).
 
-오류: 422 `INVALID_IMAGE`, 429 `RATE_LIMITED`, 404, 403.
+| 경우 | 응답 | 공유 항목 |
+|---|---|---|
+| 단서로 찾은 결과가 1~5개 | 201 ResolveResult(NEEDS_CONFIRMATION) | 만든다 |
+| 글자나 단서가 없음 | 201 ResolveResult(NEEDS_INPUT, `NO_CLUE`) | 만든다. 앱은 S6의 검색어 입력으로 직접 검색을 안내한다(US-06) |
+| 단서는 있지만 결과가 없거나 장소 검색이 실패함 | 201 ResolveResult(NEEDS_INPUT, `NO_RESULT` 또는 `EXTERNAL_TIMEOUT`) | 만들고 단서를 남긴다 |
+| 글자 인식 서비스의 시간 초과·오류 | 503 `EXTERNAL_UNAVAILABLE` | 만들지 않는다. 앱은 같은 이미지를 다시 올리거나 장소명을 입력하게 안내한다 |
+| 형식·용량 오류, 호출 제한 초과 | 422 `INVALID_IMAGE`, 429 `RATE_LIMITED` | 만들지 않는다 |
+
+오류: 422 `INVALID_IMAGE`, 503 `EXTERNAL_UNAVAILABLE`, 429 `RATE_LIMITED`, 404, 403.
 
 ### 7.24 `POST /v1/candidates/{candidate_id}/comments`, `GET /v1/candidates/{candidate_id}/comments` (Should)
 

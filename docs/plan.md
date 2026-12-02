@@ -608,10 +608,11 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 파일: `api/screenshots.py`, `services/screenshot_service.py`, `adapters/vision_ocr.py`, `core/config.py`, `server/.env.example`, `server/tests/test_screenshots.py`. `resolve_service.py`는 고치지 않고 공개 함수만 쓴다(X-01과 동시 진행).
 - 의존: S-06, Q-01(호출 제한)
 - 키·기기: 실제 인식에는 Google Cloud Vision 자격 증명이 필요하다(`OCR_PROVIDER=google`).
-- 키·기기 없이 검증: fake OCR이 고정 텍스트를 돌려주게 해 업로드 → 단서 → 검색 흐름을 테스트한다.
+- 키·기기 없이 검증: fake OCR이 고정 텍스트, 빈 텍스트, 시간 초과를 돌려주게 해 업로드 → 단서 → 검색 흐름과 실패 경로를 테스트한다.
 - 수용 기준
   - JPG·PNG 10MB 이하만 받고, 그 밖에는 422 `INVALID_IMAGE`다.
-  - 원본 이미지를 디스크나 DB에 저장하지 않는다.
+  - 원본 이미지와 인식한 글자를 디스크나 DB에 저장하지 않는다. 공유 항목에는 단서만 남는다.
+  - 글자 없음은 201 NEEDS_INPUT(`NO_CLUE`)이고 공유 항목이 생긴다. 인식 장애는 503 `EXTERNAL_UNAVAILABLE`이고 공유 항목이 생기지 않는다. 단서는 있는데 장소 검색이 실패하면 201 NEEDS_INPUT(`EXTERNAL_TIMEOUT`)이고 단서가 남는다(D27).
   - Q-01의 호출 제한을 스크린샷 요청에도 적용한다. 넘으면 429 `RATE_LIMITED`다.
   - 글자 인식 호출은 Q-01의 호출 로그 형식으로 남긴다(D26).
 
@@ -634,7 +635,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 키·기기: 없음(API 모킹)
 - 수용 기준
   - AI 재해석 중에는 진행을 표시한다. 422 `AI_NO_RESULT`면 보던 결과를 그대로 두고 "AI도 찾지 못했어요. 직접 검색해 주세요"와 검색어 입력을 안내한다(D25).
-  - 스크린샷은 이미지 형식·용량 안내를 보여 준다.
+  - 스크린샷은 이미지 형식·용량 안내를 보여 준다. 503 `EXTERNAL_UNAVAILABLE`이면 같은 이미지를 다시 올리거나 장소명을 입력하게 안내하고, NEEDS_INPUT(`NO_CLUE`)이면 S6에서 직접 검색을 안내한다(D27).
   - 위 동작을 모킹한 API로 테스트한다.
 
 #### X-05 앱 지도 보기·의견
