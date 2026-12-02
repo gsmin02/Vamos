@@ -280,7 +280,7 @@
 ```
 
 - `status`는 `NEEDS_CONFIRMATION`(결과 1~5개) 또는 `NEEDS_INPUT`(결과 0개)이다.
-- `query`는 검색에 쓴 검색어다. 단서가 없어 검색하지 않았으면 `null`이다. 앱은 '검색어 고치기'의 기본값으로 쓰고, 장소 확정 요청에 그대로 보낸다.
+- `query`는 검색에 쓴 검색어이고 1~100자다(7.13). 단서가 없어 검색하지 않았으면 `null`이다. 서버가 따로 적용하는 지역 조건(사각 범위, 지역명)은 넣지 않는다. 앱은 '검색어 고치기'의 기본값으로 쓰고, 장소 확정 요청에 그대로 보낸다.
 - `suggestions`는 최대 5개다. 카카오맵 링크에서 읽은 장소 ID와 같은 결과가 있으면 1순위다(설계서 10.2).
 - `fail_reason`은 NEEDS_INPUT일 때만 값이 있다.
 
@@ -512,7 +512,7 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 - `url`과 `text`가 모두 비면 422 `INVALID_INPUT`이다.
 - `url`이 없으면 `text`에서 첫 http/https 링크를 찾아 `source_url`로 쓴다.
-- 링크가 하나도 없으면 `source_type`은 `OTHER`이고, 해석 때 `text`를 검색어로 쓴다.
+- 링크가 하나도 없으면 `source_type`은 `OTHER`이고, 해석 때 `text`로 검색어를 만든다(7.13).
 
 서버는 다음 순서로 기존 항목을 찾는다(D22).
 
@@ -553,6 +553,12 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 - 응답 200 ResolveResult다. 장소를 찾지 못한 것은 오류가 아니다. NEEDS_INPUT과 `fail_reason`으로 알린다.
 - 시간 예산은 기본 5초, AI 8초다(NFR-001). 넘으면 NEEDS_INPUT(`EXTERNAL_TIMEOUT`)으로 응답한다.
 - 허용 상태: RECEIVED, NEEDS_INPUT, NEEDS_CONFIRMATION(다시 해석 가능).
+
+검색어는 1~100자다. 재검색(7.14)과 확정(7.15)의 `query`와 같은 규칙이다(D23).
+
+- 링크가 없고 `text`가 100자 이하면 `text`를 그대로 검색어로 쓴다. 직접 입력한 장소명이다(FR-002).
+- 그 밖에는 단서로 검색어를 만들고, 100자를 넘으면 앞 100자를 쓴다. 링크 없는 100자 초과 `text`는 공유 텍스트로 보고 단서를 찾는다. 단서가 없으면 검색하지 않고 NEEDS_INPUT(`NO_CLUE`)이다.
+- 지역 조건은 검색어와 따로 적용한다. 해석·재검색·확정은 같은 검색어에 같은 지역 조건을 쓴다.
 
 오류: 409 `INVALID_STATE`, 429 `RATE_LIMITED`, 404, 403.
 
