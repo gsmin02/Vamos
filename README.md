@@ -1,4 +1,4 @@
-# 바모스 (Vamos)
+# 바모스(Vamos)
 
 > 공유한 링크가 여행 후보가 되는 서비스
 
@@ -12,7 +12,7 @@
 
 ## 🔍 진행 방식
 
-우아한테크코스 프리코스의 진행 방식을 따른다([D2](docs/decisions.md#d2-문서-방식)). 요구 사항은 기능, 프로그래밍, 진행의 세 가지다. 구현 전에 기능 목록을 정리하고, 기능 목록 항목 단위로 커밋한다.
+우아한테크코스 프리코스의 진행 방식을 따른다([D2](docs/decisions.md#d2-문서-방식)). 요구 사항은 기능, 프로그래밍, 과제 진행의 세 가지다. 구현 전에 기능 목록을 정리하고, 기능 목록 항목 단위로 커밋한다.
 
 ## 🚀 기능 요구 사항
 
@@ -59,11 +59,11 @@
 - 비밀값은 환경 변수로만 받는다. 저장소에는 `.env.example`만 두고, 앱 번들에는 외부 API 키를 넣지 않는다(NFR-004).
 - 함수는 한 가지 일만 하도록 작게 나눈다.
 
-## ✏️ 진행 요구 사항
+## ✏️ 과제 진행 요구 사항
 
 - 구현 전에 [docs/README.md](docs/README.md)에 기능 목록을 정리한다. 구현한 항목은 그 PR에서 체크한다.
 - 기능 목록 항목 하나를 커밋 하나로 만든다.
-- 커밋 메시지는 [AngularJS Git Commit Message Conventions](https://gist.github.com/stephenparish/9941e89d80e2bc58a153)의 `type(scope): subject` 형식을 따른다. type은 feat, fix, docs, style, refactor, test, chore 중 하나이고, 제목은 한국어로 쓸 수 있다.
+- 커밋 메시지는 [AngularJS Git Commit Message Conventions](https://gist.github.com/stephenparish/9941e89d80e2bc58a153)의 `type(scope): subject` 형식을 따른다. type은 feat, fix, docs, style, refactor, test, chore 중 하나이고, 제목은 한국어로 쓰고 끝에 마침표를 찍지 않는다.
 - 작업 단위마다 브랜치 → PR → CI 통과 → Codex 리뷰 → 수정 → merge commit 순서로 진행한다([D3](docs/decisions.md#d3-작업-흐름)). 작업 단위는 [개발 계획](docs/plan.md)에 있다.
 - PR은 [템플릿](.github/pull_request_template.md)을 채운다.
 - 설계서에 없거나 설계서와 다르게 정한 내용은 [결정 기록](docs/decisions.md)에 남긴다.
@@ -113,7 +113,7 @@ npm test             # 테스트
 docker compose up -d db
 ```
 
-`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾼다. DB는 S-01(DB 기반과 데이터 모델)부터 쓴다. 이 계정은 로컬 개발 전용이다.
+`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾼다. DB는 S-01(DB 기반과 데이터 모델)부터 쓴다. 주소의 드라이버(`psycopg`)는 예시이고 S-01에서 확정한다. 이 계정은 로컬 개발 전용이다.
 
 ## 디렉터리 구조
 
