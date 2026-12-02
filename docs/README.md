@@ -18,7 +18,7 @@
 - [x] 공개 저장소 제외 규칙: 발표 산출물, 강의 자료, 비밀값, 빌드 산출물 — `.gitignore` (NFR-004)
 - [x] 개인 정보를 뺀 공개용 설계서 — `docs/design.md`
 - [x] PR 템플릿 — `.github/pull_request_template.md`
-- [ ] API 계약 확정 — `docs/api.md` (FR-001~FR-019)
+- [x] API 계약 확정 — `docs/api.md` (FR-001~FR-019)
 - [ ] 개발 계획: 마일스톤, 작업 단위, 병렬 레인 — `docs/plan.md`
 - [ ] 서버 골격: FastAPI, Python 3.12, uv, ruff, mypy, pytest, `GET /health` 테스트 (NFR-004, NFR-009)
 - [ ] 앱 골격: Expo SDK 58, Expo Router, TypeScript, ESLint, Prettier, Jest, 첫 화면 렌더 테스트
