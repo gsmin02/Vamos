@@ -295,6 +295,26 @@ def test_detect_source_type_matches_host_not_text(url: str, expected: str) -> No
             "https://example.com:8443/cafe",
             id="keeps-other-port",
         ),
+        pytest.param(
+            "https://example.com:0443/cafe",
+            "https://example.com/cafe",
+            id="default-https-port-with-leading-zero",
+        ),
+        pytest.param(
+            "http://example.com:080/cafe",
+            "http://example.com/cafe",
+            id="default-http-port-with-leading-zero",
+        ),
+        pytest.param(
+            "https://[2001:DB8::1]:0443/cafe",
+            "https://[2001:db8::1]/cafe",
+            id="ipv6-default-port",
+        ),
+        pytest.param(
+            "https://[2001:db8::1]:8443/cafe",
+            "https://[2001:db8::1]:8443/cafe",
+            id="ipv6-keeps-other-port",
+        ),
         pytest.param("https://example.com", "https://example.com/", id="empty-path"),
         pytest.param(
             "https://example.com?utm_source=kakao",

@@ -148,11 +148,13 @@ def normalize_url(url: str) -> str:
 
 
 def _normalize_netloc(parts: SplitResult) -> str:
-    """호스트를 소문자로 바꾸고 기본 포트를 지운다."""
+    """호스트를 소문자로 바꾸고 기본 포트를 지운다.
+
+    포트는 숫자로 비교하므로 :0443처럼 앞에 0이 붙어도 지운다. 포트는 마지막 : 뒤에 있다.
+    """
     netloc = parts.netloc.lower()
-    default_port = _DEFAULT_PORTS[parts.scheme]
-    if parts.port == default_port:
-        netloc = netloc.removesuffix(f":{default_port}")
+    if parts.port == _DEFAULT_PORTS[parts.scheme]:
+        netloc = netloc[: netloc.rindex(":")]
     return netloc
 
 
