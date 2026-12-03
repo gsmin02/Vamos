@@ -191,8 +191,7 @@ export function getDecisions(tripId: string): Promise<DecisionGroup> {
 /** 스크린샷 글자 인식 — POST /v1/trips/{trip_id}/screenshots */
 export function uploadScreenshot(tripId: string, image: ScreenshotImage): Promise<ResolveResult> {
   const form = new FormData();
-  // React Native의 FormData는 { uri, name, type } 객체를 파일로 보낸다. DOM 타입에는 이 형식이 없어 형을 바꾼다.
-  form.append('image', image as unknown as Blob);
+  form.append('image', image, image.name);
   return authorized<ResolveResult>('POST', path`/v1/trips/${tripId}/screenshots`, { form });
 }
 

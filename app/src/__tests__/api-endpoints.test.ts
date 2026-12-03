@@ -45,6 +45,14 @@ afterEach(() => {
 
 const FORM_DATA = 'multipart/form-data';
 
+/** PNG 파일의 첫 8바이트(파일 서명) */
+const PNG_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** 파일 이름이 있는 이미지 Blob. 앱에서는 expo-file-system의 File이 이 자리에 온다. */
+function screenshot(name: string, type: string): Blob & { name: string } {
+  return Object.assign(new Blob([new Uint8Array(PNG_BYTES)], { type }), { name });
+}
+
 type EndpointCase = {
   name: string;
   call: () => Promise<unknown>;
@@ -191,12 +199,7 @@ const ENDPOINTS: EndpointCase[] = [
   },
   {
     name: 'uploadScreenshot',
-    call: () =>
-      uploadScreenshot('trip-1', {
-        uri: 'file:///tmp/screenshot.jpg',
-        name: 'screenshot.jpg',
-        type: 'image/jpeg',
-      }),
+    call: () => uploadScreenshot('trip-1', screenshot('screenshot.jpg', 'image/jpeg')),
     line: 'POST /v1/trips/trip-1/screenshots',
     body: FORM_DATA,
   },
@@ -334,19 +337,45 @@ describe('PATCH /v1/candidates/{candidate_id} 본문(D24)', () => {
 });
 
 describe('스크린샷 업로드', () => {
-  it('image 필드 하나를 multipart로 보내고 Content-Type은 fetch가 정하게 둔다', async () => {
+  // 앱에서는 React Native의 FormData에 Expo가 패치를 더하고, expo/fetch가 본문을 multipart로 바꾼다.
+  // Jest의 FormData는 Node 구현이라 앱과 같은 FormData로 바꿔 끼우고, Expo의 인코더로 본문을 만들어 본다.
+  const NodeFormData = globalThis.FormData;
+  const { convertFormDataAsync } = jest.requireActual<{
+    convertFormDataAsync(form: FormData, boundary: string): Promise<{ body: Uint8Array }>;
+  }>('expo/src/winter/fetch/convertFormData');
+
+  beforeAll(() => {
+    const AppFormData = jest.requireActual<{ default: typeof FormData }>(
+      'react-native/Libraries/Network/FormData',
+    ).default;
+    jest
+      .requireActual<{ installFormDataPatch(formData: typeof FormData): void }>(
+        'expo/src/winter/FormData',
+      )
+      .installFormDataPatch(AppFormData);
+    globalThis.FormData = AppFormData;
+  });
+
+  afterAll(() => {
+    globalThis.FormData = NodeFormData;
+  });
+
+  it('image 필드에 파일 이름·MIME 타입·바이트를 multipart로 보내고 Content-Type은 fetch가 정하게 둔다', async () => {
     const requests = fakeFetch(BASE_URL, {
       'POST /v1/trips/trip-1/screenshots': [jsonResponse(201, {})],
     });
 
-    await uploadScreenshot('trip-1', {
-      uri: 'file:///tmp/screenshot.png',
-      name: 'screenshot.png',
-      type: 'image/png',
-    });
+    await uploadScreenshot('trip-1', screenshot('screenshot.png', 'image/png'));
 
-    const body = requests[0].body as FormData;
-    expect(body.has('image')).toBe(true);
+    const { body } = await convertFormDataAsync(requests[0].body as FormData, 'BOUNDARY');
+    const text = (value: string) => [...new TextEncoder().encode(value)];
+    expect([...body]).toEqual([
+      ...text('--BOUNDARY\r\n'),
+      ...text('content-disposition: form-data; name="image"; filename="screenshot.png"\r\n'),
+      ...text('content-type: image/png\r\n\r\n'),
+      ...PNG_BYTES,
+      ...text('\r\n--BOUNDARY--\r\n'),
+    ]);
     expect(requests[0].headers['content-type']).toBeUndefined();
   });
 });

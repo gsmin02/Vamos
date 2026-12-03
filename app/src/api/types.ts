@@ -262,7 +262,11 @@ export type VoteResult = {
   votes: VoteCounts;
 };
 
-/** 기기에서 고른 이미지(React Native의 FormData 파일 형식). JPG·PNG 10MB 이하다. */
-export type ScreenshotImage = { uri: string; name: string; type: 'image/jpeg' | 'image/png' };
+/**
+ * 기기에서 고른 이미지. 파일 이름이 있는 Blob이고 JPG·PNG 10MB 이하다.
+ * 고른 이미지의 uri로 만든 expo-file-system의 File(`new File(uri)`)을 넘긴다. File은 이름·MIME 타입·바이트를 가진다.
+ * expo/fetch는 React Native의 `{ uri, name, type }` 객체를 multipart로 보내지 못한다.
+ */
+export type ScreenshotImage = Blob & { name: string };
 
 export type CreateCommentRequest = { body: string };
