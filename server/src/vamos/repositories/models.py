@@ -6,6 +6,7 @@
 - 제약 이름은 NAMING_CONVENTION으로 정한다. 마이그레이션이 이름으로 제약을 찾아 고칠 수 있다.
 """
 
+import hashlib
 import uuid
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -26,7 +27,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 from sqlalchemy.types import TypeDecorator
 
 NAMING_CONVENTION = {
@@ -168,10 +169,11 @@ class SharedItem(Base):
     __table_args__ = (
         UniqueConstraint("trip_id", "client_request_id"),
         # 같은 링크는 여행방에 하나만 둔다. 버린 항목은 빼서 같은 링크를 다시 저장할 수 있다(D22).
+        # 키는 링크 원문 대신 그 해시다. 2048자 한글 링크는 PostgreSQL B-tree 키 한도를 넘는다(D28).
         Index(
-            "uq_shared_items_trip_id_normalized_url",
+            "uq_shared_items_trip_id_normalized_url_hash",
             "trip_id",
-            "normalized_url",
+            "normalized_url_hash",
             unique=True,
             sqlite_where=_SHARE_KEPT,
             postgresql_where=_SHARE_KEPT,
@@ -185,6 +187,8 @@ class SharedItem(Base):
     client_request_id: Mapped[uuid.UUID | None]
     source_url: Mapped[str | None] = mapped_column(Text)
     normalized_url: Mapped[str | None] = mapped_column(Text)
+    # 같은 링크 판별 키. normalized_url을 넣으면 모델이 채운다(_fill_normalized_url_hash).
+    normalized_url_hash: Mapped[str | None] = mapped_column(String(64))
     source_type: Mapped[SourceType] = mapped_column(_enum(SourceType, "source_type"))
     shared_text: Mapped[str | None] = mapped_column(Text)
     meta_title: Mapped[str | None] = mapped_column(String(200))
@@ -196,6 +200,12 @@ class SharedItem(Base):
     candidate_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("candidates.id"))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now, onupdate=utc_now)
+
+    @validates("normalized_url")
+    def _fill_normalized_url_hash(self, _key: str, url: str | None) -> str | None:
+        """정규화 링크(UTF-8)의 SHA-256을 함께 저장한다. 링크가 길어도 키는 16진수 64자다."""
+        self.normalized_url_hash = None if url is None else hashlib.sha256(url.encode()).hexdigest()
+        return url
 
 
 class Place(Base):

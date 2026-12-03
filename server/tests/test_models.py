@@ -339,6 +339,23 @@ def test_link_cannot_repeat_while_share_is_kept(db_session: Session, status: Sha
     assert_rejected(db_session, new_share(trip, host))
 
 
+def long_korean_link() -> str:
+    """API 상한(2048자)을 채운 한글 경로 링크. 글자를 계속 바꿔, DB가 압축해 줄이지 못하게 한다."""
+    prefix = "https://blog.naver.com/vamos/"
+    hangul = (chr(0xAC00 + i * 7919 % 11172) for i in range(2048 - len(prefix)))
+    return prefix + "".join(hangul)
+
+
+def test_link_up_to_api_limit_is_saved_once_per_trip(db_session: Session) -> None:
+    """2048자 한글 링크는 6천 바이트가 넘어도 PostgreSQL 인덱스 키 한도에 걸리지 않는다."""
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    link = long_korean_link()
+    add(db_session, new_share(trip, host, source_url=link, normalized_url=link))
+
+    assert_rejected(db_session, new_share(trip, host, source_url=link, normalized_url=link))
+
+
 def test_discarded_link_can_be_shared_again(db_session: Session) -> None:
     host = add_user(db_session)
     trip = add_trip(db_session, host)

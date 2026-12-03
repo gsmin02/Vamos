@@ -116,6 +116,7 @@ def upgrade() -> None:
         sa.Column("client_request_id", sa.Uuid(), nullable=True),
         sa.Column("source_url", sa.Text(), nullable=True),
         sa.Column("normalized_url", sa.Text(), nullable=True),
+        sa.Column("normalized_url_hash", sa.String(length=64), nullable=True),
         sa.Column(
             "source_type",
             _enum(
@@ -178,9 +179,9 @@ def upgrade() -> None:
     )
     share_kept = sa.text("status <> 'DISCARDED'")
     op.create_index(
-        "uq_shared_items_trip_id_normalized_url",
+        "uq_shared_items_trip_id_normalized_url_hash",
         "shared_items",
-        ["trip_id", "normalized_url"],
+        ["trip_id", "normalized_url_hash"],
         unique=True,
         sqlite_where=share_kept,
         postgresql_where=share_kept,
@@ -220,7 +221,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("votes")
-    op.drop_index("uq_shared_items_trip_id_normalized_url", table_name="shared_items")
+    op.drop_index("uq_shared_items_trip_id_normalized_url_hash", table_name="shared_items")
     op.drop_table("shared_items")
     op.drop_table("trip_members")
     op.drop_table("candidates")
