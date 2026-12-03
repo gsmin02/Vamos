@@ -1,5 +1,16 @@
 import { apiBaseUrl } from '@/api/config';
 
+// 테스트는 Node에서 돈다. tsconfig의 types에 node를 넣으면 앱 코드에도 Node 전역 타입이 들어가므로, 여기서 쓰는 함수의 형만 적는다.
+declare const __dirname: string;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { readdirSync, readFileSync } = require('fs') as {
+  readdirSync(dir: string, options: { recursive: true; encoding: 'utf8' }): string[];
+  readFileSync(file: string, encoding: 'utf8'): string;
+};
+
+const APP_DIR = `${__dirname}/../..`;
+const SRC_DIR = `${APP_DIR}/src`;
+
 const originalValue = process.env.EXPO_PUBLIC_API_BASE_URL;
 
 function setApiBaseUrlEnv(value: string | undefined): void {
@@ -34,5 +45,25 @@ describe('API 기본 주소', () => {
 
     setApiBaseUrlEnv('');
     expect(apiBaseUrl()).toBe('http://localhost:8000');
+  });
+});
+
+describe('앱 번들의 환경 변수(NFR-004)', () => {
+  // 빌드는 코드가 읽는 EXPO_PUBLIC_ 변수의 값만 번들에 넣는다. 그래서 읽는 변수가 서버 주소 하나면 외부 API 키가 번들에 들어가지 않는다.
+  it('앱 코드가 읽는 EXPO_PUBLIC_ 변수는 서버 주소 하나다', () => {
+    const appSource = readdirSync(SRC_DIR, { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.tsx?$/.test(file) && !/__tests__|test-utils/.test(file))
+      .map((file) => readFileSync(`${SRC_DIR}/${file}`, 'utf8'))
+      .join('\n');
+
+    expect([...new Set(appSource.match(/EXPO_PUBLIC_\w+/g))]).toEqual(['EXPO_PUBLIC_API_BASE_URL']);
+  });
+
+  it('.env.example에는 서버 주소 하나만 둔다', () => {
+    const example = readFileSync(`${APP_DIR}/.env.example`, 'utf8');
+
+    expect([...example.matchAll(/^(\w+)=/gm)].map(([, name]) => name)).toEqual([
+      'EXPO_PUBLIC_API_BASE_URL',
+    ]);
   });
 });
