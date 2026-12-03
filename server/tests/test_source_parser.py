@@ -410,6 +410,11 @@ def test_normalize_url_keeps_different_links_apart(first: str, second: str) -> N
             id="ipv4-host",
         ),
         pytest.param("https://예시.한국/카페", "https://예시.한국/카페", id="non-ascii-host"),
+        pytest.param(
+            "https://example.com/@haeundae_cafe",
+            "https://example.com/@haeundae_cafe",
+            id="at-sign-in-path",
+        ),
     ],
 )
 def test_validate_url_returns_link(url: str, expected: str) -> None:
@@ -439,6 +444,10 @@ def test_validate_url_returns_link(url: str, expected: str) -> None:
         pytest.param("https://cafe^menu.example/", id="caret-in-host"),
         pytest.param("https://cafe%zzmenu.example/", id="broken-percent-in-host"),
         pytest.param("http://[v1.cafe]/", id="ipvfuture-host"),
+        pytest.param("https://user:secret@example.com/cafe", id="userinfo-with-password"),
+        pytest.param("https://user@example.com/cafe", id="userinfo-without-password"),
+        pytest.param("https://@example.com/cafe", id="empty-userinfo"),
+        pytest.param("https://example.com\\@evil.example/", id="backslash-userinfo"),
     ],
 )
 def test_validate_url_rejects_non_http_link(url: str) -> None:
@@ -492,6 +501,11 @@ def test_validate_url_rejects_over_2048_characters(filler: str) -> None:
             "https://cafe|menu.example/ https://naver.me/5AbCdEfG",
             "https://naver.me/5AbCdEfG",
             id="skips-invalid-host",
+        ),
+        pytest.param(
+            "https://user:secret@example.com/cafe https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="skips-userinfo",
         ),
         pytest.param(_link_of_length(2049), None, id="none-when-only-invalid"),
     ],

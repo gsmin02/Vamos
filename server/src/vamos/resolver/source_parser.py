@@ -26,7 +26,8 @@ class InvalidUrlError(Exception):
     """링크가 http/https 절대 주소가 아니거나 2048자를 넘는다(api.md의 INVALID_URL).
 
     Pydantic 검증기 안에서 던져도 422 INVALID_INPUT으로 바뀌지 않도록 ValueError를 상속하지
-    않는다. 메시지에는 링크 원문을 넣지 않는다(설계서 16.1 로그).
+    않는다. 메시지에는 링크 원문을 넣지 않는다(설계서 16.1 로그). 사용자 정보(user:pass@)가
+    있는 링크도 이 오류다(RFC 9110 4.2.4).
     """
 
     def __init__(self) -> None:
@@ -100,7 +101,7 @@ def _ends_with_unmatched_paren(link: str) -> bool:
 def _is_valid_url(link: str) -> bool:
     """공백·제어 문자가 없고 2048자 이하인 http/https 절대 주소인지 본다.
 
-    호스트는 RFC 3986 문법을 따라야 한다.
+    호스트는 RFC 3986 문법을 따라야 하고, 사용자 정보(user:pass@)는 받지 않는다.
     """
     if len(link) > MAX_URL_LENGTH or _SPACE_OR_CONTROL.search(link):
         return False
@@ -109,8 +110,11 @@ def _is_valid_url(link: str) -> bool:
         _ = parts.port  # 포트가 숫자가 아니거나 범위를 벗어나면 ValueError다.
     except ValueError:
         return False
-    host_and_port = parts.netloc.rpartition("@")[2]
-    return parts.scheme in _DEFAULT_PORTS and _HOST_AND_PORT.fullmatch(host_and_port) is not None
+    return (
+        parts.scheme in _DEFAULT_PORTS
+        and "@" not in parts.netloc  # 사용자 정보는 오류로 다룬다(RFC 9110 4.2.4).
+        and _HOST_AND_PORT.fullmatch(parts.netloc) is not None
+    )
 
 
 def detect_source_type(url: str) -> SourceType:
@@ -144,13 +148,12 @@ def normalize_url(url: str) -> str:
 
 
 def _normalize_netloc(parts: SplitResult) -> str:
-    """호스트를 소문자로 바꾸고 기본 포트를 지운다. 사용자 정보는 그대로 둔다."""
-    userinfo, at, host_port = parts.netloc.rpartition("@")
-    host_port = host_port.lower()
+    """호스트를 소문자로 바꾸고 기본 포트를 지운다."""
+    netloc = parts.netloc.lower()
     default_port = _DEFAULT_PORTS[parts.scheme]
     if parts.port == default_port:
-        host_port = host_port.removesuffix(f":{default_port}")
-    return f"{userinfo}{at}{host_port}"
+        netloc = netloc.removesuffix(f":{default_port}")
+    return netloc
 
 
 def _remove_tracking_params(query: str) -> str:
