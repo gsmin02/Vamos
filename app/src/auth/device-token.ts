@@ -3,6 +3,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 import { sendRequest } from '@/api/client';
+import { ApiError } from '@/api/errors';
 import type { DeviceRegistration } from '@/api/types';
 
 const TOKEN_KEY = 'vamos.device_token';
@@ -20,9 +21,29 @@ export function getDeviceToken(): Promise<string> {
   return currentToken ?? remember(loadOrRegister());
 }
 
-/** 기기 토큰을 붙여 요청한다. */
+/**
+ * 기기 토큰을 붙여 요청한다. 401이면 토큰을 지우고 기기를 다시 등록해 같은 요청을 한 번 더 보낸다(api.md 2장).
+ * 401은 서버가 요청을 처리하기 전에 돌려주므로 다시 보내도 같은 요청이 두 번 처리되지 않는다.
+ */
 export async function withDeviceToken<T>(send: (token: string) => Promise<T>): Promise<T> {
-  return send(await getDeviceToken());
+  const issued = getDeviceToken();
+  const token = await issued;
+  try {
+    return await send(token);
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === 'UNAUTHORIZED')) {
+      throw error;
+    }
+    return send(await renewDeviceToken(issued));
+  }
+}
+
+/**
+ * 서버가 받지 않은 토큰을 지우고 다시 등록한다.
+ * 같은 토큰으로 401을 받은 다른 요청이 먼저 다시 등록했으면 그 토큰을 함께 쓴다.
+ */
+function renewDeviceToken(rejected: Promise<string>): Promise<string> {
+  return currentToken === rejected ? remember(deleteAndRegister()) : getDeviceToken();
 }
 
 function remember(token: Promise<string>): Promise<string> {
@@ -44,4 +65,9 @@ async function registerAndSave(): Promise<string> {
   const { device_token: token } = await registerDevice();
   await SecureStore.setItemAsync(TOKEN_KEY, token);
   return token;
+}
+
+async function deleteAndRegister(): Promise<string> {
+  await SecureStore.deleteItemAsync(TOKEN_KEY);
+  return registerAndSave();
 }
