@@ -94,10 +94,10 @@
 
 ### R-01 출처 판별과 링크 정규화 `server`
 
-- [ ] 공유 텍스트에서 첫 http/https 링크 추출 (FR-001, FR-002)
-- [ ] 출처 판별: INSTAGRAM, NAVER_BLOG, NAVER_MAP, KAKAO_MAP, OTHER (FR-003)
-- [ ] 링크 정규화: 추적 파라미터 제거, 캐시 키 (13.2 normalized_url)
-- [ ] 예외: http/https가 아니거나 2048자를 넘는 링크 거부 (TC-11, 16.1)
+- [x] 공유 텍스트에서 첫 http/https 링크 추출 (FR-001, FR-002)
+- [x] 출처 판별: INSTAGRAM, NAVER_BLOG, NAVER_MAP, KAKAO_MAP, OTHER (FR-003)
+- [x] 링크 정규화: 추적 파라미터 제거, 캐시 키 (13.2 normalized_url)
+- [x] 예외: http/https가 아니거나 2048자를 넘는 링크 거부 (TC-11, 16.1)
 
 ### R-02 안전한 링크 메타데이터 조회 `server`
 
