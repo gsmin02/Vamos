@@ -22,7 +22,7 @@ export function getDeviceToken(): Promise<string> {
 }
 
 /**
- * 기기 토큰을 붙여 요청한다. 401이면 토큰을 지우고 기기를 다시 등록해 같은 요청을 한 번 더 보낸다(api.md 2장).
+ * 기기 토큰을 붙여 요청한다. 401이면 토큰을 지우고 기기를 다시 등록해 같은 요청을 한 번 더 보낸다(api.md 2장, D28).
  * 401은 서버가 요청을 처리하기 전에 돌려주므로 다시 보내도 같은 요청이 두 번 처리되지 않는다.
  */
 export async function withDeviceToken<T>(send: (token: string) => Promise<T>): Promise<T> {
