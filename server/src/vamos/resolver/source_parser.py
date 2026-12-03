@@ -138,7 +138,7 @@ def normalize_url(url: str) -> str:
     query = _remove_tracking_params(parts.query)
     if query:
         normalized += f"?{query}"
-    if parts.fragment:
+    if "#" in url:  # 빈 프래그먼트도 #를 남긴다(RFC 3986 6.2.3).
         normalized += f"#{parts.fragment}"
     return normalized
 

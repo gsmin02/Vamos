@@ -312,6 +312,11 @@ def test_detect_source_type_matches_host_not_text(url: str, expected: str) -> No
             id="fragment-after-removed-query",
         ),
         pytest.param(
+            "https://example.org/cafe#",
+            "https://example.org/cafe#",
+            id="keeps-empty-fragment",
+        ),
+        pytest.param(
             "https://naver.me/5AbCdEfG",
             "https://naver.me/5AbCdEfG",
             id="already-normalized",
@@ -363,6 +368,11 @@ def test_normalize_url_treats_variants_as_same_link(first: str, second: str) -> 
             "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&logNo=223456789012",
             "https://blog.naver.com/PostView.naver?blogId=haeundae_cafe&logNo=223456789013",
             id="post-in-query",
+        ),
+        pytest.param(
+            "https://example.org/cafe#",
+            "https://example.org/cafe",
+            id="empty-fragment",
         ),
     ],
 )
