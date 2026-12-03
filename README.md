@@ -107,6 +107,24 @@ npm run format:check # 포맷
 npm test             # 테스트
 ```
 
+### 공유 수신 확인(개발 빌드)
+
+다른 앱의 공유 메뉴로 받는 기능은 Expo Go에서 동작하지 않는다. `expo-sharing`의 config plugin이 만든 네이티브 설정(Android 인텐트 필터, iOS 공유 확장)이 들어간 개발 빌드로 확인한다([D28](docs/decisions.md#d28-공유-수신-라이브러리와-앱-번들-id)).
+
+```bash
+cd app
+npx expo run:android # Android SDK 필요
+npx expo run:ios     # Xcode 필요. 실기기는 --device를 붙이고, App Group 때문에 Apple 개발자 계정 설정이 필요할 수 있다
+```
+
+이 명령은 `ios/`, `android/`를 만들면서 `package.json`의 `android`·`ios` 스크립트도 바꾼다. 생성물과 스크립트 변경은 커밋하지 않는다.
+
+Android 에뮬레이터에서는 다음 명령으로 공유를 흉내 내고, 받을 앱 목록이 뜨면 바모스를 고른다. iOS 시뮬레이터에서는 Safari의 더 보기(⋯) → 공유에서 바모스를 고른다. 공유 주소(`vamos://expo-sharing`)를 공유 받기 화면(S5)으로 잇는 연결과 그 화면은 A-06에서 만든다. 그 전에는 공유 메뉴에서 앱이 열리는 것까지 확인할 수 있다.
+
+```bash
+adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://naver.me/example"
+```
+
 ### PostgreSQL(선택)
 
 ```bash

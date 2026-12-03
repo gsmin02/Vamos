@@ -152,7 +152,7 @@
 
 ### A-04 공유 수신 기술 검증 `app`
 
-- [ ] expo-sharing(`useIncomingShare`)과 expo-share-intent 비교, iOS·Android 개발 빌드에서 출처 3종 수신 확인, 결과를 결정 기록에 남김 (FR-001, R3)
+- [x] expo-sharing(`useIncomingShare`)과 expo-share-intent 비교, iOS·Android 개발 빌드에서 출처 3종 수신 확인, 결과를 결정 기록에 남김 (FR-001, R3)
 
 ### A-05 붙여넣기 등록과 임시 보관함 `app`
 
