@@ -1,3 +1,5 @@
+import * as SecureStore from 'expo-secure-store';
+
 import {
   confirmCandidate,
   confirmShare,
@@ -16,7 +18,6 @@ import {
   listRegions,
   listShares,
   listTrips,
-  registerDevice,
   reissueInvite,
   resolveShare,
   saveVote,
@@ -26,10 +27,17 @@ import {
   uploadScreenshot,
 } from '@/api/endpoints';
 import type { Trip } from '@/api/types';
+import { registerDevice } from '@/auth/device-token';
 import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
+
+jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
+
+beforeAll(async () => {
+  await SecureStore.setItemAsync('vamos.device_token', 'device-token-1');
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -43,12 +51,19 @@ type EndpointCase = {
   line: string;
   /** 보낸 JSON 본문. undefined면 본문이 없고, FORM_DATA면 multipart 본문이다. */
   body?: unknown;
+  /** api.md 2장의 권한이 '없음'이라 기기 토큰을 붙이지 않는 엔드포인트 */
+  public?: true;
 };
 
 // api.md 5장의 엔드포인트. GET /i/{invite_token}은 브라우저가 여는 HTML 페이지라 앱 함수가 없다.
 const ENDPOINTS: EndpointCase[] = [
-  { name: 'getHealth', call: () => getHealth(), line: 'GET /health' },
-  { name: 'registerDevice', call: () => registerDevice(), line: 'POST /v1/devices' },
+  { name: 'getHealth', call: () => getHealth(), line: 'GET /health', public: true },
+  {
+    name: 'registerDevice',
+    call: () => registerDevice(),
+    line: 'POST /v1/devices',
+    public: true,
+  },
   { name: 'listRegions', call: () => listRegions(), line: 'GET /v1/regions' },
   {
     name: 'createTrip',
@@ -199,12 +214,13 @@ const ENDPOINTS: EndpointCase[] = [
 ];
 
 describe('API 엔드포인트 함수', () => {
-  it.each(ENDPOINTS)('$name → $line', async ({ call, line, body }) => {
+  it.each(ENDPOINTS)('$name → $line', async ({ call, line, body, public: isPublic }) => {
     const requests = fakeFetch(BASE_URL, { [line]: [jsonResponse(200, {})] });
 
     await call();
 
     expect(requestLines(requests)).toEqual([line]);
+    expect(requests[0].headers.authorization).toBe(isPublic ? undefined : 'Bearer device-token-1');
     const sent = requests[0].body;
     if (body === undefined) {
       expect(sent).toBeUndefined();

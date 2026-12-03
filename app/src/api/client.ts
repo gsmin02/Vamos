@@ -10,6 +10,8 @@ export type RequestOptions = {
   form?: FormData;
   /** 쿼리 문자열. 배열은 같은 이름으로 여러 번 붙이고, undefined인 항목은 뺀다. */
   query?: Record<string, string | readonly string[] | undefined>;
+  /** 기기 토큰. 있으면 Authorization: Bearer 헤더로 보낸다(api.md 2장). */
+  token?: string;
 };
 
 /** 바모스 서버에 요청하고 JSON 응답 본문을 돌려준다. 실패하면 ApiError를 던진다. */
@@ -57,6 +59,9 @@ function requestHeaders(options: RequestOptions): Record<string, string> {
   const headers: Record<string, string> = {};
   if (options.json !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (options.token !== undefined) {
+    headers.Authorization = `Bearer ${options.token}`;
   }
   return headers;
 }

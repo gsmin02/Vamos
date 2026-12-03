@@ -1,9 +1,17 @@
+import * as SecureStore from 'expo-secure-store';
+
 import { getTrip, joinTrip, resolveShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import { fakeFetch, jsonResponse } from '@/test-utils/fake-fetch';
 
+jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
+
+beforeAll(async () => {
+  await SecureStore.setItemAsync('vamos.device_token', 'device-token-1');
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
