@@ -33,8 +33,10 @@ class InvalidUrlError(Exception):
         super().__init__("링크는 http/https 절대 주소이고 2048자 이하여야 한다")
 
 
-# http/https로 시작해 공백 전까지를 링크 후보로 본다. <, >, "는 링크에 쓸 수 없어 끝으로 본다.
-_LINK_CANDIDATE = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
+# 스킴(RFC 3986 3.1)의 첫 글자부터 공백 전까지를 링크 후보로 본다. 스킴을 처음부터 읽어야
+# web+https://의 https://를 링크로 잘못 읽지 않는다. http/https인지는 _is_valid_url이 본다.
+# <, >, "는 링크에 쓸 수 없어 끝으로 본다.
+_LINK_CANDIDATE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"]+")
 # GFM 자동 링크 확장처럼 후보 끝의 문장 부호와 짝이 없는 닫는 괄호는 링크로 보지 않는다.
 _TRAILING_PUNCTUATION = ".,:;!?'"
 # 공백과 제어 문자는 링크에 들어갈 수 없다.

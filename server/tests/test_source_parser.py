@@ -62,6 +62,29 @@ def test_find_first_url_returns_first_http_link(text: str, expected: str) -> Non
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        pytest.param(
+            "web+https://example.org/a https://example.org/b",
+            "https://example.org/b",
+            id="other-scheme-ending-in-https",
+        ),
+        pytest.param(
+            "web+https://example.org/a (https://example.org/b)",
+            "https://example.org/b",
+            id="link-in-parens-after-other-scheme",
+        ),
+        pytest.param("여기https://naver.me/Abc123", "https://naver.me/Abc123", id="after-hangul"),
+        pytest.param(
+            "추천 1.https://naver.me/Abc123", "https://naver.me/Abc123", id="after-number"
+        ),
+    ],
+)
+def test_find_first_url_checks_scheme_boundary(text: str, expected: str) -> None:
+    assert find_first_url(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         pytest.param("여기 https://naver.me/Abc123.", "https://naver.me/Abc123", id="period"),
         pytest.param("https://naver.me/Abc123, 여기도", "https://naver.me/Abc123", id="comma"),
         pytest.param("https://naver.me/Abc123!!", "https://naver.me/Abc123", id="exclamations"),
