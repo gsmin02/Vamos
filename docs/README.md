@@ -34,7 +34,7 @@
 - [x] 데이터 모델: User, Trip, TripMember, SharedItem, Place, Candidate, Vote (13.2)
 - [x] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), SharedItem(trip_id, client_request_id), 버리지 않은 SharedItem(trip_id, normalized_url), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016, NFR-002)
 - [x] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용, DB 드라이버와 마이그레이션 방식 결정 기록
-- [ ] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
+- [x] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
 
 ### S-02 공통 오류 형식과 기기 인증 `server`
 

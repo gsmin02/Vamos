@@ -1,12 +1,17 @@
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import QueuePool, text
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import QueuePool, make_url, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from vamos.repositories.db import create_db_engine, get_engine, get_session
+from vamos.repositories.models import User
 
 
 @pytest.fixture
@@ -66,3 +71,28 @@ def test_sqlite_savepoint_stays_inside_outer_transaction(tmp_path: Path) -> None
 
     with engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM marker")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_each_test_starts_with_empty_database(db_session: Session, run: int) -> None:
+    """두 번 도는 같은 테스트가 매번 빈 DB를 받는다. 앞선 실행이 커밋한 행이 남지 않는다."""
+    assert db_session.scalars(select(User)).all() == []
+
+    db_session.add(User(device_token_hash=f"run-{run}"))
+    db_session.commit()
+
+
+def test_test_database_is_built_by_migrations(db_session: Session, alembic_config: Config) -> None:
+    """테스트 DB는 마이그레이션으로 만든다. 그래야 제약 테스트가 마이그레이션의 제약을 검증한다."""
+    head = ScriptDirectory.from_config(alembic_config).get_current_head()
+
+    current = MigrationContext.configure(db_session.connection()).get_current_revision()
+
+    assert current == head
+
+
+def test_test_database_follows_test_database_url(db_session: Session) -> None:
+    """TEST_DATABASE_URL을 주면 그 DB에서 테스트한다. CI의 PostgreSQL 작업을 지킨다."""
+    expected = make_url(os.environ.get("TEST_DATABASE_URL") or "sqlite://").get_backend_name()
+
+    assert db_session.get_bind().dialect.name == expected

@@ -306,10 +306,11 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | 제약 이름 | 이름 규칙(`pk_`, `fk_`, `uq_`, `ck_`, `ix_`)으로 붙인다 |
 | 시각 | UTC로 저장한다. PostgreSQL은 `timestamptz`이고, 시간대를 저장하지 않는 SQLite는 읽을 때 UTC를 붙인다. 시간대가 없는 시각은 저장하지 않는다 |
 | SQLite | 연결마다 외래 키 검사를 켜고 PEP 249 트랜잭션 방식을 쓴다. 열을 고치는 마이그레이션은 표를 새로 만들어 옮기는 batch 방식으로 만든다 |
+| 테스트 DB | 테스트마다 빈 DB를 만들고 마이그레이션을 적용한다. 기본은 SQLite 파일이다. `TEST_DATABASE_URL`에 PostgreSQL 주소를 주면 그 DB에 테스트마다 새 스키마를 만들고, 끝나면 지운다. CI는 두 방식을 모두 돌린다 |
 
 - 배경: 설계서 9.4는 PostgreSQL을 쓰고 로컬 개발·테스트는 SQLite로 한다고만 정했다. 드라이버와 마이그레이션 방식은 미결 항목이었다. 테스트는 SQLite로 빠르게 돌리지만, 중복과 의사 표시 규칙은 PostgreSQL에서도 같은 제약으로 지켜져야 한다([plan.md](plan.md) S-01).
-- 고려한 선택지: 드라이버 (a) psycopg2 (b) asyncpg와 비동기 SQLAlchemy (c) psycopg 3. 스키마 관리 (a) 앱 시작 때 `create_all` (b) Alembic 마이그레이션. 열거형 (a) PostgreSQL ENUM 타입 (b) VARCHAR와 검사 제약
-- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)).
+- 고려한 선택지: 드라이버 (a) psycopg2 (b) asyncpg와 비동기 SQLAlchemy (c) psycopg 3. 스키마 관리 (a) 앱 시작 때 `create_all` (b) Alembic 마이그레이션. 열거형 (a) PostgreSQL ENUM 타입 (b) VARCHAR와 검사 제약. 테스트 DB (a) 모델로 한 번 만들고 테스트마다 트랜잭션을 되돌림 (b) 테스트마다 새 DB에 마이그레이션 적용
+- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)). 테스트 DB를 모델로 만들면 마이그레이션에서 검사 제약이나 부분 인덱스 조건이 빠져도 테스트가 통과한다. 트랜잭션을 되돌리는 방식은 커밋과 여러 연결(같은 링크의 동시 저장, D22)을 시험하지 못한다. 마이그레이션 적용은 로컬 측정으로 SQLite에서 테스트당 약 7ms다. PostgreSQL은 DB 대신 스키마를 만들어 쓰므로, 개발용 DB를 그대로 줘도 기존 데이터를 건드리지 않는다.
 - 날짜: 2026-12-03
 
 ## 미결 항목
