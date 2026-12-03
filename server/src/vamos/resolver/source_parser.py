@@ -39,6 +39,12 @@ _LINK_CANDIDATE = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,:;!?'"
 # 공백과 제어 문자는 링크에 들어갈 수 없다.
 _SPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]")
+# RFC 3986 3.2.2 host와 3.2.3 port. 대괄호 안은 IPv6 주소이고, 값은 urlsplit이 검사한다.
+_IPV6_LITERAL = r"\[[0-9A-Fa-f:.]+\]"
+# 이름(IPv4 포함)은 unreserved, sub-delims, 퍼센트 인코딩으로 쓴다. 한글 도메인처럼 ASCII 밖의
+# 문자는 한글 경로와 같이 받는다(RFC 3987).
+_REG_NAME = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2}|[^\x00-\x7f])+"
+_HOST_AND_PORT = re.compile(rf"(?:{_IPV6_LITERAL}|{_REG_NAME})(?::[0-9]*)?")
 
 # 출처별 호스트. 이 호스트이거나 그 하위 도메인이면 그 출처다.
 # 단축 링크 naver.me와 kko.to는 지도 앱 공유로 본다(설계서 10.2).
@@ -90,7 +96,10 @@ def _ends_with_unmatched_paren(link: str) -> bool:
 
 
 def _is_valid_url(link: str) -> bool:
-    """공백·제어 문자가 없고 2048자 이하인 http/https 절대 주소인지 본다."""
+    """공백·제어 문자가 없고 2048자 이하인 http/https 절대 주소인지 본다.
+
+    호스트는 RFC 3986 문법을 따라야 한다.
+    """
     if len(link) > MAX_URL_LENGTH or _SPACE_OR_CONTROL.search(link):
         return False
     try:
@@ -98,7 +107,8 @@ def _is_valid_url(link: str) -> bool:
         _ = parts.port  # 포트가 숫자가 아니거나 범위를 벗어나면 ValueError다.
     except ValueError:
         return False
-    return parts.scheme in _DEFAULT_PORTS and bool(parts.hostname)
+    host_and_port = parts.netloc.rpartition("@")[2]
+    return parts.scheme in _DEFAULT_PORTS and _HOST_AND_PORT.fullmatch(host_and_port) is not None
 
 
 def detect_source_type(url: str) -> SourceType:

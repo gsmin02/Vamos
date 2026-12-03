@@ -366,6 +366,17 @@ def test_normalize_url_keeps_different_links_apart(first: str, second: str) -> N
             "https://namu.wiki/w/해운대",
             id="non-ascii-path",
         ),
+        pytest.param(
+            "https://[2001:db8::1]:8443/cafe",
+            "https://[2001:db8::1]:8443/cafe",
+            id="ipv6-host",
+        ),
+        pytest.param(
+            "http://127.0.0.1:8000/cafe",
+            "http://127.0.0.1:8000/cafe",
+            id="ipv4-host",
+        ),
+        pytest.param("https://예시.한국/카페", "https://예시.한국/카페", id="non-ascii-host"),
     ],
 )
 def test_validate_url_returns_link(url: str, expected: str) -> None:
@@ -390,6 +401,11 @@ def test_validate_url_returns_link(url: str, expected: str) -> None:
         pytest.param("http://example.com:99999/cafe", id="port-out-of-range"),
         pytest.param("http://example.com:abc/cafe", id="port-not-number"),
         pytest.param("http://[::1/cafe", id="broken-ipv6-host"),
+        pytest.param("https://cafe|menu.example/", id="pipe-in-host"),
+        pytest.param("https://example.com\\.instagram.com/", id="backslash-in-host"),
+        pytest.param("https://cafe^menu.example/", id="caret-in-host"),
+        pytest.param("https://cafe%zzmenu.example/", id="broken-percent-in-host"),
+        pytest.param("http://[v1.cafe]/", id="ipvfuture-host"),
     ],
 )
 def test_validate_url_rejects_non_http_link(url: str) -> None:
@@ -438,6 +454,11 @@ def test_validate_url_rejects_over_2048_characters(filler: str) -> None:
             "http://example.com:99999/cafe https://naver.me/5AbCdEfG",
             "https://naver.me/5AbCdEfG",
             id="skips-bad-port",
+        ),
+        pytest.param(
+            "https://cafe|menu.example/ https://naver.me/5AbCdEfG",
+            "https://naver.me/5AbCdEfG",
+            id="skips-invalid-host",
         ),
         pytest.param(_link_of_length(2049), None, id="none-when-only-invalid"),
     ],
