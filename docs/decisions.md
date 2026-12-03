@@ -37,6 +37,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D25 | AI 재해석은 결과를 찾았을 때만 공유 항목을 바꾸고, 실패하면 422 `AI_NO_RESULT`로 알린다 | Claude |
 | D26 | 호출 제한은 외부 API를 부를 수 있는 요청 전체에 적용하고, 캐시에는 저장해도 되는 필드만 두며, 외부 호출을 로그로 센다 | Claude |
 | D27 | 스크린샷은 글자 인식에 성공해야 공유 항목을 만들고, 인식 장애는 503으로 알린다 | Claude |
+| D28 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -293,6 +294,24 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 이유: (a)는 링크도 텍스트도 단서도 없는 항목을 미확인 목록에 남긴다. 이미지를 저장하지 않으므로 그 항목으로 다시 인식할 수도 없다. (b)는 이미지가 아직 기기에 있어 바로 다시 올릴 수 있고, 재검색의 외부 장애(503, 상태 유지)와 같은 방식이다. 글자 없음은 인식 서비스가 정상으로 응답한 결과다. 직접 검색(재검색 API)에는 공유 항목이 있어야 하므로 이때는 항목을 만든다.
 - 날짜: 2026-12-02
 
+## D28. DB 드라이버와 마이그레이션
+
+- 결정: PostgreSQL 드라이버는 psycopg 3(`psycopg[binary]`)이고, 접속 주소는 `postgresql+psycopg://`로 쓴다. SQLAlchemy는 동기 방식(엔진과 `Session`)으로 쓴다. 스키마는 Alembic 마이그레이션으로만 만들고 바꾸며, 같은 마이그레이션을 SQLite와 PostgreSQL에 적용한다. 세부 규칙은 아래 표와 같다.
+
+| 항목 | 규칙 |
+|---|---|
+| 적용 | `server`에서 `uv run alembic upgrade head`를 실행한다. 접속 주소는 설정의 `DATABASE_URL`(환경 변수 또는 `server/.env`)이고 `alembic.ini`에는 두지 않는다. 앱이 시작할 때 자동으로 적용하지 않는다 |
+| 새 마이그레이션 | `uv run alembic revision --autogenerate -m "<설명>"`으로 만들고 내용을 손으로 확인한다. autogenerate는 검사 제약과 부분 인덱스의 조건을 비교하지 않는다 |
+| 열거형 | DB 고유 ENUM 대신 VARCHAR(30)과 허용값 검사 제약으로 둔다 |
+| 제약 이름 | 이름 규칙(`pk_`, `fk_`, `uq_`, `ck_`, `ix_`)으로 붙인다 |
+| 시각 | UTC로 저장한다. PostgreSQL은 `timestamptz`이고, 시간대를 저장하지 않는 SQLite는 읽을 때 UTC를 붙인다. 시간대가 없는 시각은 저장하지 않는다 |
+| SQLite | 연결마다 외래 키 검사를 켜고 PEP 249 트랜잭션 방식을 쓴다. 열을 고치는 마이그레이션은 표를 새로 만들어 옮기는 batch 방식으로 만든다 |
+
+- 배경: 설계서 9.4는 PostgreSQL을 쓰고 로컬 개발·테스트는 SQLite로 한다고만 정했다. 드라이버와 마이그레이션 방식은 미결 항목이었다. 테스트는 SQLite로 빠르게 돌리지만, 중복과 의사 표시 규칙은 PostgreSQL에서도 같은 제약으로 지켜져야 한다([plan.md](plan.md) S-01).
+- 고려한 선택지: 드라이버 (a) psycopg2 (b) asyncpg와 비동기 SQLAlchemy (c) psycopg 3. 스키마 관리 (a) 앱 시작 때 `create_all` (b) Alembic 마이그레이션. 열거형 (a) PostgreSQL ENUM 타입 (b) VARCHAR와 검사 제약
+- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)).
+- 날짜: 2026-12-03
+
 ## 미결 항목
 
 다음은 해당 작업 단위에서 정하고 이 문서에 기록한다.
@@ -301,7 +320,6 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 |---|---|
 | 공유 수신 라이브러리(expo-sharing의 `useIncomingShare` 또는 expo-share-intent)와 앱 번들 ID | A-04 |
 | 개발용 HTTPS 주소와 배포 방식 | O-01 |
-| DB 드라이버와 마이그레이션 세부 | S-01 |
 | Kakao Local 쿼터와 캐시 허용 조건 | R-04, Q-01 |
 | 지도 보기 방식(지도 SDK 또는 지도 앱 연결) | X-05 |
 | LLM 모델과 호출 비용 | X-01 |
