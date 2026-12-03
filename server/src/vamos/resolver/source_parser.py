@@ -122,7 +122,8 @@ def detect_source_type(url: str) -> SourceType:
 
     링크는 validate_url이나 find_first_url을 거친 값이다.
     """
-    host = urlsplit(url).hostname or ""
+    # 호스트 끝의 점 하나는 DNS 루트라서 같은 이름이다. 정규화 링크에는 남기고 여기서만 뗀다(D28).
+    host = (urlsplit(url).hostname or "").removesuffix(".")
     for domain, source_type in _SOURCE_HOSTS.items():
         if host == domain or host.endswith(f".{domain}"):
             return source_type

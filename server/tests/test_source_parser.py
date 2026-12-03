@@ -236,6 +236,17 @@ def test_detect_source_type_by_link_table(url: str, expected: str) -> None:
             "OTHER",
             id="link-in-query",
         ),
+        pytest.param(
+            "https://www.instagram.com./p/C1a2B3c4D5e/",
+            "INSTAGRAM",
+            id="trailing-dot-subdomain",
+        ),
+        pytest.param("https://naver.me./5AbCdEfG", "NAVER_MAP", id="trailing-dot-host"),
+        pytest.param(
+            "https://www.instagram.com../p/C1a2B3c4D5e/",
+            "OTHER",
+            id="two-trailing-dots",
+        ),
     ],
 )
 def test_detect_source_type_matches_host_not_text(url: str, expected: str) -> None:
@@ -393,6 +404,11 @@ def test_normalize_url_treats_variants_as_same_link(first: str, second: str) -> 
             "https://example.org/cafe#",
             "https://example.org/cafe",
             id="empty-fragment",
+        ),
+        pytest.param(
+            "https://www.instagram.com./p/C1a2B3c4D5e/",
+            "https://www.instagram.com/p/C1a2B3c4D5e/",
+            id="trailing-dot-host",
         ),
     ],
 )
