@@ -1,12 +1,13 @@
 import { renderRouter, screen, waitFor } from 'expo-router/testing-library';
-import * as SecureStore from 'expo-secure-store';
 import { Text } from 'react-native';
 
 import RootLayout from '@/app/_layout';
 import { getDeviceToken } from '@/auth/device-token';
 import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
+import { items } from '@/test-utils/fake-secure-store';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
@@ -26,7 +27,7 @@ describe('앱 레이아웃', () => {
     expect(screen.getByText('첫 화면')).toBeOnTheScreen();
     await waitFor(() => expect(requestLines(requests)).toEqual(['POST /v1/devices']));
     await expect(getDeviceToken()).resolves.toBe('token-1');
-    expect(await SecureStore.getItemAsync('vamos.device_token')).toBe('token-1');
+    expect([...items.values()]).toEqual([expect.stringMatching(/:token-1$/)]);
     expect(requestLines(requests)).toEqual(['POST /v1/devices']);
   });
 });

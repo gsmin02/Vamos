@@ -67,7 +67,7 @@ export function errorFromResponse(
     return unexpectedResponse(status);
   }
   const { code, message, field } = body.error;
-  return new ApiError(code, message, status, field ?? null, parseRetryAfter(retryAfterHeader));
+  return new ApiError(code, message, status, field, parseRetryAfter(retryAfterHeader));
 }
 
 export function unexpectedResponse(status: number): ApiError {
@@ -76,7 +76,11 @@ export function unexpectedResponse(status: number): ApiError {
 
 function isErrorBody(body: unknown): body is ErrorBody {
   const error = (body as Partial<ErrorBody> | null | undefined)?.error;
-  return typeof error?.message === 'string' && ERROR_CODES.includes(error.code);
+  return (
+    typeof error?.message === 'string' &&
+    ERROR_CODES.includes(error.code) &&
+    (typeof error.field === 'string' || error.field === null)
+  );
 }
 
 function parseRetryAfter(header: string | null): number | null {

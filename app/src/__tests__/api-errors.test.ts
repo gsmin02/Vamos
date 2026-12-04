@@ -1,16 +1,19 @@
-import * as SecureStore from 'expo-secure-store';
-
 import { getTrip, joinTrip, resolveShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
+import { getDeviceToken } from '@/auth/device-token';
 import { fakeFetch, jsonResponse } from '@/test-utils/fake-fetch';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
 
 beforeAll(async () => {
-  await SecureStore.setItemAsync('vamos.device_token', 'device-token-1');
+  fakeFetch(BASE_URL, {
+    'POST /v1/devices': [jsonResponse(201, { user_id: 'user-1', device_token: 'device-token-1' })],
+  });
+  await getDeviceToken();
 });
 
 afterEach(() => {
@@ -61,6 +64,22 @@ describe('오류 응답 해석(api.md 3장)', () => {
     const error = await caughtError(getTrip('trip-1'));
 
     expect(error).toMatchObject({ status: 403, code: 'NOT_A_MEMBER', field: null });
+  });
+
+  it.each([23, {}, undefined])('오류 field가 %j이면 UNEXPECTED_RESPONSE로 본다', async (field) => {
+    fakeFetch(BASE_URL, {
+      'GET /v1/trips/trip-1': [
+        jsonResponse(422, {
+          error: { code: 'INVALID_INPUT', message: '입력을 확인해 주세요.', field },
+        }),
+      ],
+    });
+
+    await expect(getTrip('trip-1')).rejects.toMatchObject({
+      status: 422,
+      code: 'UNEXPECTED_RESPONSE',
+      field: null,
+    });
   });
 
   it('429는 Retry-After 헤더의 초를 담는다', async () => {
@@ -115,6 +134,18 @@ describe('오류 응답 해석(api.md 3장)', () => {
 
     expect(error).toMatchObject({ status: 200, code: 'UNEXPECTED_RESPONSE' });
   });
+
+  it.each([null, [], 'text', 23, true])(
+    '성공 응답 본문 %j가 JSON 객체가 아니면 UNEXPECTED_RESPONSE로 본다',
+    async (body) => {
+      fakeFetch(BASE_URL, { 'GET /v1/trips/trip-1': [jsonResponse(200, body)] });
+
+      await expect(getTrip('trip-1')).rejects.toMatchObject({
+        status: 200,
+        code: 'UNEXPECTED_RESPONSE',
+      });
+    },
+  );
 
   it('서버에 닿지 못하면 상태 없이 NETWORK_ERROR로 본다', async () => {
     fakeFetch(BASE_URL, {

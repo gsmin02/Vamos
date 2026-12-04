@@ -12,6 +12,10 @@ export type RequestOptions = {
   query?: Record<string, string | readonly string[] | undefined>;
   /** 기기 토큰. 있으면 Authorization: Bearer 헤더로 보낸다(api.md 2장). */
   token?: string;
+  /** 기기 인증을 시작할 때 선택한 서버 주소. */
+  baseUrl?: string;
+  /** 저장할 토큰처럼 응답에서 바로 사용하는 값에 대한 검사. */
+  validateBody?: (body: Record<string, unknown>) => boolean;
 };
 
 /** 바모스 서버에 요청하고 JSON 응답 본문을 돌려준다. 실패하면 ApiError를 던진다. */
@@ -25,7 +29,7 @@ export async function sendRequest<T>(
   if (!response.ok) {
     throw errorFromResponse(response.status, body, response.retryAfter);
   }
-  if (body === undefined) {
+  if (!isJsonObject(body) || options.validateBody?.(body) === false) {
     throw unexpectedResponse(response.status);
   }
   return body as T;
@@ -39,11 +43,15 @@ async function exchange(
   options: RequestOptions,
 ): Promise<ReceivedResponse> {
   try {
-    const response = await fetch(apiBaseUrl() + path + queryString(options.query), {
-      method,
-      headers: requestHeaders(options),
-      body: options.form ?? (options.json === undefined ? undefined : JSON.stringify(options.json)),
-    });
+    const response = await fetch(
+      (options.baseUrl ?? apiBaseUrl()) + path + queryString(options.query),
+      {
+        method,
+        headers: requestHeaders(options),
+        body:
+          options.form ?? (options.json === undefined ? undefined : JSON.stringify(options.json)),
+      },
+    );
     return {
       status: response.status,
       ok: response.ok,
@@ -80,4 +88,8 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+function isJsonObject(body: unknown): body is Record<string, unknown> {
+  return typeof body === 'object' && body !== null && !Array.isArray(body);
 }

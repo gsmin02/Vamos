@@ -1,4 +1,4 @@
-// api.md 5장의 엔드포인트마다 함수 하나. 화면은 이 함수만 쓰고 경로와 본문 형식은 여기에 둔다(plan.md 3.3).
+// api.md 5장에서 JSON 응답을 반환하는 엔드포인트의 함수. 화면은 함수만 쓰고 경로와 본문 형식은 여기에 둔다(plan.md 3.3).
 // POST /v1/devices는 토큰 보관과 함께 auth/device-token.ts에 있다.
 // GET /i/{invite_token}은 브라우저가 여는 HTML 페이지라 함수가 없다.
 
@@ -46,7 +46,9 @@ function path(strings: TemplateStringsArray, ...values: string[]): string {
 
 /** 기기 토큰을 붙인 요청. api.md 2장의 권한이 '없음'인 엔드포인트만 빼고 모두 쓴다. */
 function authorized<T>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
-  return withDeviceToken((token) => sendRequest<T>(method, path, { ...options, token }));
+  return withDeviceToken((token, baseUrl) =>
+    sendRequest<T>(method, path, { ...options, token, baseUrl }),
+  );
 }
 
 // 운영

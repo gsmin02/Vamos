@@ -1,5 +1,3 @@
-import * as SecureStore from 'expo-secure-store';
-
 import {
   confirmCandidate,
   confirmShare,
@@ -27,16 +25,21 @@ import {
   uploadScreenshot,
 } from '@/api/endpoints';
 import type { Trip } from '@/api/types';
-import { registerDevice } from '@/auth/device-token';
+import { getDeviceToken } from '@/auth/device-token';
 import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
 
 beforeAll(async () => {
-  await SecureStore.setItemAsync('vamos.device_token', 'device-token-1');
+  // 첫 실행 기기 등록을 마쳐 둔다. 각 테스트의 요청에는 기기 등록이 끼지 않는다.
+  fakeFetch(BASE_URL, {
+    'POST /v1/devices': [jsonResponse(201, { user_id: 'user-1', device_token: 'device-token-1' })],
+  });
+  await getDeviceToken();
 });
 
 afterEach(() => {
@@ -63,15 +66,10 @@ type EndpointCase = {
   public?: true;
 };
 
-// api.md 5장의 엔드포인트. GET /i/{invite_token}은 브라우저가 여는 HTML 페이지라 앱 함수가 없다.
+// POST /v1/devices는 토큰 보관과 함께 device-token.test.ts에서 확인한다.
+// GET /i/{invite_token}의 HTML 응답은 브라우저가 처리한다.
 const ENDPOINTS: EndpointCase[] = [
   { name: 'getHealth', call: () => getHealth(), line: 'GET /health', public: true },
-  {
-    name: 'registerDevice',
-    call: () => registerDevice(),
-    line: 'POST /v1/devices',
-    public: true,
-  },
   { name: 'listRegions', call: () => listRegions(), line: 'GET /v1/regions' },
   {
     name: 'createTrip',
