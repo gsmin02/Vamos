@@ -24,7 +24,7 @@ function tokenFor(baseUrl: string): Promise<string> {
 }
 
 /**
- * HTTP 401과 UNAUTHORIZED가 함께 오면 토큰을 지우고 다시 등록해 같은 요청을 한 번 더 보낸다(api.md 2장, D29).
+ * HTTP 401과 UNAUTHORIZED가 함께 오면 토큰을 지우고 다시 등록해 같은 요청을 한 번 더 보낸다(api.md 2장, D30).
  * 계약상의 인증 거절은 요청이 처리되기 전에 발생한다.
  */
 export async function withDeviceToken<T>(

@@ -78,8 +78,11 @@
 cd server
 uv sync
 cp .env.example .env
+uv run alembic upgrade head
 uv run uvicorn vamos.main:app --reload
 ```
+
+`uv run alembic upgrade head`는 `DATABASE_URL`의 DB에 테이블을 만들거나 최신 스키마로 바꾼다. 기본 DB는 `server/vamos.db`(SQLite)다. 스키마가 바뀐 코드를 받으면 다시 실행한다.
 
 `http://localhost:8000/health`가 `{"status":"ok"}`를 돌려주면 정상이다. API 문서는 `http://localhost:8000/docs`에서 본다. 환경 변수는 [server/.env.example](server/.env.example)에 설명이 있다.
 
@@ -114,7 +117,14 @@ npm test             # 테스트
 docker compose up -d db
 ```
 
-`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾼다. DB는 S-01(DB 기반과 데이터 모델)부터 쓴다. 주소의 드라이버(`psycopg`)는 예시이고 S-01에서 확정한다. 이 계정은 로컬 개발 전용이다.
+`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾸고 `uv run alembic upgrade head`를 실행한다. 드라이버는 psycopg 3이다([D29](docs/decisions.md#d29-db-드라이버와-마이그레이션)). 이 계정은 로컬 개발 전용이다.
+
+테스트는 기본으로 SQLite에서 돈다. PostgreSQL에서 테스트하려면 같은 주소를 `TEST_DATABASE_URL`로 준다. 테스트마다 새 스키마를 만들어 쓰고 끝나면 지운다. CI는 PR마다 PostgreSQL 17에서도 같은 테스트를 돌린다.
+
+```bash
+cd server
+TEST_DATABASE_URL=postgresql+psycopg://vamos:vamos@localhost:5432/vamos uv run pytest
+```
 
 ## 디렉터리 구조
 
