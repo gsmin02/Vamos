@@ -1,8 +1,10 @@
 """링크 메타데이터 조회(R-02) 테스트.
 
-실제 네트워크를 쓰지 않는다. FakeNetwork(가짜 네트워크 백엔드)가 정해 둔 HTTP 응답을 돌려준다.
+실제 네트워크를 쓰지 않는다. FakeResolver(가짜 DNS 해석기)가 호스트 이름을 정해 둔 주소로
+바꾸고, FakeNetwork(가짜 네트워크 백엔드)가 주소마다 정해 둔 HTTP 응답을 돌려준다.
 """
 
+import socket
 import ssl
 from collections.abc import Iterable
 from http import HTTPStatus
@@ -20,6 +22,9 @@ from vamos.resolver.link_fetcher import (
 
 HOST = "example.com"
 URL = f"https://{HOST}/post"
+# 공인 주소. 문서용 대역(192.0.2.0/24 등)은 공인 주소가 아니라 쓰지 않는다.
+PUBLIC_IP = "93.184.216.34"
+OTHER_PUBLIC_IP = "8.8.8.8"
 # '똠'은 EUC-KR 표에 없고 확장인 CP949에만 있다. 한국어 사이트의 EUC-KR은 실제로 CP949다.
 KOREAN_TITLE = "해운대 똠양꿍 맛집"
 
@@ -99,9 +104,37 @@ class FakeNetwork(httpcore2.NetworkBackend):
         return stream
 
 
+class FakeResolver:
+    """호스트 이름마다 정해 둔 주소 목록을 돌려주는 가짜 DNS 해석기. 질의한 이름을 기록한다."""
+
+    def __init__(self, answers: dict[str, list[str]]) -> None:
+        self._answers = answers
+        self.queries: list[str] = []
+
+    def __call__(self, host: str, port: int) -> list[str]:
+        self.queries.append(host)
+        if host not in self._answers:
+            raise socket.gaierror(socket.EAI_NONAME, "이름을 찾을 수 없음")
+        return self._answers[host]
+
+
+def make_fetcher(network: FakeNetwork, resolver: FakeResolver | None = None) -> SafeLinkFetcher:
+    """example.com이 PUBLIC_IP로 해석되는 조회기를 만든다."""
+    return SafeLinkFetcher(
+        resolver=resolver or FakeResolver({HOST: [PUBLIC_IP]}), network_backend=network
+    )
+
+
 def fetch_page(response: bytes) -> LinkMetadata:
-    network = FakeNetwork({HOST: [response]})
-    return SafeLinkFetcher(network_backend=network).fetch(URL)
+    network = FakeNetwork({PUBLIC_IP: [response]})
+    return make_fetcher(network).fetch(URL)
+
+
+def redirect(location: str, status: int = 302) -> bytes:
+    return http_response(status=status, content_type=None, headers={"Location": location})
+
+
+OK_PAGE = http_response(html_page("<title>○○커피</title>"))
 
 
 def failure_of(fetcher: SafeLinkFetcher, url: str) -> FetchFailure:
@@ -211,23 +244,23 @@ def test_reads_page_without_content_type() -> None:
 
 @pytest.mark.parametrize("content_type", ["application/json", "image/jpeg", "text/plain"])
 def test_rejects_non_html_response(content_type: str) -> None:
-    network = FakeNetwork({HOST: [http_response(b"{}", content_type=content_type)]})
+    network = FakeNetwork({PUBLIC_IP: [http_response(b"{}", content_type=content_type)]})
 
-    assert failure_of(SafeLinkFetcher(network_backend=network), URL) == FetchFailure.UNSUPPORTED
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.UNSUPPORTED
 
 
 @pytest.mark.parametrize("status", [404, 500])
 def test_rejects_error_status(status: int) -> None:
     page = html_page("<title>오류</title>")
-    network = FakeNetwork({HOST: [http_response(page, status=status)]})
+    network = FakeNetwork({PUBLIC_IP: [http_response(page, status=status)]})
 
-    assert failure_of(SafeLinkFetcher(network_backend=network), URL) == FetchFailure.HTTP_ERROR
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.HTTP_ERROR
 
 
 def test_reports_connection_failure() -> None:
     network = FakeNetwork({})
 
-    assert failure_of(SafeLinkFetcher(network_backend=network), URL) == FetchFailure.NETWORK
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.NETWORK
 
 
 def test_reads_instagram_page_without_oembed() -> None:
@@ -237,9 +270,185 @@ def test_reads_instagram_page_without_oembed() -> None:
         '<link rel="alternate" type="application/json+oembed" '
         'href="https://api.instagram.com/oembed/?url=https://www.instagram.com/p/ABC/">'
     )
-    network = FakeNetwork({"www.instagram.com": [http_response(page)]})
+    resolver = FakeResolver(
+        {"www.instagram.com": [PUBLIC_IP], "api.instagram.com": [OTHER_PUBLIC_IP]}
+    )
+    network = FakeNetwork(
+        {
+            PUBLIC_IP: [http_response(page)],
+            OTHER_PUBLIC_IP: [http_response(b"{}", content_type="application/json")],
+        }
+    )
 
-    metadata = SafeLinkFetcher(network_backend=network).fetch("https://www.instagram.com/p/ABC/")
+    metadata = make_fetcher(network, resolver).fetch("https://www.instagram.com/p/ABC/")
 
     assert metadata.title == "○○커피 on Instagram"
-    assert network.connections == [("www.instagram.com", 443)]
+    assert resolver.queries == ["www.instagram.com"]
+    assert network.connections == [(PUBLIC_IP, 443)]
+
+
+# 예외: 사설·내부 주소 차단(처음 주소, 리다이렉트마다, DNS 해석 결과), 해석한 IP로만 연결
+
+BLOCKED_ADDRESSES = [
+    "127.0.0.1",  # 루프백
+    "169.254.169.254",  # 링크 로컬(클라우드 인스턴스 메타데이터)
+    "10.0.0.1",  # 사설망
+    "172.16.0.1",
+    "192.168.0.1",
+    "0.0.0.0",  # 이 호스트. 연결하면 루프백으로 간다
+    "100.64.0.1",  # 통신사 공유 주소(CGNAT)
+    "224.0.0.1",  # 멀티캐스트
+    "::1",  # IPv6 루프백
+    "fe80::1",  # IPv6 링크 로컬
+    "fc00::1",  # IPv6 고유 로컬(ULA)
+    "fec0::1",  # IPv6 사이트 로컬(폐기된 내부 대역)
+    "::ffff:127.0.0.1",  # IPv4 매핑 IPv6 주소의 루프백
+    "::ffff:8.8.8.8",  # IPv4 매핑 IPv6 주소는 공인 주소여도 막는다(OWASP 최소 차단 목록)
+    "64:ff9b::7f00:1",  # NAT64 주소(안의 IPv4는 127.0.0.1)
+]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127.0.0.1", "http://169.254.169.254/latest/meta-data/"],
+    ids=["루프백", "메타데이터"],
+)
+def test_blocks_internal_ip_link_tc18(url: str) -> None:
+    resolver = FakeResolver({})
+    network = FakeNetwork({"127.0.0.1": [OK_PAGE], "169.254.169.254": [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, resolver), url) == FetchFailure.BLOCKED
+    assert network.connections == []
+
+
+@pytest.mark.parametrize("address", BLOCKED_ADDRESSES)
+def test_blocks_link_written_with_blocked_address(address: str) -> None:
+    host = f"[{address}]" if ":" in address else address
+    network = FakeNetwork({address: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network), f"http://{host}/") == FetchFailure.BLOCKED
+    assert network.connections == []
+
+
+@pytest.mark.parametrize("address", BLOCKED_ADDRESSES)
+def test_blocks_host_resolving_to_blocked_address(address: str) -> None:
+    network = FakeNetwork({address: [OK_PAGE]})
+
+    fetcher = make_fetcher(network, FakeResolver({HOST: [address]}))
+
+    assert failure_of(fetcher, URL) == FetchFailure.BLOCKED
+    assert network.connections == []
+
+
+def test_blocks_host_when_any_resolved_address_is_internal() -> None:
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE], "10.0.0.1": [OK_PAGE]})
+
+    fetcher = make_fetcher(network, FakeResolver({HOST: [PUBLIC_IP, "10.0.0.1"]}))
+
+    assert failure_of(fetcher, URL) == FetchFailure.BLOCKED
+    assert network.connections == []
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://example.com/a", "file:///etc/passwd", "gopher://example.com/"]
+)
+def test_blocks_link_that_is_not_http(url: str) -> None:
+    resolver = FakeResolver({HOST: [PUBLIC_IP]})
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, resolver), url) == FetchFailure.BLOCKED
+    assert resolver.queries == []
+    assert network.connections == []
+
+
+def test_reports_dns_failure() -> None:
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, FakeResolver({})), URL) == FetchFailure.NETWORK
+
+
+def test_connects_only_to_resolved_address() -> None:
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+
+    metadata = make_fetcher(network).fetch(URL)
+
+    assert metadata.title == "○○커피"
+    assert network.connections == [(PUBLIC_IP, 443)]
+    # 연결 주소만 바꾼다. 요청의 Host와 TLS 인증서 확인(SNI)은 원래 호스트 이름이다.
+    request = bytes(network.streams[0].sent)
+    assert request.startswith(b"GET /post HTTP/1.1\r\n")
+    assert b"\r\nhost: example.com\r\n" in request.lower()
+    assert network.streams[0].tls_hostname == HOST
+
+
+def test_connects_to_public_ipv6_address() -> None:
+    address = "2606:4700:4700::1111"
+    network = FakeNetwork({address: [OK_PAGE]})
+
+    metadata = make_fetcher(network, FakeResolver({HOST: [address]})).fetch(URL)
+
+    assert metadata.title == "○○커피"
+    assert network.connections == [(address, 443)]
+
+
+def test_dns_rebinding_cannot_change_connected_address() -> None:
+    # 검사를 마친 뒤 같은 이름의 DNS 응답이 내부 주소로 바뀌어도 검사한 IP로만 연결한다.
+    answers = iter([[PUBLIC_IP], ["127.0.0.1"]])
+
+    def rebinding_dns(host: str, port: int) -> list[str]:
+        return next(answers)
+
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE], "127.0.0.1": [OK_PAGE]})
+    fetcher = SafeLinkFetcher(resolver=rebinding_dns, network_backend=network)
+
+    assert fetcher.fetch(URL).title == "○○커피"
+    assert network.connections == [(PUBLIC_IP, 443)]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_follows_redirect_to_public_address(status: int) -> None:
+    # 단축 링크(naver.me, kko.to)는 리다이렉트로 원래 페이지에 간다.
+    resolver = FakeResolver({"naver.me": [OTHER_PUBLIC_IP], HOST: [PUBLIC_IP]})
+    network = FakeNetwork({OTHER_PUBLIC_IP: [redirect(URL, status)], PUBLIC_IP: [OK_PAGE]})
+
+    metadata = make_fetcher(network, resolver).fetch("https://naver.me/abc")
+
+    assert metadata.title == "○○커피"
+    assert network.connections == [(OTHER_PUBLIC_IP, 443), (PUBLIC_IP, 443)]
+
+
+def test_follows_relative_redirect_on_same_host() -> None:
+    network = FakeNetwork({PUBLIC_IP: [redirect("/final"), OK_PAGE]})
+
+    metadata = make_fetcher(network).fetch(URL)
+
+    assert metadata.title == "○○커피"
+    request = bytes(network.streams[1].sent)
+    assert request.startswith(b"GET /final HTTP/1.1\r\n")
+    assert b"\r\nhost: example.com\r\n" in request.lower()
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://127.0.0.1/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/",
+        "http://internal.example/",
+        "file:///etc/passwd",
+    ],
+)
+def test_blocks_redirect_to_internal_address(location: str) -> None:
+    resolver = FakeResolver({HOST: [PUBLIC_IP], "internal.example": ["10.0.0.1"]})
+    network = FakeNetwork(
+        {
+            PUBLIC_IP: [redirect(location)],
+            "127.0.0.1": [OK_PAGE],
+            "169.254.169.254": [OK_PAGE],
+            "::1": [OK_PAGE],
+            "10.0.0.1": [OK_PAGE],
+        }
+    )
+
+    assert failure_of(make_fetcher(network, resolver), URL) == FetchFailure.BLOCKED
+    assert network.connections == [(PUBLIC_IP, 443)]

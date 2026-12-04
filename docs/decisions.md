@@ -37,7 +37,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D25 | AI 재해석은 결과를 찾았을 때만 공유 항목을 바꾸고, 실패하면 422 `AI_NO_RESULT`로 알린다 | Claude |
 | D26 | 호출 제한은 외부 API를 부를 수 있는 요청 전체에 적용하고, 캐시에는 저장해도 되는 필드만 두며, 외부 호출을 로그로 센다 | Claude |
 | D27 | 스크린샷은 글자 인식에 성공해야 공유 항목을 만들고, 인식 장애는 503으로 알린다 | Claude |
-| D28 | 링크 메타데이터 조회는 전환 변수 없이 실제 조회가 기본이고, 문자 인코딩은 헤더·meta·UTF-8·CP949 순서로 정한다 | Claude |
+| D28 | 링크 메타데이터 조회는 해석한 공인 IP로만 연결하고, 전환 변수 없이 실제 조회가 기본이며, 문자 인코딩은 헤더·meta·UTF-8·CP949 순서로 정한다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -299,11 +299,13 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 결정: 링크 메타데이터 조회(R-02)를 다음처럼 만든다.
   - 구현 선택: 전환 변수를 두지 않는다. 서버는 실제 조회(`SafeLinkFetcher`)를 쓰고, 테스트는 네트워크 백엔드를 가짜로 바꿔 실제 네트워크를 쓰지 않는다. 기본 해석(S-06)의 테스트는 `LinkMetadataFetcher` 인터페이스의 가짜를 쓴다.
   - HTTP 계층: URL 처리는 httpx2, 연결과 요청은 그 하위 계층인 httpcore2로 한다. httpcore2는 네트워크 백엔드를 바꿔 끼울 수 있다.
+  - 연결 주소: 처음 주소와 리다이렉트할 주소마다 DNS를 해석하고, 결과가 모두 공인 주소일 때만 첫 주소로 연결한다. 네트워크 백엔드를 감싸 연결 주소만 그 IP로 바꾸므로 Host 헤더와 TLS 인증서 확인(SNI)은 원래 호스트 이름으로 한다. 리다이렉트는 직접 따라가며 단계마다 같은 검사를 한다.
+  - 차단 대역: 공인 주소만 허용한다. Python `ipaddress`의 `is_global`(IANA 특수 목적 주소 등록부 기준)이 아닌 주소와 멀티캐스트, 예약 대역(NAT64 64:ff9b::/96 포함), 폐기된 IPv6 사이트 로컬(fec0::/10), IPv4 매핑 IPv6 주소(::ffff:0:0/96)를 막는다. 설계서 16.1의 대역(루프백, 사설망, 링크 로컬, IPv6 내부 대역)과 OWASP 문서의 최소 차단 목록이 모두 들어간다.
   - 문자 인코딩: HTTP 헤더의 charset → 본문 앞 1024바이트의 meta charset → UTF-8 → CP949 순서로 정한다. 모르는 이름이나 글자 인코딩이 아닌 이름(`base64` 등)은 건너뛴다. EUC-KR은 CP949로 읽는다.
   - 읽는 값: 제목은 og:title, 없으면 title 태그이고 200자(`meta_title`)까지 자른다. Content-Type이 없으면 HTML로 보고 읽는다.
 - 배경: 설계서는 읽을 값과 EUC-KR 같은 다른 인코딩도 읽는다는 것만 정했다. 루트 README의 품질 기준은 링크 조회도 fake가 기본이라고 적었지만, D11은 외부 키나 실기기가 필요한 기능에만 전환 변수를 둔다.
-- 고려한 선택지: 전환 변수 (a) `LINK_FETCHER=fake|http` 추가 (b) 두지 않음. 인코딩 (a) 헤더 charset만 (b) 추정 라이브러리(chardet 등) (c) HTML Standard의 판단 순서에 한국어 기본값
-- 이유: 링크 조회는 키와 쿼터가 없고, 테스트가 실제 네트워크를 쓰지 않게 하는 일은 가짜 백엔드 주입으로 충분하다. 설정 파일은 R-04, X-01, X-02만 고친다(plan.md 3.3). 인터페이스 뒤에 두라는 README의 기준은 따른다. 한국어 사이트가 선언한 EUC-KR은 실제로는 확장인 CP949인 경우가 많아, [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/)도 EUC-KR 이름을 windows-949로 읽는다. 선언 없는 페이지는 브라우저가 지역 설정으로 기본값을 고르는 것처럼([HTML Standard](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)) 한국어 기본값을 둔다. 추정 라이브러리는 의존성을 늘리고 결과가 확률적이다.
+- 고려한 선택지: 전환 변수 (a) `LINK_FETCHER=fake|http` 추가 (b) 두지 않음. IP 고정 (a) URL의 호스트를 IP로 바꾸고 Host 헤더와 SNI를 따로 지정 (b) 네트워크 백엔드에서 연결 주소만 바꿈. 차단 대역 (a) 설계서에 적힌 대역만 막음 (b) 공인 주소만 허용. 인코딩 (a) 헤더 charset만 (b) 추정 라이브러리(chardet 등) (c) HTML Standard의 판단 순서에 한국어 기본값
+- 이유: IP 고정의 (b)는 URL, Host 헤더, 인증서 확인을 그대로 두고 TCP 연결 주소만 바꾼다. 상대 주소 리다이렉트도 원래 주소 기준으로 풀린다. 차단 대역의 (a)는 0.0.0.0(리눅스에서 연결하면 자기 자신), 통신사 공유 대역(100.64.0.0/10) 같은 내부 주소를 놓친다. 이 방식은 [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)의 Case 2(어떤 외부 주소든 조회해야 하는 경우)를 따른다. 도메인의 A·AAAA 주소를 모두 검사하고, 검사한 IP로 연결하면서 Host·SNI·인증서 확인은 원래 호스트 이름으로 한다. 그 문서는 리다이렉트를 끄라고 권하지만 설계서(NFR-006, 10.2)는 단축 링크를 읽으려고 리다이렉트를 따라가므로, 단계마다 같은 검사를 한다. 링크 조회는 키와 쿼터가 없고, 테스트가 실제 네트워크를 쓰지 않게 하는 일은 가짜 백엔드 주입으로 충분하다. 설정 파일은 R-04, X-01, X-02만 고친다(plan.md 3.3). 인터페이스 뒤에 두라는 README의 기준은 따른다. 한국어 사이트가 선언한 EUC-KR은 실제로는 확장인 CP949인 경우가 많아, [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/)도 EUC-KR 이름을 windows-949로 읽는다. 선언 없는 페이지는 브라우저가 지역 설정으로 기본값을 고르는 것처럼([HTML Standard](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)) 한국어 기본값을 둔다. 추정 라이브러리는 의존성을 늘리고 결과가 확률적이다.
 - 날짜: 2026-12-03
 
 ## 미결 항목

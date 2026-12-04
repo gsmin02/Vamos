@@ -1,4 +1,4 @@
-"""링크의 공개 메타데이터를 읽는다(R-02).
+"""SSRF를 막으면서 링크의 공개 메타데이터를 읽는다(R-02).
 
 DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 LinkMetadataFetcher 타입에 의존하고,
 실행할 때는 SafeLinkFetcher를 쓴다. 메타데이터를 얻지 못하면 LinkFetchError이고, 기본 해석은
@@ -6,13 +6,20 @@ DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 LinkMetadata
 
 읽는 값은 og:title, og:description, title뿐이다. 인스타그램 oEmbed처럼 페이지가 알려 주는 다른
 주소는 따라가지 않는다(설계서 16.3).
+
+SSRF 방어(NFR-006, 설계서 16.1): http/https 링크만 조회한다. 처음 주소와 리다이렉트할 주소마다
+DNS를 해석하고, 해석한 주소가 모두 공인 주소일 때만 그 IP로 연결한다. 연결할 때 DNS를 다시
+묻지 않으므로 검사 뒤 DNS 응답이 바뀌어도(DNS 재바인딩) 내부 주소로 가지 않는다.
 """
 
 import codecs
 import re
+import socket
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from html.parser import HTMLParser
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Protocol
 
 import httpcore2
@@ -20,6 +27,11 @@ import httpx2
 
 MAX_TITLE_LENGTH = 200  # Share.meta_title(api.md 6.7)
 
+Resolver = Callable[[str, int], list[str]]
+"""호스트 이름과 포트를 받아 IP 주소 목록을 돌려주는 DNS 해석기."""
+
+_ALLOWED_SCHEMES = {"http": 80, "https": 443}  # 스킴과 기본 포트
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _REQUEST_HEADERS = [
     (b"User-Agent", b"Mozilla/5.0 (compatible; VamosLinkPreview/0.1)"),
     (b"Accept", b"text/html,application/xhtml+xml"),
@@ -46,9 +58,10 @@ class LinkMetadata:
 class FetchFailure(StrEnum):
     """메타데이터를 얻지 못한 이유."""
 
+    BLOCKED = "BLOCKED"  # http/https가 아니거나 공인 주소가 아닌 링크·리다이렉트
     UNSUPPORTED = "UNSUPPORTED"  # HTML이 아닌 응답
     HTTP_ERROR = "HTTP_ERROR"  # 2xx가 아닌 응답
-    NETWORK = "NETWORK"  # 연결 실패, HTTP 프로토콜 오류
+    NETWORK = "NETWORK"  # DNS 해석·연결 실패, HTTP 프로토콜 오류
 
 
 class LinkFetchError(Exception):
@@ -65,39 +78,150 @@ class LinkMetadataFetcher(Protocol):
     def fetch(self, url: str) -> LinkMetadata: ...
 
 
-class SafeLinkFetcher:
-    """링크를 GET으로 한 번 조회해 공개 메타데이터를 읽는다.
+def resolve_host(host: str, port: int) -> list[str]:
+    """시스템 DNS 해석기로 호스트 이름의 IP 주소를 모두 찾는다."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos]
 
-    network_backend는 연결을 여는 httpcore2 네트워크 백엔드다. 테스트는 가짜를 넣는다.
+
+@dataclass(frozen=True)
+class _Page:
+    body: bytes
+    content_type: str | None
+
+
+class SafeLinkFetcher:
+    """링크를 GET으로 조회해 공개 메타데이터를 읽는다. 리다이렉트는 직접 따라가며 검사한다.
+
+    resolver는 DNS 해석기, network_backend는 연결을 여는 httpcore2 네트워크 백엔드다.
+    테스트는 둘 다 가짜를 넣어 실제 네트워크를 쓰지 않는다.
     """
 
-    def __init__(self, network_backend: httpcore2.NetworkBackend | None = None) -> None:
+    def __init__(
+        self,
+        resolver: Resolver = resolve_host,
+        network_backend: httpcore2.NetworkBackend | None = None,
+    ) -> None:
+        self._resolver = resolver
         self._network = network_backend or httpcore2.SyncBackend()
         self._ssl_context = httpcore2.default_ssl_context()
 
     def fetch(self, url: str) -> LinkMetadata:
         """링크의 메타데이터를 읽는다. 얻지 못하면 LinkFetchError다."""
-        body, content_type = self._get(httpx2.URL(url))
-        return _parse_metadata(_decode_html(body, content_type))
+        target = _allowed_url(url)
+        while True:
+            result = self._get(target)
+            if isinstance(result, _Page):
+                return _parse_metadata(_decode_html(result.body, result.content_type))
+            target = result
 
-    def _get(self, url: httpx2.URL) -> tuple[bytes, str | None]:
-        """HTML 응답의 본문과 Content-Type을 돌려준다."""
+    def _get(self, url: httpx2.URL) -> _Page | httpx2.URL:
+        """한 번 요청한다. HTML 응답이면 본문, 리다이렉트면 검사를 마친 다음 주소다."""
+        network = _PinnedBackend(self._network, self._public_address(url))
         headers = [(b"Host", url.netloc), *_REQUEST_HEADERS]
         try:
             with (
                 httpcore2.ConnectionPool(
-                    ssl_context=self._ssl_context, network_backend=self._network
+                    ssl_context=self._ssl_context, network_backend=network
                 ) as pool,
                 pool.stream("GET", _core_url(url), headers=headers) as response,
             ):
+                location = _header(response.headers, b"location")
+                if response.status in _REDIRECT_STATUSES and location:
+                    return _redirect_target(url, location)
                 if not 200 <= response.status < 300:
                     raise LinkFetchError(FetchFailure.HTTP_ERROR)
                 content_type = _header(response.headers, b"content-type")
                 if not _is_html(content_type):
                     raise LinkFetchError(FetchFailure.UNSUPPORTED)
-                return b"".join(response.iter_stream()), content_type
+                return _Page(b"".join(response.iter_stream()), content_type)
         except (httpcore2.NetworkError, httpcore2.ProtocolError) as exc:
             raise LinkFetchError(FetchFailure.NETWORK) from exc
+
+    def _public_address(self, url: httpx2.URL) -> str:
+        """연결할 IP 주소다. 링크에 쓴 IP나 DNS 해석 결과 중 하나라도 공인 주소가 아니면
+        BLOCKED다."""
+        host = url.raw_host.decode("ascii")
+        addresses = _literal_address(host) or self._resolve(
+            host, url.port or _ALLOWED_SCHEMES[url.scheme]
+        )
+        if not all(_is_public(address) for address in addresses):
+            raise LinkFetchError(FetchFailure.BLOCKED)
+        return str(addresses[0])
+
+    def _resolve(self, host: str, port: int) -> list[IPv4Address | IPv6Address]:
+        try:
+            addresses = [ip_address(address) for address in self._resolver(host, port)]
+        except OSError as exc:
+            raise LinkFetchError(FetchFailure.NETWORK) from exc
+        if not addresses:
+            raise LinkFetchError(FetchFailure.NETWORK)
+        return addresses
+
+
+class _PinnedBackend(httpcore2.NetworkBackend):
+    """요청한 호스트 이름 대신 검사를 마친 IP 주소로만 연결한다.
+
+    연결 주소만 바꾸므로 Host 헤더와 TLS 인증서 확인(SNI)은 원래 호스트 이름으로 한다.
+    """
+
+    def __init__(self, network: httpcore2.NetworkBackend, address: str) -> None:
+        self._network = network
+        self._address = address
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
+    ) -> httpcore2.NetworkStream:
+        return self._network.connect_tcp(
+            self._address, port, timeout, local_address, socket_options
+        )
+
+
+def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
+    """호스트가 있는 http/https 주소만 받는다. 그 밖에는 BLOCKED다."""
+    try:
+        parsed = httpx2.URL(url)
+    except httpx2.InvalidURL as exc:
+        raise LinkFetchError(FetchFailure.BLOCKED) from exc
+    if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.raw_host:
+        raise LinkFetchError(FetchFailure.BLOCKED)
+    return parsed
+
+
+def _redirect_target(url: httpx2.URL, location: str) -> httpx2.URL:
+    """리다이렉트할 주소다. 상대 주소는 지금 주소를 기준으로 푼다."""
+    try:
+        target = url.join(location)
+    except httpx2.InvalidURL as exc:
+        raise LinkFetchError(FetchFailure.BLOCKED) from exc
+    return _allowed_url(target)
+
+
+def _literal_address(host: str) -> list[IPv4Address | IPv6Address]:
+    """링크에 IP 주소를 직접 썼으면 그 주소다. DNS로 해석하지 않는다."""
+    try:
+        return [ip_address(host)]
+    except ValueError:
+        return []
+
+
+def _is_public(address: IPv4Address | IPv6Address) -> bool:
+    """공인 유니캐스트 주소인지 본다.
+
+    IANA 특수 목적 대역(is_global이 아닌 주소: 루프백, 사설망, 링크 로컬, IPv6 고유 로컬 등)과
+    멀티캐스트, 예약 대역(NAT64 포함), 폐기된 IPv6 사이트 로컬을 막는다. IPv4 매핑 IPv6 주소
+    (::ffff:0:0/96)는 OWASP SSRF 문서의 최소 차단 목록대로 안의 IPv4와 관계없이 막는다.
+    """
+    if isinstance(address, IPv6Address) and (
+        address.is_site_local or address.ipv4_mapped is not None
+    ):
+        return False
+    return address.is_global and not (address.is_multicast or address.is_reserved)
 
 
 def _core_url(url: httpx2.URL) -> httpcore2.URL:
