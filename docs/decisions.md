@@ -38,7 +38,8 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D26 | 호출 제한은 외부 API를 부를 수 있는 요청 전체에 적용하고, 캐시에는 저장해도 되는 필드만 두며, 외부 호출을 로그로 센다 | Claude |
 | D27 | 스크린샷은 글자 인식에 성공해야 공유 항목을 만들고, 인식 장애는 503으로 알린다 | Claude |
 | D28 | 링크 검사는 RFC 문법을 따르고, 정규화는 같은 링크임이 확실한 변환과 추적 파라미터 제거만 한다 | Claude |
-| D29 | 링크 메타데이터 조회는 해석한 공인 IP로 연결하고 환경 변수로 켠다. 인코딩 판단 순서와 조회 제한을 정한다 | Claude |
+| D29 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
+| D30 | 링크 메타데이터 조회는 해석한 공인 IP로 연결하고 환경 변수로 켠다. 인코딩 판단 순서와 조회 제한을 정한다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -324,7 +325,27 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | 사용자 정보 | [RFC 9110 4.2.4](https://www.rfc-editor.org/rfc/rfc9110#section-4.2.4) | `user:pass@`처럼 사용자 정보가 든 링크는 받지 않는다. 요청의 `url`이면 400 `INVALID_URL`이고, 텍스트에서는 다음 링크를 찾는다. 그대로 저장하면 비밀번호가 `source_url`로 여행방 멤버에게 보이고, 지우고 저장하면 공유한 링크를 서버가 말없이 바꾼다. RFC 9110도 받은 링크의 사용자 정보를 오류로 다루게 한다 |
 | 호스트 끝점 | [RFC 1034 3.1](https://www.rfc-editor.org/rfc/rfc1034#section-3.1) | 출처 판별에서만 호스트 끝의 점 하나를 떼고 비교한다. `www.instagram.com.`은 DNS에서 `www.instagram.com`과 같은 이름이지만, HTTP 요청의 호스트 값이 달라 서버가 다르게 응답할 수 있다. 같은 링크임이 확실하지 않으므로 정규화 링크에는 점을 남긴다 |
 
-## D29. 링크 메타데이터 조회 방식
+## D29. DB 드라이버와 마이그레이션
+
+- 결정: PostgreSQL 드라이버는 psycopg 3(`psycopg[binary]`)이고, 접속 주소는 `postgresql+psycopg://`로 쓴다. SQLAlchemy는 동기 방식(엔진과 `Session`)으로 쓴다. 스키마는 Alembic 마이그레이션으로만 만들고 바꾸며, 같은 마이그레이션을 SQLite와 PostgreSQL에 적용한다. 세부 규칙은 아래 표와 같다.
+
+| 항목 | 규칙 |
+|---|---|
+| 적용 | `server`에서 `uv run alembic upgrade head`를 실행한다. 접속 주소는 설정의 `DATABASE_URL`(환경 변수 또는 `server/.env`)이고 `alembic.ini`에는 두지 않는다. 앱이 시작할 때 자동으로 적용하지 않는다 |
+| 새 마이그레이션 | `uv run alembic revision --autogenerate -m "<설명>"`으로 만들고 내용을 손으로 확인한다. autogenerate는 검사 제약과 부분 인덱스의 조건을 비교하지 않는다 |
+| 열거형 | DB 고유 ENUM 대신 VARCHAR(30)과 허용값 검사 제약으로 둔다 |
+| 제약 이름 | 이름 규칙(`pk_`, `fk_`, `uq_`, `ck_`, `ix_`)으로 붙인다 |
+| 시각 | UTC로 저장한다. PostgreSQL은 `timestamptz`이고, 시간대를 저장하지 않는 SQLite는 읽을 때 UTC를 붙인다. 시간대가 없는 시각은 저장하지 않는다 |
+| 링크 중복 키 | 설계서 13.2에 더해 SharedItem에 `normalized_url_hash`(정규화 링크를 UTF-8로 바꾼 SHA-256, 16진수 64자)를 둔다. 모델이 `normalized_url`을 넣을 때 함께 채운다. D22의 부분 유니크 인덱스는 (trip_id, normalized_url_hash)에 두고, 링크 원문은 `normalized_url`에 그대로 둔다 |
+| SQLite | 앱 연결은 외래 키 검사를 켜고 PEP 249 트랜잭션 방식(`autocommit=False`)을 쓴다. 마이그레이션 연결도 PEP 249 방식으로 열어, 마이그레이션 하나의 스키마 변경과 버전 기록을 한 트랜잭션으로 적용한다. 중간에 멈추면 함께 되돌아가므로 같은 DB에서 다시 실행할 수 있다. 마이그레이션 연결은 외래 키 검사를 켜지 않는다. 열을 고치는 마이그레이션은 표를 새로 만들어 옮기는 batch 방식으로 만든다 |
+| 테스트 DB | 테스트마다 빈 DB를 만들고 마이그레이션을 적용한다. 기본은 SQLite 파일이다. `TEST_DATABASE_URL`에 PostgreSQL 주소를 주면 그 DB에 테스트마다 새 스키마를 만들고, 끝나면 지운다. CI는 두 방식을 모두 돌린다 |
+
+- 배경: 설계서 9.4는 PostgreSQL을 쓰고 로컬 개발·테스트는 SQLite로 한다고만 정했다. 드라이버와 마이그레이션 방식은 미결 항목이었다. 테스트는 SQLite로 빠르게 돌리지만, 중복과 의사 표시 규칙은 PostgreSQL에서도 같은 제약으로 지켜져야 한다([plan.md](plan.md) S-01).
+- 고려한 선택지: 드라이버 (a) psycopg2 (b) asyncpg와 비동기 SQLAlchemy (c) psycopg 3. 스키마 관리 (a) 앱 시작 때 `create_all` (b) Alembic 마이그레이션. 열거형 (a) PostgreSQL ENUM 타입 (b) VARCHAR와 검사 제약. 테스트 DB (a) 모델로 한 번 만들고 테스트마다 트랜잭션을 되돌림 (b) 테스트마다 새 DB에 마이그레이션 적용. 링크 중복 키 (a) 링크 원문 (b) PostgreSQL에서만 링크의 해시로 만드는 식 인덱스 (c) 모델이 채우는 SHA-256 열. SQLite 마이그레이션 연결 (a) sqlite3 기본 방식 (b) 앱 연결 설정(외래 키 검사 포함)을 그대로 씀 (c) PEP 249 트랜잭션 방식만 켬
+- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)). sqlite3의 기존 트랜잭션 방식은 DDL 앞에 BEGIN을 내지 않아, 마이그레이션이 중간에 멈추면 만든 표가 남고 다시 실행하면 `table places already exists`로 실패했다([SQLAlchemy: Legacy transaction mode with the sqlite3 driver](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#legacy-transaction-mode-with-the-sqlite3-driver), Codex 리뷰). 표를 지우고 새로 만드는 batch 연산은 외래 키 검사가 켜져 있으면 참조하는 행 때문에 실패할 수 있어, SQLite 문서도 표 구조를 바꾸기 전에 외래 키 검사를 끄라고 안내한다([SQLite: ALTER TABLE](https://www.sqlite.org/lang_altertable.html#otheralter)). 테스트 DB를 모델로 만들면 마이그레이션에서 검사 제약이나 부분 인덱스 조건이 빠져도 테스트가 통과한다. 트랜잭션을 되돌리는 방식은 커밋과 여러 연결(같은 링크의 동시 저장, D22)을 시험하지 못한다. 마이그레이션 적용은 로컬 측정으로 SQLite에서 테스트당 약 7ms다. PostgreSQL은 DB 대신 스키마를 만들어 쓰므로, 개발용 DB를 그대로 줘도 기존 데이터를 건드리지 않는다. 링크 원문을 B-tree 키로 쓰면, API가 허용하는 2048자 한글 링크(UTF-8로 6천 바이트 이상)를 PostgreSQL이 키 한도 2,704바이트를 넘는다며 저장하지 않는다([PostgreSQL: B-Tree Indexes](https://www.postgresql.org/docs/17/btree.html), Codex 리뷰). 식 인덱스에서 SHA-256을 계산하면 두 DB에 각각 해시 함수와 인덱스 정의가 필요하다. SHA-256 열은 두 DB에서 DDL이 같고, 키 길이가 링크 길이와 상관없이 64자다.
+- 날짜: 2026-12-03
+
+## D30. 링크 메타데이터 조회 방식
 
 - 결정: 링크 메타데이터 조회(R-02)를 다음처럼 만든다.
   - 구현 선택: 기본 해석(S-06)은 `build_link_metadata_fetcher()`로 조회기를 선택한다. 기본값은 빈 메타데이터를 돌려주는 fake이고, `LINK_FETCHER=http`를 설정하면 실제 조회(`SafeLinkFetcher`)를 쓴다. R-02 테스트는 실제 조회 구현에 가짜 DNS 해석기와 네트워크 백엔드를 주입한다.
@@ -337,7 +358,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 배경: 설계서는 메타데이터 필드와 3회·1MB·3초 제한을 정했다. 루트 README와 작업 지시에서 실제 조회를 환경 변수로 켜도록 했다.
 - 고려한 선택지: IP 고정 (a) URL의 호스트를 IP로 바꾸고 Host 헤더와 SNI를 따로 지정 (b) 네트워크 백엔드에서 연결 주소만 바꿈. 차단 대역 (a) 설계서에 적힌 대역만 막음 (b) 공인 주소만 허용. 인코딩 (a) 헤더 charset만 (b) 추정 라이브러리(chardet 등) (c) HTML Standard의 판단 순서에 한국어 기본값. 시간 제한 (a) 네트워크 작업별 타임아웃 (b) 조회 전체에 하나의 마감 시각
 - 이유: IP 고정의 (b)는 URL, Host 헤더, 인증서 확인을 그대로 두고 TCP 연결 주소만 바꾼다. 상대 주소 리다이렉트도 원래 주소 기준으로 풀린다. 차단 대역의 (a)는 0.0.0.0(리눅스에서 연결하면 자기 자신), 통신사 공유 대역(100.64.0.0/10) 같은 내부 주소를 놓친다. 이 방식은 [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)의 Case 2(어떤 외부 주소든 조회해야 하는 경우)를 따른다. 도메인의 A·AAAA 주소를 모두 검사하고, 검사한 IP로 연결하면서 Host·SNI·인증서 확인은 원래 호스트 이름으로 한다. 그 문서는 리다이렉트를 끄라고 권하지만 설계서(NFR-006, 10.2)는 단축 링크를 읽으려고 리다이렉트를 따라가므로, 단계마다 같은 검사를 한다. 실제 링크 조회는 전환 변수로 명시해 켠다. 선택 함수는 R-02 모듈에 두어 R-04, X-01, X-02가 고치는 공용 설정 파일에는 손대지 않는다(plan.md 3.3). 운영체제의 DNS 호출에 취소를 전달할 수 없으므로 [Python Future의 대기 제한](https://docs.python.org/3.12/library/concurrent.futures.html#concurrent.futures.Future.result)과 동시 실행 상한을 적용한다. [RFC 9110의 Accept-Encoding](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)으로 압축 없는 본문을 요청하면 크기 제한을 한 번만 검사하고 압축 해제 비용을 피할 수 있다. 한국어 사이트가 선언한 EUC-KR은 실제로는 확장인 CP949인 경우가 많아, [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/)도 EUC-KR 이름을 windows-949로 읽는다. 선언 없는 페이지는 브라우저가 지역 설정으로 기본값을 고르는 것처럼([HTML Standard](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)) 한국어 기본값을 둔다. 추정 라이브러리는 의존성을 늘리고 결과가 확률적이다.
-- 날짜: 2026-12-03
+- 날짜: 2026-12-04
 
 ## 미결 항목
 
@@ -347,7 +368,6 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 |---|---|
 | 공유 수신 라이브러리(expo-sharing의 `useIncomingShare` 또는 expo-share-intent)와 앱 번들 ID | A-04 |
 | 개발용 HTTPS 주소와 배포 방식 | O-01 |
-| DB 드라이버와 마이그레이션 세부 | S-01 |
 | Kakao Local 쿼터와 캐시 허용 조건 | R-04, Q-01 |
 | 지도 보기 방식(지도 SDK 또는 지도 앱 연결) | X-05 |
 | LLM 모델과 호출 비용 | X-01 |
