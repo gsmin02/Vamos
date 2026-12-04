@@ -48,19 +48,29 @@ class KakaoLocalPlaceSearchProvider:
             rect = region.rect
             params["rect"] = f"{rect.min_lng},{rect.min_lat},{rect.max_lng},{rect.max_lat}"
 
-        try:
-            response = self._client.get(
-                _KEYWORD_URL,
-                params=params,
-                headers={"Authorization": f"KakaoAK {self._api_key.get_secret_value()}"},
-                follow_redirects=False,
-            )
-            response.raise_for_status()
-        except httpx2.HTTPError:
-            raise PlaceSearchError("Kakao Local request failed") from None
-
+        response = self._request(params)
         try:
             results = _KakaoResults.model_validate_json(response.content)
         except ValidationError:
             raise PlaceSearchError("Invalid Kakao Local search response") from None
         return [document.to_suggestion() for document in results.documents[:MAX_RESULTS]]
+
+    def _request(self, params: dict[str, str]) -> httpx2.Response:
+        for _ in range(2):
+            try:
+                response = self._client.get(
+                    _KEYWORD_URL,
+                    params=params,
+                    headers={"Authorization": f"KakaoAK {self._api_key.get_secret_value()}"},
+                    follow_redirects=False,
+                )
+                response.raise_for_status()
+                return response
+            except httpx2.TimeoutException:
+                pass
+            except httpx2.HTTPStatusError as error:
+                if error.response.status_code != 429 and not error.response.is_server_error:
+                    break
+            except httpx2.RequestError:
+                break
+        raise PlaceSearchError("Kakao Local request failed")

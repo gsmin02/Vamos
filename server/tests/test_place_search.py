@@ -149,3 +149,47 @@ def test_kakao_rejects_invalid_response(body: bytes) -> None:
         provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
         with pytest.raises(PlaceSearchError, match="Invalid Kakao Local search response"):
             provider.search("바모스커피", BUSAN)
+
+
+@pytest.mark.parametrize("failure", [None, 429, 500, 503])
+@pytest.mark.parametrize("recovers", [False, True])
+def test_kakao_retries_transient_failure_once(failure: int | None, recovers: bool) -> None:
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if recovers and len(requests) == 2:
+            return httpx2.Response(200, json={"documents": [KAKAO_DOCUMENT]})
+        if failure is None:
+            raise httpx2.ReadTimeout("simulated timeout", request=request)
+        return httpx2.Response(failure)
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        if recovers:
+            assert len(provider.search("바모스커피", BUSAN)) == 1
+        else:
+            with pytest.raises(PlaceSearchError, match="Kakao Local request failed"):
+                provider.search("바모스커피", BUSAN)
+
+    assert len(requests) == 2
+    assert requests[0].url == requests[1].url
+
+
+@pytest.mark.parametrize("status", [302, 400, 401, 403])
+def test_kakao_does_not_retry_other_statuses_or_follow_redirects(status: int) -> None:
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(status, headers={"Location": "https://example.org/"})
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond), follow_redirects=True) as client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        with pytest.raises(PlaceSearchError) as raised:
+            provider.search("private query", BUSAN)
+
+    assert len(requests) == 1
+    assert "private" not in str(raised.value)
+    assert "test-key" not in str(raised.value)
+    assert raised.value.__context__ is None
