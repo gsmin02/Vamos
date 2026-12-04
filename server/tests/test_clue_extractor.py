@@ -1,6 +1,50 @@
 import pytest
 
-from vamos.resolver.clue_extractor import Clue, extract_clues
+from vamos.resolver.clue_extractor import Clue, MapShare, extract_clues, extract_map_share
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "[카카오맵] 파도 커피\n부산 해운대구 파도로 12-3 2층\nhttps://kko.to/example",
+            MapShare("파도 커피", "부산 해운대구 파도로 12-3 2층"),
+            id="kakao-road-address",
+        ),
+        pytest.param(
+            "[네이버 지도]\r\n파도 커피\r\n\r\n부산 해운대구 우동 12-3\r\n"
+            "https://naver.me/example\r\n",
+            MapShare("파도 커피", "부산 해운대구 우동 12-3"),
+            id="naver-lot-address",
+        ),
+        pytest.param(
+            "파도 커피\n주소: 부산 해운대구 파도로 12\nhttps://map.naver.com/p/entry/place/123456",
+            MapShare("파도 커피", "부산 해운대구 파도로 12"),
+            id="labeled-address",
+        ),
+        pytest.param(
+            "파도 커피 해운대점\nhttps://place.map.kakao.com/123456",
+            MapShare("파도 커피 해운대점"),
+            id="place-link-without-address",
+        ),
+    ],
+)
+def test_map_share_extracts_place_name_and_address(text: str, expected: MapShare) -> None:
+    assert extract_map_share(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://naver.me/example",
+        "[카카오맵]\nhttps://kko.to/example",
+        "부산 해운대구 파도로 12\nhttps://kko.to/example",
+        "파도 커피\n부산 해운대구 파도로 12\nhttps://example.com/place",
+        "파도 커피\n친구에게 보낸 설명\nhttps://naver.me/example",
+    ],
+)
+def test_map_share_requires_a_place_name_and_map_link(text: str) -> None:
+    assert extract_map_share(text) is None
 
 
 def test_pin_phrase_gives_name_and_branch() -> None:

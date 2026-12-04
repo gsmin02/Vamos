@@ -1,14 +1,16 @@
 """공유 텍스트와 링크 메타데이터에서 장소 단서를 규칙으로 뽑는다(R-03).
 
-DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 공유 텍스트, 링크 제목, 링크 설명을
-extract_clues에 넘겨 단서 목록을 받고, 앞 단서부터 검색어를 만든다. 규칙과 범위는 decisions.md
-D29에 있다.
+DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 지도 공유 텍스트를 extract_map_share로
+먼저 읽는다. 공유 텍스트, 링크 제목, 링크 설명의 일반 단서는 extract_clues에서 얻는다.
+규칙과 범위는 decisions.md D29에 있다.
 """
 
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from itertools import pairwise
+
+from vamos.resolver.source_parser import SourceType, detect_source_type, find_first_url
 
 MAX_CLUES = 5
 
@@ -20,6 +22,23 @@ class Clue:
     name: str
     branch: str | None = None
     region: str | None = None
+
+
+@dataclass(frozen=True)
+class MapShare:
+    """지도 공유 텍스트에서 얻은 장소명과 검색에 쓸 주소."""
+
+    name: str
+    address: str | None = None
+
+
+_MAP_SHARE_HEADERS = {
+    SourceType.KAKAO_MAP: "[카카오맵]",
+    SourceType.NAVER_MAP: "[네이버 지도]",
+}
+_ADDRESS_LABEL = re.compile(r"^주소\s*[:：]\s*")
+# 도로명이나 지번 주소의 끝에는 도로·법정동 이름과 건물 번호 또는 지번이 온다.
+_ADDRESS_NUMBER = re.compile(r"[가-힣\d·.]+(?:로|길|동|리|가|읍|면)\s+(?:산\s*)?\d+(?=\b|[-(])")
 
 
 # 지역명과 단서에 넣을 이름. 17개 시·도의 짧은 이름, 짧은 이름으로 시작하지 않는 도의
@@ -88,6 +107,44 @@ _NOT_BRANCH_ENDINGS = (
 _HASHTAG = re.compile(r"#(\w+)")
 _HANGUL = re.compile(r"[가-힣]")
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
+
+
+def extract_map_share(text: str) -> MapShare | None:
+    """지도 앱의 장소명, 선택 주소, 마지막 링크 순으로 된 공유 텍스트를 읽는다."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+
+    url = lines.pop()
+    if find_first_url(url) != url:
+        return None
+    header = _MAP_SHARE_HEADERS.get(detect_source_type(url))
+    if header is None:
+        return None
+
+    lines[0] = lines[0].removeprefix(header).strip()
+    if not lines[0]:
+        lines.pop(0)
+    if len(lines) not in (1, 2):
+        return None
+
+    name = lines[0]
+    if not _WORD.search(name) or _is_address(name) or find_first_url(name):
+        return None
+    if len(lines) == 1:
+        return MapShare(name)
+
+    address = lines[1]
+    if not _is_address(address) or find_first_url(address):
+        return None
+    return MapShare(name, _ADDRESS_LABEL.sub("", address))
+
+
+def _is_address(line: str) -> bool:
+    labeled = _ADDRESS_LABEL.match(line)
+    if labeled:
+        return bool(line[labeled.end() :])
+    return _ADDRESS_NUMBER.search(line) is not None
 
 
 def extract_clues(texts: Iterable[str]) -> list[Clue]:
