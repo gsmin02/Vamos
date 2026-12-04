@@ -67,7 +67,7 @@
 ### A-01 앱 기반 `app`
 
 - [x] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
-- [x] API 타입과 클라이언트: api.md의 모든 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분
+- [x] API 타입과 클라이언트: api.md의 JSON 응답 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분. `GET /i/{invite_token}`의 응답은 브라우저가 여는 HTML 페이지다.
 - [x] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
 - [x] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
 - [x] 오류 코드별 안내 문구 (12.4, 15)

@@ -78,7 +78,7 @@ Should(M5)는 Must(M1~M3)가 끝난 뒤 시작한다(설계서 R7). FR-020(Could
 | `server/src/vamos/repositories/models.py` | S-01이 Must 테이블을 모두 만든다. 이후 테이블을 더하는 단위는 X-03(Comment)뿐이다 |
 | `server/tests/conftest.py` | S-01~S-03이 공용 픽스처(앱, DB, 인증 사용자, 여행방)를 만든다. 이후 단위는 픽스처를 자기 테스트 파일에 둔다 |
 | `server/src/vamos/core/config.py`, `server/.env.example` | 설정을 더하는 단위(R-04, X-01, X-02)만 고치고 두 파일을 같이 고친다(`tests/test_config.py`가 검사). 충돌하면 양쪽 항목을 모두 남긴다 |
-| `app/src/api/` | A-01이 api.md의 모든 엔드포인트(Should 포함)의 타입과 함수를 만든다. 화면 단위는 고치지 않는다 |
+| `app/src/api/` | A-01이 api.md의 JSON 응답 엔드포인트(Should 포함)의 타입과 함수를 만든다. 화면 단위는 고치지 않는다 |
 | `app/src/app/_layout.tsx` | P0가 만들고 A-01이 앱 전체 설정(기기 등록 등)을 더한다. 화면 단위는 고치지 않고, 제목은 자기 화면 파일 안에서 `Stack.Screen`으로 정한다 |
 | `package.json`·`package-lock.json`, `pyproject.toml`·`uv.lock` | 의존성을 더한 단위끼리 충돌하면 나중에 병합하는 쪽이 `npm install` 또는 `uv lock`으로 잠금 파일을 다시 만든다 |
 | `.github/workflows/ci.yml` | S-01(PostgreSQL 테스트)과 Q-05(비밀 정보 검사)만 고친다. 그래서 Q-05는 S-01 뒤에 한다 |
@@ -238,7 +238,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 의존: P0(api.md)
 - 키·기기: 없음
 - 수용 기준
-  - api.md 5장의 모든 엔드포인트에 타입이 있는 함수가 있다.
+  - api.md 5장에서 JSON 응답을 반환하는 모든 엔드포인트에 타입이 있는 함수가 있다. `GET /i/{invite_token}`의 응답은 브라우저가 여는 HTML 페이지다.
   - `PATCH /v1/candidates/{candidate_id}` 함수는 넘긴 필드만 보내고, 생략과 `null`을 구분한다(D24).
   - 오류 응답을 `code`, `message`, `field`로 해석한다.
   - 첫 실행 때 기기를 등록하고 토큰을 기기 보안 저장소(expo-secure-store)에 둔다. 401이면 토큰을 지우고 한 번 다시 등록한다.

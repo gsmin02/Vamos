@@ -10,6 +10,7 @@ const { readdirSync, readFileSync } = require('fs') as {
 
 const APP_DIR = `${__dirname}/../..`;
 const SRC_DIR = `${APP_DIR}/src`;
+const DOCS_DIR = `${APP_DIR}/../docs`;
 
 const originalValue = process.env.EXPO_PUBLIC_API_BASE_URL;
 
@@ -67,3 +68,13 @@ describe('앱 번들의 환경 변수(NFR-004)', () => {
     ]);
   });
 });
+
+it.each(['plan.md', 'README.md'])(
+  '%s의 A-01 범위는 JSON API와 브라우저 HTML 경로를 구분한다',
+  (file) => {
+    const doc = readFileSync(`${DOCS_DIR}/${file}`, 'utf8');
+    const section = doc.split(/^#{3,4} A-01 앱 기반.*$/m)[1]?.split(/^#{3,4} /m)[0];
+
+    expect(section).toMatch(/JSON.*GET \/i\/\{invite_token\}.*브라우저.*HTML/);
+  },
+);
