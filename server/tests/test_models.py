@@ -322,6 +322,31 @@ def test_client_request_id_is_unique_within_trip(db_session: Session) -> None:
     assert_rejected(db_session, duplicate)
 
 
+def test_same_client_request_id_is_allowed_in_another_trip(db_session: Session) -> None:
+    host = add_user(db_session)
+    request_id = uuid.uuid4()
+    first_trip = add_trip(db_session, host)
+    add(db_session, new_share(first_trip, host, client_request_id=request_id, normalized_url=None))
+
+    other_trip = add_trip(db_session, host)
+    add(db_session, new_share(other_trip, host, client_request_id=request_id, normalized_url=None))
+
+
+def test_shares_without_client_request_id_can_repeat_in_trip(db_session: Session) -> None:
+    """스크린샷 업로드 요청에는 요청 ID가 없다(api.md 7.23). 한 여행방에 여러 건 둘 수 있다."""
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    screenshot: dict[str, Any] = {
+        "client_request_id": None,
+        "source_type": SourceType.SCREENSHOT,
+        "source_url": None,
+        "normalized_url": None,
+    }
+    add(db_session, new_share(trip, host, **screenshot))
+
+    add(db_session, new_share(trip, host, **screenshot))
+
+
 @pytest.mark.parametrize(
     "status",
     [
