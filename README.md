@@ -116,7 +116,7 @@ npm test             # 테스트
 docker compose up -d db
 ```
 
-`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾸고 `uv run alembic upgrade head`를 실행한다. 드라이버는 psycopg 3이다([D28](docs/decisions.md#d28-db-드라이버와-마이그레이션)). 이 계정은 로컬 개발 전용이다.
+`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾸고 `uv run alembic upgrade head`를 실행한다. 드라이버는 psycopg 3이다([D29](docs/decisions.md#d29-db-드라이버와-마이그레이션)). 이 계정은 로컬 개발 전용이다.
 
 테스트는 기본으로 SQLite에서 돈다. PostgreSQL에서 테스트하려면 같은 주소를 `TEST_DATABASE_URL`로 준다. 테스트마다 새 스키마를 만들어 쓰고 끝나면 지운다. CI는 PR마다 PostgreSQL 17에서도 같은 테스트를 돌린다.
 

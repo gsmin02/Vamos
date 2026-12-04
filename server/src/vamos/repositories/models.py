@@ -169,7 +169,7 @@ class SharedItem(Base):
     __table_args__ = (
         UniqueConstraint("trip_id", "client_request_id"),
         # 같은 링크는 여행방에 하나만 둔다. 버린 항목은 빼서 같은 링크를 다시 저장할 수 있다(D22).
-        # 키는 링크 원문 대신 그 해시다. 2048자 한글 링크는 PostgreSQL B-tree 키 한도를 넘는다(D28).
+        # 키는 링크 원문 대신 그 해시다. 2048자 한글 링크는 PostgreSQL B-tree 키 한도를 넘는다(D29).
         Index(
             "uq_shared_items_trip_id_normalized_url_hash",
             "trip_id",

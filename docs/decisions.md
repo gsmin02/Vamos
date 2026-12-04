@@ -37,7 +37,8 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D25 | AI 재해석은 결과를 찾았을 때만 공유 항목을 바꾸고, 실패하면 422 `AI_NO_RESULT`로 알린다 | Claude |
 | D26 | 호출 제한은 외부 API를 부를 수 있는 요청 전체에 적용하고, 캐시에는 저장해도 되는 필드만 두며, 외부 호출을 로그로 센다 | Claude |
 | D27 | 스크린샷은 글자 인식에 성공해야 공유 항목을 만들고, 인식 장애는 503으로 알린다 | Claude |
-| D28 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
+| D28 | 링크 검사는 RFC 문법을 따르고, 정규화는 같은 링크임이 확실한 변환과 추적 파라미터 제거만 한다 | Claude |
+| D29 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -294,7 +295,36 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 이유: (a)는 링크도 텍스트도 단서도 없는 항목을 미확인 목록에 남긴다. 이미지를 저장하지 않으므로 그 항목으로 다시 인식할 수도 없다. (b)는 이미지가 아직 기기에 있어 바로 다시 올릴 수 있고, 재검색의 외부 장애(503, 상태 유지)와 같은 방식이다. 글자 없음은 인식 서비스가 정상으로 응답한 결과다. 직접 검색(재검색 API)에는 공유 항목이 있어야 하므로 이때는 항목을 만든다.
 - 날짜: 2026-12-02
 
-## D28. DB 드라이버와 마이그레이션
+## D28. 링크 검사와 정규화 범위
+
+- 결정: 정규화 링크(`normalized_url`)는 같은 링크임이 확실한 변환과 추적 파라미터 제거만 한다. 스킴과 호스트를 소문자로 바꾸고, 기본 포트(http 80, https 443)를 지우고, 빈 경로는 `/`로 쓴다. 포트는 숫자로 비교하므로 `:0443`, `:080`처럼 앞에 0이 붙은 기본 포트도 지운다. 추적 파라미터 `utm_*`, `igsh`, `igshid`, `fbclid`, `gclid`를 지우고, 남은 파라미터가 없으면 `?`도 지운다. 경로의 대소문자, 남은 파라미터의 순서와 인코딩, 프래그먼트(`#…`, `#`만 있어도), `www.`·`m.` 같은 하위 도메인, http와 https의 구분은 그대로 둔다.
+- 배경: 설계서 13.2는 `normalized_url`을 "추적 파라미터 제거, 캐시 키"로만 적었다. 이 값은 공유 저장의 링크 중복 판별과 부분 유니크 인덱스(D22), 링크 조회 결과 캐시(Q-01)의 키가 된다. 인스타그램은 같은 게시물도 공유할 때마다 `igsh` 값이 다르다.
+- 고려한 선택지: (a) 추적 파라미터만 지움 (b) (a)에 RFC 3986이 같은 URI로 보는 정규화 일부를 더함 (c) 출처별 대표 링크로 바꿈(모바일·PC 블로그 주소 통일, 쿼리·프래그먼트 삭제, 경로 끝 `/` 통일)
+- 이유: 다른 링크를 같은 링크로 합치면 두 번째 공유가 `duplicate: true`로 첫 항목을 돌려받아 그 장소를 담을 수 없다. 같은 링크를 합치지 못하면 공유 항목이 하나 더 생길 뿐이고, 장소를 확정할 때 같은 후보로 합쳐진다(FR-012). (c)는 `PostView.naver?blogId=…&logNo=…`처럼 쿼리가 글을 가리키는 링크와, 해시 라우팅 페이지에서 프래그먼트만 다른 화면까지 합친다. 경로도 인스타그램 게시물 코드처럼 대소문자를 가린다. (b)는 (a)가 놓치는 표기 차이만 더 합치고 다른 링크는 합치지 않는다. 추적 파라미터는 공유 링크에 자주 붙고 링크 대상과 관계없음이 확실한 것만 둔다.
+- 날짜: 2026-12-02 (2026-12-03 리뷰 반영)
+
+[RFC 3986 6.2 Comparison Ladder](https://www.rfc-editor.org/rfc/rfc3986#section-6.2)에서 채택한 부분과 뺀 부분은 다음과 같다.
+
+| RFC 3986 정규화 | 바모스 적용 |
+|---|---|
+| 6.2.2.1 대소문자: 스킴과 호스트 | 채택 |
+| 6.2.2.1 대소문자: 퍼센트 인코딩의 16진수 | 제외. 공유 링크에서 드물고, 놓쳐도 장소 확정 때 같은 후보로 합쳐진다 |
+| 6.2.2.2 퍼센트 인코딩: 예약되지 않은 문자 복원 | 제외. 같은 이유 |
+| 6.2.2.3 경로 세그먼트: `.`, `..` 제거 | 제외. 같은 이유 |
+| 6.2.3 스킴 기반: 기본 포트 제거, 빈 경로를 `/`로 | 채택 |
+| 6.2.3 스킴 기반: 비어 있는 구성 요소의 구분자 유지 | 프래그먼트에 채택. `#`만 있어도 남긴다. 쿼리의 `?`는 위 결정대로 남은 파라미터가 없으면 지운다 |
+| 6.2.4 프로토콜 기반: 링크를 조회해 같은 자원인지 확인 | 제외. 공유 저장은 외부 호출 없이 끝낸다(api.md 7.10) |
+
+링크 검사와 출처 판별의 경계 입력은 다음과 같이 처리한다(Codex 리뷰).
+
+| 규칙 | 기준 | 바모스 적용 |
+|---|---|---|
+| 호스트 문법 | [RFC 3986 3.2.2](https://www.rfc-editor.org/rfc/rfc3986#section-3.2.2) | 호스트는 대괄호로 감싼 IPv6 주소이거나, 영문자·숫자·`-._~`·sub-delims·퍼센트 인코딩으로 쓴 이름(IPv4 포함)이다. 그 밖의 문자(`\|`, `\`, `^` 등)가 있으면 링크가 아니다. 한글 도메인처럼 ASCII 밖의 문자는 한글 경로와 같이 받는다(RFC 3987) |
+| 스킴 경계 | [RFC 3986 3.1](https://www.rfc-editor.org/rfc/rfc3986#section-3.1) | 텍스트에서는 스킴의 첫 글자부터 링크 후보로 읽는다. `web+https://…`는 스킴이 `web+https`라서 링크가 아니다. 스킴은 영문자로 시작하므로 `여기https://…`, `1.https://…`처럼 한글이나 숫자 뒤에 붙은 링크는 찾는다 |
+| 사용자 정보 | [RFC 9110 4.2.4](https://www.rfc-editor.org/rfc/rfc9110#section-4.2.4) | `user:pass@`처럼 사용자 정보가 든 링크는 받지 않는다. 요청의 `url`이면 400 `INVALID_URL`이고, 텍스트에서는 다음 링크를 찾는다. 그대로 저장하면 비밀번호가 `source_url`로 여행방 멤버에게 보이고, 지우고 저장하면 공유한 링크를 서버가 말없이 바꾼다. RFC 9110도 받은 링크의 사용자 정보를 오류로 다루게 한다 |
+| 호스트 끝점 | [RFC 1034 3.1](https://www.rfc-editor.org/rfc/rfc1034#section-3.1) | 출처 판별에서만 호스트 끝의 점 하나를 떼고 비교한다. `www.instagram.com.`은 DNS에서 `www.instagram.com`과 같은 이름이지만, HTTP 요청의 호스트 값이 달라 서버가 다르게 응답할 수 있다. 같은 링크임이 확실하지 않으므로 정규화 링크에는 점을 남긴다 |
+
+## D29. DB 드라이버와 마이그레이션
 
 - 결정: PostgreSQL 드라이버는 psycopg 3(`psycopg[binary]`)이고, 접속 주소는 `postgresql+psycopg://`로 쓴다. SQLAlchemy는 동기 방식(엔진과 `Session`)으로 쓴다. 스키마는 Alembic 마이그레이션으로만 만들고 바꾸며, 같은 마이그레이션을 SQLite와 PostgreSQL에 적용한다. 세부 규칙은 아래 표와 같다.
 
@@ -311,7 +341,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 
 - 배경: 설계서 9.4는 PostgreSQL을 쓰고 로컬 개발·테스트는 SQLite로 한다고만 정했다. 드라이버와 마이그레이션 방식은 미결 항목이었다. 테스트는 SQLite로 빠르게 돌리지만, 중복과 의사 표시 규칙은 PostgreSQL에서도 같은 제약으로 지켜져야 한다([plan.md](plan.md) S-01).
 - 고려한 선택지: 드라이버 (a) psycopg2 (b) asyncpg와 비동기 SQLAlchemy (c) psycopg 3. 스키마 관리 (a) 앱 시작 때 `create_all` (b) Alembic 마이그레이션. 열거형 (a) PostgreSQL ENUM 타입 (b) VARCHAR와 검사 제약. 테스트 DB (a) 모델로 한 번 만들고 테스트마다 트랜잭션을 되돌림 (b) 테스트마다 새 DB에 마이그레이션 적용. 링크 중복 키 (a) 링크 원문 (b) PostgreSQL에서만 링크의 해시로 만드는 식 인덱스 (c) 모델이 채우는 SHA-256 열. SQLite 마이그레이션 연결 (a) sqlite3 기본 방식 (b) 앱 연결 설정(외래 키 검사 포함)을 그대로 씀 (c) PEP 249 트랜잭션 방식만 켬
-- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)). sqlite3의 기존 트랜잭션 방식은 DDL 앞에 BEGIN을 내지 않아, 마이그레이션이 중간에 멈추면 만든 표가 남고 다시 실행하면 `table places already exists`로 실패했다([SQLAlchemy: Legacy transaction mode with the sqlite3 driver](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#legacy-transaction-mode-with-the-sqlite3-driver), Codex 리뷰). 표를 지우고 새로 만드는 batch 연산은 외래 키 검사가 켜져 있으면 참조하는 행 때문에 실패할 수 있어, SQLite 문서도 표 구조를 바꾸기 전에 외래 키 검사를 끄라고 안내한다([SQLite: ALTER TABLE](https://www.sqlite.org/lang_altertable.html#otheralter)). 테스트 DB를 모델로 만들면 마이그레이션에서 검사 제약이나 부분 인덱스 조건이 빠져도 테스트가 통과한다. 트랜잭션을 되돌리는 방식은 커밋과 여러 연결(같은 링크의 동시 저장, D22)을 시험하지 못한다. 마이그레이션 적용은 로컬 측정으로 SQLite에서 테스트당 약 7ms다. PostgreSQL은 DB 대신 스키마를 만들어 쓰므로, 개발용 DB를 그대로 줘도 기존 데이터를 건드리지 않는다. 링크 원문을 B-tree 키로 쓰면, API가 허용하는 2048자 한글 링크(UTF-8로 6천 바이트 이상)를 PostgreSQL이 키 한도 2,704바이트를 넘는다며 저장하지 않는다([PostgreSQL: B-Tree Indexes](https://www.postgresql.org/docs/17/btree.html), Codex 리뷰). 식 인덱스는 두 DB의 인덱스 정의가 달라진다. 게다가 PostgreSQL 인덱스 식에서는 SHA-256을 쓸 수 없고 md5만 쓸 수 있다. 텍스트를 바이트로 바꾸는 `convert_to`는 IMMUTABLE이 아니고, `::bytea` 변환은 역슬래시가 든 링크에서 오류가 난다. SHA-256 열은 두 DB에서 DDL이 같고, 키 길이가 링크 길이와 상관없이 64자다.
+- 이유: [psycopg](https://www.psycopg.org/)는 psycopg 3을 현재 세대로 안내하고, psycopg 3은 타입 정보를 제공해 mypy strict 검사와 맞는다. 바이너리 패키지에 libpq가 들어 있어 따로 설치할 것이 없다. 비동기 방식은 세션 관리와 테스트가 복잡해지는데, MVP의 요청 수에서는 얻는 것이 없다. FastAPI는 동기 경로 함수를 스레드 풀에서 실행한다. `create_all`은 이미 있는 테이블을 고치지 못해, 열이나 제약을 바꾸면 DB를 지워야 한다. PostgreSQL ENUM은 SQLite에 없어 두 DB의 DDL이 달라지고, 값을 더할 때 `ALTER TYPE`이 필요하다. 제약 이름을 DB가 자동으로 붙이면 DB마다 이름이 달라, 나중 마이그레이션이 이름으로 제약을 지우거나 고칠 수 없다([Alembic: The Importance of Naming Constraints](https://alembic.sqlalchemy.org/en/latest/naming.html)). SQLite는 ALTER TABLE을 일부만 지원해 batch 방식이 필요하다([Alembic: Batch Migrations](https://alembic.sqlalchemy.org/en/latest/batch.html)). sqlite3의 기존 트랜잭션 방식은 DDL 앞에 BEGIN을 내지 않아, 마이그레이션이 중간에 멈추면 만든 표가 남고 다시 실행하면 `table places already exists`로 실패했다([SQLAlchemy: Legacy transaction mode with the sqlite3 driver](https://docs.sqlalchemy.org/en/20/dialects/sqlite.html#legacy-transaction-mode-with-the-sqlite3-driver), Codex 리뷰). 표를 지우고 새로 만드는 batch 연산은 외래 키 검사가 켜져 있으면 참조하는 행 때문에 실패할 수 있어, SQLite 문서도 표 구조를 바꾸기 전에 외래 키 검사를 끄라고 안내한다([SQLite: ALTER TABLE](https://www.sqlite.org/lang_altertable.html#otheralter)). 테스트 DB를 모델로 만들면 마이그레이션에서 검사 제약이나 부분 인덱스 조건이 빠져도 테스트가 통과한다. 트랜잭션을 되돌리는 방식은 커밋과 여러 연결(같은 링크의 동시 저장, D22)을 시험하지 못한다. 마이그레이션 적용은 로컬 측정으로 SQLite에서 테스트당 약 7ms다. PostgreSQL은 DB 대신 스키마를 만들어 쓰므로, 개발용 DB를 그대로 줘도 기존 데이터를 건드리지 않는다. 링크 원문을 B-tree 키로 쓰면, API가 허용하는 2048자 한글 링크(UTF-8로 6천 바이트 이상)를 PostgreSQL이 키 한도 2,704바이트를 넘는다며 저장하지 않는다([PostgreSQL: B-Tree Indexes](https://www.postgresql.org/docs/17/btree.html), Codex 리뷰). 식 인덱스에서 SHA-256을 계산하면 두 DB에 각각 해시 함수와 인덱스 정의가 필요하다. SHA-256 열은 두 DB에서 DDL이 같고, 키 길이가 링크 길이와 상관없이 64자다.
 - 날짜: 2026-12-03
 
 ## 미결 항목
