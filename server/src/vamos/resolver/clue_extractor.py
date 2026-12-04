@@ -1,0 +1,230 @@
+"""공유 텍스트와 링크 메타데이터에서 장소 단서를 규칙으로 뽑는다(R-03).
+
+DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 공유 텍스트, 링크 제목, 링크 설명을
+extract_clues에 넘겨 단서 목록을 받고, 앞 단서부터 검색어를 만든다. 규칙과 범위는 decisions.md
+D29에 있다.
+"""
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from itertools import pairwise
+
+MAX_CLUES = 5
+
+
+@dataclass(frozen=True)
+class Clue:
+    """장소 단서. 필드는 api.md 6.8 Clue와 같고, 지점과 지역은 없으면 None이다."""
+
+    name: str
+    branch: str | None = None
+    region: str | None = None
+
+
+# 지역명과 단서에 넣을 이름. 17개 시·도의 짧은 이름, 짧은 이름으로 시작하지 않는 도의
+# 정식 이름, 여행지로 많이 찾는 시·군이다.
+_PROVINCES = {
+    **{
+        name: name
+        for name in (
+            "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "경기",
+            "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주",
+        )
+    },
+    "충청북도": "충북",
+    "충청남도": "충남",
+    "전라북도": "전북",
+    "전라남도": "전남",
+    "경상북도": "경북",
+    "경상남도": "경남",
+}  # fmt: skip
+_CITIES = (
+    "강릉", "속초", "춘천", "평창", "양양", "가평", "수원", "단양", "경주", "포항",
+    "안동", "전주", "군산", "여수", "순천", "목포", "통영", "거제", "남해", "서귀포",
+)  # fmt: skip
+_REGIONS = _PROVINCES | {name: name for name in _CITIES}
+
+# 지역명 뒤에 붙는 행정 구역 이름과 조사. 부산광역시, 제주도에서처럼 붙어도 지역명이다.
+_ADMIN_SUFFIXES = (
+    "", "시", "도", "군", "구", "읍", "면", "동", "광역시", "특별시", "특별자치시", "특별자치도",
+)  # fmt: skip
+_PARTICLES = (
+    "", "에서", "으로", "까지", "부터", "에", "의", "은", "는", "이", "가", "을", "를", "도", "로",
+)  # fmt: skip
+# 상호가 아닌 범주·감상 낱말. 해시태그가 이 말로 끝나면 상호로 보지 않는다.
+_GENERIC_WORDS = (
+    "맛집", "카페", "여행", "핫플", "핫플레이스", "데이트", "가볼만한곳", "나들이", "투어",
+    "추천", "후기", "일상", "데일리", "스타그램", "그램", "맞팔", "소통", "오션뷰", "야경",
+)  # fmt: skip
+# 지역명 바로 뒤에 이 말이 오면 그 낱말을 지역명으로 본다. #부산맛집도 지역명 부산이다.
+_REGION_TAILS = frozenset(
+    {suffix + particle for suffix in _ADMIN_SUFFIXES for particle in _PARTICLES}
+    | set(_GENERIC_WORDS)
+)
+
+_PIN = "📍"
+# 📍 뒤의 '항목: 값'. 상호를 적는 항목만 단서로 쓰고 주소·영업시간 같은 항목은 버린다.
+_LABELED = re.compile(r"\s*([가-힣]{1,5})\s*[:：]\s*(.*)")
+_NAME_LABELS = frozenset(
+    {"상호", "상호명", "가게", "가게명", "매장", "매장명", "장소", "장소명", "이름"}
+)
+_EMOJI = "\U0001f000-\U0001faff\U00002600-\U000027bf\U00002b00-\U00002bff\U0000fe0f\U0000200d"
+# 단서 문구는 괄호, 구분 기호, 해시태그, 문장 부호, 이모지 앞에서 끝난다.
+_PHRASE_END = re.compile(rf"[()\[\]{{}}<>|/,·•#@~!?…:;{_EMOJI}]|\.(?:\s|$)|\s-\s")
+_EMOJI_CHAR = re.compile(f"[{_EMOJI}]")
+_QUOTES = "\"'“”‘’「」『』"
+_WORD_EDGES = _QUOTES + "()[]{}<>.,!?~…:;#@"
+# 큰따옴표, 둥근 따옴표, 낫표 안의 문구. 작은따옴표는 Mom's처럼 영문자에 붙은 것을 뺀다.
+_QUOTED = re.compile(
+    r'"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|「([^」\n]+)」|『([^』\n]+)』'
+    r"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])"
+)
+# 점수(4.5점)와, '점'으로 끝나지만 지점이 아닌 말.
+_SCORE = re.compile(r"[\d.,/]+점")
+_NOT_BRANCH_ENDINGS = (
+    "평점", "만점", "총점", "장점", "단점", "시점", "관점", "초점", "음식점", "편의점", "백화점",
+)  # fmt: skip
+_HASHTAG = re.compile(r"#(\w+)")
+_HANGUL = re.compile(r"[가-힣]")
+_WORD = re.compile(r"[가-힣A-Za-z0-9]+")
+
+
+def extract_clues(texts: Iterable[str]) -> list[Clue]:
+    """텍스트들에서 장소 단서를 찾아 앞선 규칙 순서로 최대 MAX_CLUES개를 돌려준다.
+
+    규칙 순서는 📍 뒤 문구, "상호 + ○○점", 따옴표 안 상호, 해시태그다. 같은 규칙 안에서는
+    텍스트 순서를 따른다. 앞 단서와 상호·지점이 같거나, 앞 단서와 상호가 같고 지점이 없는
+    단서는 넣지 않는다. 지역은 텍스트에서 처음 나온 지역명이고 모든 단서에 같이 넣는다.
+    """
+    all_texts = list(texts)
+    region = _find_region(all_texts)
+    clues: list[Clue] = []
+    for rule in (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues):
+        for text in all_texts:
+            for clue in rule(text):
+                if not any(_covers(found, clue) for found in clues):
+                    clues.append(replace(clue, region=region))
+                    if len(clues) == MAX_CLUES:
+                        return clues
+    return clues
+
+
+def _covers(found: Clue, clue: Clue) -> bool:
+    """앞 단서가 새 단서를 대신한다. 상호가 같고, 지점이 같거나 새 단서에 지점이 없다."""
+    return found.name == clue.name and clue.branch in (None, found.branch)
+
+
+def _pin_clues(text: str) -> list[Clue]:
+    """📍 뒤 문구를 상호와 지점으로 본다. 문구는 그 줄에서 구분 기호 앞까지다."""
+    phrases = (phrase for line in text.splitlines() for phrase in line.split(_PIN)[1:])
+    return _clues_of(_cut_phrase(_unlabel(phrase)) for phrase in phrases)
+
+
+def _unlabel(phrase: str) -> str:
+    """'상호: ○○커피'처럼 항목 이름이 붙은 문구는 값만 남긴다. 상호 항목이 아니면 빈 문구다."""
+    labeled = _LABELED.match(phrase)
+    if labeled is None:
+        return phrase
+    return labeled.group(2) if labeled.group(1) in _NAME_LABELS else ""
+
+
+def _cut_phrase(phrase: str) -> str:
+    end = _PHRASE_END.search(phrase)
+    return phrase if end is None else phrase[: end.start()]
+
+
+def _branch_clues(text: str) -> list[Clue]:
+    """'○○커피 해운대점'처럼 '점'으로 끝나는 지점과 그 앞 낱말을 상호로 본다."""
+    # 따옴표 안에 지점이 있으면 따옴표 규칙에서 전체 상호를 뽑는다.
+    text = _QUOTED.sub(_skip_quoted_branch, text)
+    clues: list[Clue] = []
+    for line in text.splitlines():
+        # 📍 뒤 문구는 위치 표시 규칙에서 전체 상호를 뽑는다.
+        before_pin, *pinned = line.split(_PIN)
+        phrases = [before_pin, *(part[len(_cut_phrase(part)) :] for part in pinned)]
+        for phrase in phrases:
+            clues.extend(_branch_pairs(phrase))
+    return clues
+
+
+def _skip_quoted_branch(match: re.Match[str]) -> str:
+    phrase = next(group for group in match.groups() if group is not None)
+    clue = _to_clue(_cut_phrase(phrase))
+    return "\n" if clue and clue.branch else match.group()
+
+
+def _branch_pairs(phrase: str) -> Iterable[Clue]:
+    words = [_clean_word(word) for word in phrase.split()]
+    for name, word in pairwise(words):
+        branch = _strip_particle(word)
+        if name and _is_branch(branch):
+            yield Clue(name, branch)
+
+
+def _clean_word(word: str) -> str:
+    """낱말에서 이모지를 지우고 앞뒤의 따옴표·괄호·문장 부호를 뗀다."""
+    return _EMOJI_CHAR.sub("", word).strip(_WORD_EDGES)
+
+
+def _strip_particle(word: str) -> str:
+    """'해운대점에서'처럼 지점 뒤에 붙은 조사를 뗀다."""
+    for particle in _PARTICLES:
+        if particle and word.endswith("점" + particle):
+            return word.removesuffix(particle)
+    return word
+
+
+def _is_branch(word: str) -> bool:
+    return (
+        len(word) >= 2
+        and word.endswith("점")
+        and not _SCORE.fullmatch(word)
+        and not word.endswith(_NOT_BRANCH_ENDINGS)
+    )
+
+
+def _quote_clues(text: str) -> list[Clue]:
+    """따옴표 안 문구를 상호와 지점으로 본다. 맞은 따옴표 종류의 그룹 하나에만 값이 있다."""
+    quoted = ("".join(filter(None, match.groups())) for match in _QUOTED.finditer(text))
+    return _clues_of(_cut_phrase(phrase) for phrase in quoted)
+
+
+def _hashtag_clues(text: str) -> list[Clue]:
+    """한글이 든 해시태그를 상호로 본다. #맛집, #카페투어처럼 범주 낱말로 끝나면 뺀다."""
+    tags = _HASHTAG.findall(text)
+    return _clues_of(
+        tag for tag in tags if _HANGUL.search(tag) and not tag.endswith(_GENERIC_WORDS)
+    )
+
+
+def _clues_of(phrases: Iterable[str]) -> list[Clue]:
+    return [clue for phrase in phrases if (clue := _to_clue(phrase)) is not None]
+
+
+def _to_clue(phrase: str) -> Clue | None:
+    """문구를 상호와 지점으로 나눈다. 앞에서 처음 나온 지점 낱말 앞이 상호이고 뒤는 버린다."""
+    words = [stripped for word in phrase.split() if (stripped := word.strip(_QUOTES))]
+    for index in range(1, len(words)):
+        branch = _strip_particle(words[index])
+        if _is_branch(branch):
+            return Clue(" ".join(words[:index]), branch)
+    return Clue(" ".join(words)) if words else None
+
+
+def _find_region(texts: list[str]) -> str | None:
+    """텍스트에서 처음 나온 지역명. 없으면 None이다."""
+    for text in texts:
+        for word in _WORD.findall(text):
+            region = _match_region(word, _REGIONS, _REGION_TAILS)
+            if region is not None:
+                return region
+    return None
+
+
+def _match_region(word: str, regions: dict[str, str], tails: frozenset[str]) -> str | None:
+    """낱말이 지역명으로 시작하고 남은 부분이 tails에 있으면 그 지역명이다."""
+    for name, region in regions.items():
+        if word.startswith(name) and word[len(name) :] in tails:
+            return region
+    return None
