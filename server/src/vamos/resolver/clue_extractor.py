@@ -107,6 +107,7 @@ _NOT_BRANCH_ENDINGS = (
 _HASHTAG = re.compile(r"#(\w+)")
 _HANGUL = re.compile(r"[가-힣]")
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
+_URL = re.compile(r'https?://[^\s<>"“”「」『』]+', re.IGNORECASE)
 
 
 def extract_map_share(text: str) -> MapShare | None:
@@ -129,7 +130,7 @@ def extract_map_share(text: str) -> MapShare | None:
         return None
 
     name = lines[0]
-    if not _WORD.search(name) or _is_address(name) or find_first_url(name):
+    if not any(char.isalnum() for char in name) or _is_address(name) or find_first_url(name):
         return None
     if len(lines) == 1:
         return MapShare(name)
@@ -137,14 +138,12 @@ def extract_map_share(text: str) -> MapShare | None:
     address = lines[1]
     if not _is_address(address) or find_first_url(address):
         return None
-    return MapShare(name, _ADDRESS_LABEL.sub("", address))
+    address = _ADDRESS_LABEL.sub("", address)
+    return MapShare(name, address) if address else None
 
 
 def _is_address(line: str) -> bool:
-    labeled = _ADDRESS_LABEL.match(line)
-    if labeled:
-        return bool(line[labeled.end() :])
-    return _ADDRESS_NUMBER.search(line) is not None
+    return bool(_ADDRESS_LABEL.match(line) or _ADDRESS_NUMBER.search(line))
 
 
 def extract_clues(texts: Iterable[str]) -> list[Clue]:
@@ -154,12 +153,14 @@ def extract_clues(texts: Iterable[str]) -> list[Clue]:
     텍스트 순서를 따른다. 앞 단서와 상호·지점이 같거나, 앞 단서와 상호가 같고 지점이 없는
     단서는 넣지 않는다. 지역은 텍스트에서 처음 나온 지역명이고 모든 단서에 같이 넣는다.
     """
-    all_texts = list(texts)
+    all_texts = [_URL.sub(" ", text) for text in texts]
     region = _find_region(all_texts)
     clues: list[Clue] = []
     for rule in (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues):
         for text in all_texts:
             for clue in rule(text):
+                if not _has_place_name(clue.name):
+                    continue
                 if not any(_covers(found, clue) for found in clues):
                     clues.append(replace(clue, region=region))
                     if len(clues) == MAX_CLUES:
@@ -170,6 +171,16 @@ def extract_clues(texts: Iterable[str]) -> list[Clue]:
 def _covers(found: Clue, clue: Clue) -> bool:
     """앞 단서가 새 단서를 대신한다. 상호가 같고, 지점이 같거나 새 단서에 지점이 없다."""
     return found.name == clue.name and clue.branch in (None, found.branch)
+
+
+def _has_place_name(phrase: str) -> bool:
+    for token in phrase.split():
+        word = token.strip(_WORD_EDGES)
+        if word in _GENERIC_WORDS or _match_region(word) is not None:
+            continue
+        if any(char.isalnum() for char in word):
+            return True
+    return False
 
 
 def _pin_clues(text: str) -> list[Clue]:
@@ -273,15 +284,15 @@ def _find_region(texts: list[str]) -> str | None:
     """텍스트에서 처음 나온 지역명. 없으면 None이다."""
     for text in texts:
         for word in _WORD.findall(text):
-            region = _match_region(word, _REGIONS, _REGION_TAILS)
+            region = _match_region(word)
             if region is not None:
                 return region
     return None
 
 
-def _match_region(word: str, regions: dict[str, str], tails: frozenset[str]) -> str | None:
-    """낱말이 지역명으로 시작하고 남은 부분이 tails에 있으면 그 지역명이다."""
-    for name, region in regions.items():
-        if word.startswith(name) and word[len(name) :] in tails:
+def _match_region(word: str) -> str | None:
+    """지역명 뒤에 행정 구역, 조사, 분류어만 남으면 그 지역명이다."""
+    for name, region in _REGIONS.items():
+        if word.startswith(name) and word[len(name) :] in _REGION_TAILS:
             return region
     return None

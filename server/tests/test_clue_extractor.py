@@ -39,6 +39,7 @@ def test_map_share_extracts_place_name_and_address(text: str, expected: MapShare
         "https://naver.me/example",
         "[카카오맵]\nhttps://kko.to/example",
         "부산 해운대구 파도로 12\nhttps://kko.to/example",
+        "주소:\nhttps://kko.to/example",
         "파도 커피\n부산 해운대구 파도로 12\nhttps://example.com/place",
         "파도 커피\n친구에게 보낸 설명\nhttps://naver.me/example",
     ],
@@ -207,3 +208,22 @@ def test_keeps_first_five_clues() -> None:
         Clue("노을횟집"),
         Clue("등대분식"),
     ]
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        pytest.param([], id="no-input"),
+        pytest.param(["", "  \n\t"], id="blank"),
+        pytest.param(["오늘도 즐거웠어요"], id="plain-text"),
+        pytest.param(["서울 여행 #부산 #맛집"], id="region-and-generic-tags"),
+        pytest.param(["📍맛집 “부산” '***'"], id="markers-without-place-names"),
+        pytest.param(["📍 https://example.com/서울#바다커피"], id="url-with-fragment"),
+    ],
+)
+def test_no_clues_returns_empty_list(texts: list[str]) -> None:
+    assert extract_clues(texts) == []
+
+
+def test_url_path_does_not_fill_region() -> None:
+    assert extract_clues(["https://example.com/서울 📍파도 커피"]) == [Clue("파도 커피")]
