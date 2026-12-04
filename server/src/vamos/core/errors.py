@@ -5,6 +5,7 @@ from enum import Enum
 from typing import Any
 
 from fastapi import Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
@@ -72,9 +73,18 @@ async def handle_http_error(_request: Request, error: HTTPException) -> JSONResp
     return error_response(APIError(code, headers=error.headers), status_code=status)
 
 
+async def handle_validation_error(_request: Request, error: RequestValidationError) -> JSONResponse:
+    for issue in error.errors():
+        location = issue["loc"]
+        if len(location) > 1 and isinstance(location[1], str):
+            return error_response(APIError(ErrorCode.INVALID_INPUT, field=location[1]))
+    return error_response(APIError(ErrorCode.INVALID_INPUT))
+
+
 exception_handlers: dict[
     int | type[Exception], Callable[[Request, Any], Coroutine[Any, Any, Response]]
 ] = {
     APIError: handle_api_error,
     HTTPException: handle_http_error,
+    RequestValidationError: handle_validation_error,
 }

@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from vamos.core.errors import APIError, ErrorCode
 from vamos.main import create_app
@@ -78,3 +79,46 @@ def test_framework_errors_use_the_same_format(
     }
     if status == 405:
         assert response.headers["Allow"] == "GET"
+
+
+class Item(BaseModel):
+    name: str
+
+
+class Payload(BaseModel):
+    items: list[Item]
+
+
+@pytest.fixture
+def validation_client() -> TestClient:
+    app = create_app()
+
+    @app.post("/validate/{item_id}")
+    def validate(item_id: int, limit: int, payload: Payload) -> dict[str, int]:
+        return {"item_id": item_id, "limit": limit, "count": len(payload.items)}
+
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "field"),
+    [
+        ("/validate/1?limit=1", '{"items":[{"name":10}]}', "items"),
+        ("/validate/1?limit=1", "{}", "items"),
+        ("/validate/invalid?limit=1", '{"items":[]}', "item_id"),
+        ("/validate/1?limit=invalid", '{"items":[]}', "limit"),
+        ("/validate/1?limit=1", '{"items":', None),
+        ("/validate/1?limit=1", "", None),
+    ],
+)
+def test_request_validation_reports_field(
+    validation_client: TestClient, path: str, body: str, field: str | None
+) -> None:
+    response = validation_client.post(
+        path, content=body, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": {"code": "INVALID_INPUT", "message": "입력값을 확인해 주세요.", "field": field}
+    }
