@@ -7,9 +7,20 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
 
 MAX_RESULTS = 5
+
+Category = Literal["FOOD", "CAFE", "SIGHT", "CULTURE", "SHOP", "STAY", "ETC"]
+
+_KAKAO_CATEGORIES: dict[str, Category] = {
+    "FD6": "FOOD",
+    "CE7": "CAFE",
+    "AT4": "SIGHT",
+    "CT1": "CULTURE",
+    "MT1": "SHOP",
+    "AD5": "STAY",
+}
 
 
 @dataclass(frozen=True)
@@ -48,6 +59,11 @@ class PlaceSuggestion(BaseModel):
     lng: float
     category_group_code: str | None
     place_url: str | None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def category_hint(self) -> list[Category]:
+        return [_KAKAO_CATEGORIES.get(self.category_group_code or "", "ETC")]
 
 
 class PlaceSearchError(Exception):

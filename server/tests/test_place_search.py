@@ -128,6 +128,7 @@ def test_kakao_queries_rect_and_keeps_at_most_five_results() -> None:
         category_group_code="CE7",
         place_url="https://place.map.kakao.com/12345678",
     )
+    assert results[0].model_dump()["category_hint"] == ["CAFE"]
 
 
 def test_kakao_adds_region_name_without_rect_and_returns_empty_results() -> None:
@@ -193,3 +194,23 @@ def test_kakao_does_not_retry_other_statuses_or_follow_redirects(status: int) ->
     assert "private" not in str(raised.value)
     assert "test-key" not in str(raised.value)
     assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("group_code", "expected"),
+    [
+        ("FD6", "FOOD"),
+        ("CE7", "CAFE"),
+        ("AT4", "SIGHT"),
+        ("CT1", "CULTURE"),
+        ("MT1", "SHOP"),
+        ("AD5", "STAY"),
+        ("PK6", "ETC"),
+        ("", "ETC"),
+        (None, "ETC"),
+    ],
+)
+def test_place_suggestion_recommends_category(group_code: str | None, expected: str) -> None:
+    suggestion = HAEUNDAE_CAFE.model_copy(update={"category_group_code": group_code})
+
+    assert suggestion.category_hint == [expected]
