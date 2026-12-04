@@ -30,11 +30,11 @@
 
 ### S-01 DB 기반과 데이터 모델 `server`
 
-- [ ] SQLAlchemy 연결과 세션, 설정의 `DATABASE_URL` 사용 (NFR-009)
-- [ ] 데이터 모델: User, Trip, TripMember, SharedItem, Place, Candidate, Vote (13.2)
-- [ ] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), SharedItem(trip_id, client_request_id), 버리지 않은 SharedItem(trip_id, normalized_url), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016, NFR-002)
-- [ ] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용, DB 드라이버와 마이그레이션 방식 결정 기록
-- [ ] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
+- [x] SQLAlchemy 연결과 세션, 설정의 `DATABASE_URL` 사용 (NFR-009)
+- [x] 데이터 모델: User, Trip, TripMember, SharedItem, Place, Candidate, Vote (13.2)
+- [x] 예외: 유니크·검사 제약 — Place(provider, provider_place_id), Candidate(trip_id, place_id), Vote(candidate_id, user_id), TripMember(trip_id, nickname), SharedItem(trip_id, client_request_id), 버리지 않은 SharedItem(trip_id, normalized_url), Vote의 HARD와 hard_reason (FR-012, FR-014, FR-015, FR-016, NFR-002)
+- [x] Alembic 초기 마이그레이션, SQLite와 PostgreSQL에 모두 적용, DB 드라이버와 마이그레이션 방식 결정 기록
+- [x] 테스트 DB 픽스처와 CI의 PostgreSQL 테스트 작업
 
 ### S-02 공통 오류 형식과 기기 인증 `server`
 
@@ -66,11 +66,11 @@
 
 ### A-01 앱 기반 `app`
 
-- [ ] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
-- [ ] API 타입과 클라이언트: api.md의 모든 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분
-- [ ] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
-- [ ] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
-- [ ] 오류 코드별 안내 문구 (12.4, 15)
+- [x] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
+- [x] API 타입과 클라이언트: api.md의 JSON 응답 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분. `GET /i/{invite_token}`의 응답은 브라우저가 여는 HTML 페이지다.
+- [x] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
+- [x] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
+- [x] 오류 코드별 안내 문구 (12.4, 15)
 
 ### A-02 여행방 화면 `app`
 
@@ -94,10 +94,10 @@
 
 ### R-01 출처 판별과 링크 정규화 `server`
 
-- [ ] 공유 텍스트에서 첫 http/https 링크 추출 (FR-001, FR-002)
-- [ ] 출처 판별: INSTAGRAM, NAVER_BLOG, NAVER_MAP, KAKAO_MAP, OTHER (FR-003)
-- [ ] 링크 정규화: 추적 파라미터 제거, 캐시 키 (13.2 normalized_url)
-- [ ] 예외: http/https가 아니거나 2048자를 넘는 링크 거부 (TC-11, 16.1)
+- [x] 공유 텍스트에서 첫 http/https 링크 추출 (FR-001, FR-002)
+- [x] 출처 판별: INSTAGRAM, NAVER_BLOG, NAVER_MAP, KAKAO_MAP, OTHER (FR-003)
+- [x] 링크 정규화: 추적 파라미터 제거, 캐시 키 (13.2 normalized_url)
+- [x] 예외: http/https가 아니거나 2048자를 넘는 링크 거부 (TC-11, 16.1)
 
 ### R-02 안전한 링크 메타데이터 조회 `server`
 

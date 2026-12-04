@@ -78,8 +78,11 @@
 cd server
 uv sync
 cp .env.example .env
+uv run alembic upgrade head
 uv run uvicorn vamos.main:app --reload
 ```
+
+`uv run alembic upgrade head`는 `DATABASE_URL`의 DB에 테이블을 만들거나 최신 스키마로 바꾼다. 기본 DB는 `server/vamos.db`(SQLite)다. 스키마가 바뀐 코드를 받으면 다시 실행한다.
 
 `http://localhost:8000/health`가 `{"status":"ok"}`를 돌려주면 정상이다. API 문서는 `http://localhost:8000/docs`에서 본다. 환경 변수는 [server/.env.example](server/.env.example)에 설명이 있다.
 
@@ -95,10 +98,11 @@ uv run pytest                # 테스트
 ```bash
 cd app
 npm ci
+cp .env.example .env
 npm start
 ```
 
-Expo 개발 서버가 뜨면 iOS 시뮬레이터나 Android 에뮬레이터로 연다.
+앱은 `.env`의 `EXPO_PUBLIC_API_BASE_URL`에 적은 서버로 요청한다. 시뮬레이터·에뮬레이터·실기기별 값은 [app/.env.example](app/.env.example)에 설명이 있다. Expo 개발 서버가 뜨면 iOS 시뮬레이터나 Android 에뮬레이터로 연다.
 
 ```bash
 npm run typecheck    # 타입 검사
@@ -109,7 +113,7 @@ npm test             # 테스트
 
 ### 공유 수신 확인(개발 빌드)
 
-다른 앱의 공유 메뉴로 받는 기능은 Expo Go에서 동작하지 않는다. `expo-sharing`의 config plugin이 만든 네이티브 설정(Android 인텐트 필터, iOS 공유 확장)이 들어간 개발 빌드로 확인한다([D28](docs/decisions.md#d28-공유-수신-라이브러리와-앱-번들-id)).
+다른 앱의 공유 메뉴로 받는 기능은 Expo Go에서 동작하지 않는다. `expo-sharing`의 config plugin이 만든 네이티브 설정(Android 인텐트 필터, iOS 공유 확장)이 들어간 개발 빌드로 확인한다([D31](docs/decisions.md#d31-공유-수신-라이브러리와-앱-번들-id)).
 
 ```bash
 cd app
@@ -133,7 +137,14 @@ adb shell am start -a android.intent.action.SEND -t text/plain --es android.inte
 docker compose up -d db
 ```
 
-`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾼다. DB는 S-01(DB 기반과 데이터 모델)부터 쓴다. 주소의 드라이버(`psycopg`)는 예시이고 S-01에서 확정한다. 이 계정은 로컬 개발 전용이다.
+`server/.env`의 `DATABASE_URL`을 `postgresql+psycopg://vamos:vamos@localhost:5432/vamos`로 바꾸고 `uv run alembic upgrade head`를 실행한다. 드라이버는 psycopg 3이다([D29](docs/decisions.md#d29-db-드라이버와-마이그레이션)). 이 계정은 로컬 개발 전용이다.
+
+테스트는 기본으로 SQLite에서 돈다. PostgreSQL에서 테스트하려면 같은 주소를 `TEST_DATABASE_URL`로 준다. 테스트마다 새 스키마를 만들어 쓰고 끝나면 지운다. CI는 PR마다 PostgreSQL 17에서도 같은 테스트를 돌린다.
+
+```bash
+cd server
+TEST_DATABASE_URL=postgresql+psycopg://vamos:vamos@localhost:5432/vamos uv run pytest
+```
 
 ## 디렉터리 구조
 
