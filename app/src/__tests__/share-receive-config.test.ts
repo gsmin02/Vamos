@@ -40,7 +40,7 @@ type IntrospectedConfig = {
   };
 };
 
-// `npx expo config --type introspect`와 같다. config plugin이 만들 네이티브 설정을 파일 생성 없이 계산한다.
+// Expo introspection은 플러그인 입력과 본 앱의 설정을 읽는다. iOS 공유 확장 파일은 prebuild에서 생성해 확인한다.
 function introspectAppConfig(): IntrospectedConfig {
   const output = execFileSync(
     execPath,
@@ -72,7 +72,7 @@ describe('공유 수신 설정', () => {
     config = introspectAppConfig();
   }, 60_000);
 
-  it('Android 메인 화면이 다른 앱의 텍스트·링크 공유(SEND, text/plain)를 받는다', () => {
+  it('Android 매니페스트의 MainActivity에 SEND·text/plain 인텐트 필터가 있다', () => {
     const [application] = config._internal.modResults.android.manifest.manifest.application;
     const mainActivity = application.activity.find(
       (activity) => activity.$?.['android:name'] === '.MainActivity',
@@ -87,14 +87,14 @@ describe('공유 수신 설정', () => {
     expect(acceptsTextShare).toBe(true);
   });
 
-  it('iOS 공유 확장과 본 앱이 같은 App Group으로 받은 데이터를 넘긴다', () => {
+  it('iOS 본 앱의 entitlements와 Info.plist에 같은 App Group이 있다', () => {
     const { entitlements, infoPlist } = config._internal.modResults.ios;
 
     expect(entitlements['com.apple.security.application-groups']).toEqual([APP_GROUP_ID]);
     expect(infoPlist.ExpoShareIntoAppGroupId).toBe(APP_GROUP_ID);
   });
 
-  it('iOS 공유 확장은 텍스트와 링크 1개를 받는다', () => {
+  it('expo-sharing의 iOS 플러그인 입력이 확장을 켜고 텍스트와 링크 1개를 허용한다', () => {
     expect(pluginOptions(config, 'expo-sharing')).toMatchObject({
       ios: {
         enabled: true,
