@@ -1,5 +1,6 @@
 """공통 API 오류와 응답 형식."""
 
+import logging
 from collections.abc import Callable, Coroutine, Mapping
 from enum import Enum
 from typing import Any
@@ -8,6 +9,9 @@ from fastapi import Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+logger = logging.getLogger(__name__)
 
 
 class ErrorCode(Enum):
@@ -50,9 +54,12 @@ class APIError(Exception):
 
 
 def error_response(error: APIError, *, status_code: int | None = None) -> JSONResponse:
+    status = error.code.status_code if status_code is None else status_code
+    level = logging.ERROR if status >= 500 else logging.INFO
+    logger.log(level, "%s", error.code.name)
     return JSONResponse(
         {"error": {"code": error.code.name, "message": error.code.message, "field": error.field}},
-        status_code=error.code.status_code if status_code is None else status_code,
+        status_code=status,
         headers=error.headers,
     )
 
@@ -88,3 +95,31 @@ exception_handlers: dict[
     HTTPException: handle_http_error,
     RequestValidationError: handle_validation_error,
 }
+
+
+class ErrorMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def track_start(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, track_start)
+        except Exception:
+            # ASGI 서버까지 원본 예외가 전파되면 예외 메시지가 로그에 남을 수 있다.
+            if response_started:
+                logger.error("%s", ErrorCode.INTERNAL_ERROR.name)
+                raise RuntimeError(ErrorCode.INTERNAL_ERROR.name) from None
+            response = error_response(APIError(ErrorCode.INTERNAL_ERROR))
+            await response(scope, receive, send)

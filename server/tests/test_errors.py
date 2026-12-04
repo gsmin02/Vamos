@@ -1,4 +1,7 @@
+import logging
+
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -122,3 +125,41 @@ def test_request_validation_reports_field(
     assert response.json() == {
         "error": {"code": "INVALID_INPUT", "message": "입력값을 확인해 주세요.", "field": field}
     }
+
+
+def test_unexpected_error_does_not_expose_request_data(caplog: pytest.LogCaptureFixture) -> None:
+    app = create_app()
+
+    @app.post("/crash")
+    async def crash(request: Request) -> None:
+        body = await request.json()
+        raise RuntimeError(f"{request.headers['Authorization']} {body['shared_text']}")
+
+    token = "example-token-for-test"
+    shared_text = "비공개 공유 텍스트"
+    response = TestClient(app).post(
+        "/crash", json={"shared_text": shared_text}, headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {"code": "INTERNAL_ERROR", "message": "잠시 후 다시 시도해 주세요.", "field": None}
+    }
+    assert caplog.messages == ["INTERNAL_ERROR"]
+    assert caplog.records[0].exc_info is None
+    assert token not in response.text
+    assert shared_text not in response.text
+
+
+def test_validation_log_contains_only_error_code(
+    validation_client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="vamos.core.errors"):
+        response = validation_client.post(
+            "/validate/1?limit=1",
+            json={"items": "비공개 공유 텍스트"},
+            headers={"Authorization": "Bearer example-token-for-test"},
+        )
+
+    assert response.status_code == 422
+    assert caplog.messages == ["INVALID_INPUT"]
