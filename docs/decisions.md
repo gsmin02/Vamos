@@ -40,6 +40,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D28 | 링크 검사는 RFC 문법을 따르고, 정규화는 같은 링크임이 확실한 변환과 추적 파라미터 제거만 한다 | Claude |
 | D29 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
 | D30 | 앱의 기기 토큰은 설치와 서버 주소별로 관리하고, 계약상의 인증 거절에 재등록한다. 오류는 코드별 앱 문구로 안내한다 | Claude·Codex |
+| D31 | 프레임워크가 낸 오류는 HTTP 상태와 프로토콜 헤더를 유지하고 공통 오류 본문을 쓴다 | Codex |
 
 ## D1. 공개 저장소 보호
 
@@ -361,6 +362,12 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - JSON 경계: 성공 응답은 JSON 객체여야 한다. 기기 등록 응답의 `device_token`은 비어 있거나 공백뿐인 값이 아닌 문자열이어야 한다. 오류 응답의 `field`는 문자열 또는 `null`이어야 한다. 해당 검사를 위반하면 `UNEXPECTED_RESPONSE`다.
 - 스크린샷: Expo의 multipart 인코더에 파일명·MIME 타입·바이트를 제공하는 `File` 또는 이름이 있는 `Blob`을 넘긴다.
 - 초대 안내: 앱 API 클라이언트는 JSON 응답을 처리한다. `GET /i/{invite_token}`의 HTML 응답은 브라우저가 연다.
+
+## D31. 프레임워크 오류의 공통 응답
+
+- 결정: FastAPI가 만든 HTTP 오류도 API 계약 3장의 JSON 형식으로 응답한다. 프레임워크의 HTTP 상태와 프로토콜 헤더는 유지한다. 예를 들어 잘못된 메서드는 405와 `Allow` 헤더를 유지하고 본문에 `INVALID_INPUT`을 쓴다.
+- 배경과 이유: API 계약은 공통 오류 본문을 정하고 있으며, 프레임워크가 만든 405 등의 코드는 표에 없다. 공통 코드를 추가하는 방법과 기존 코드를 재사용하는 방법을 검토했다. 기존 코드를 재사용하면 앱의 오류 코드 목록을 그대로 유지하면서 HTTP 메서드 같은 프로토콜 정보도 전달할 수 있다. [FastAPI 예외 처리](https://fastapi.tiangolo.com/tutorial/handling-errors/#override-the-httpexception-error-handler)
+- 날짜: 2026-12-04
 
 ## 미결 항목
 
