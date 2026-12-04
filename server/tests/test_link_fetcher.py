@@ -8,16 +8,19 @@ import socket
 import ssl
 from collections.abc import Iterable
 from http import HTTPStatus
+from threading import Event
 from typing import Any
 
 import httpcore2
 import pytest
 
+from vamos.resolver import link_fetcher
 from vamos.resolver.link_fetcher import (
     FetchFailure,
     LinkFetchError,
     LinkMetadata,
     SafeLinkFetcher,
+    build_link_metadata_fetcher,
 )
 
 HOST = "example.com"
@@ -51,21 +54,24 @@ def html_page(head: str, body: str = "") -> bytes:
 
 
 class FakeStream(httpcore2.NetworkStream):
-    """연결 하나. 정해 둔 응답을 한 번에 돌려주고, 보낸 요청과 TLS 호스트 이름을 기록한다."""
+    """정해 둔 응답과 요청 기록을 가진 연결."""
 
     def __init__(self, response: bytes) -> None:
-        self._unread = [response]
+        self._unread = memoryview(response)
         self.sent = bytearray()
         self.tls_hostname: str | None = None
+        self.closed = False
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        return self._unread.pop(0) if self._unread else b""
+        data = bytes(self._unread[:max_bytes])
+        self._unread = self._unread[len(data) :]
+        return data
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
         self.sent += buffer
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
     def start_tls(
         self,
@@ -361,6 +367,18 @@ def test_blocks_link_that_is_not_http(url: str) -> None:
     assert network.connections == []
 
 
+@pytest.mark.parametrize(
+    "url", ["https://test:password@example.com/", "https://example.com:65536/"]
+)
+def test_blocks_invalid_http_authority(url: str) -> None:
+    resolver = FakeResolver({HOST: [PUBLIC_IP]})
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, resolver), url) == FetchFailure.BLOCKED
+    assert resolver.queries == []
+    assert network.connections == []
+
+
 def test_reports_dns_failure() -> None:
     network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
 
@@ -452,3 +470,124 @@ def test_blocks_redirect_to_internal_address(location: str) -> None:
 
     assert failure_of(make_fetcher(network, resolver), URL) == FetchFailure.BLOCKED
     assert network.connections == [(PUBLIC_IP, 443)]
+
+
+# 예외: 리다이렉트 3회, 응답 1MB, 3초 제한
+
+
+def test_follows_exactly_three_redirects() -> None:
+    network = FakeNetwork(
+        {PUBLIC_IP: [redirect("/one"), redirect("/two"), redirect("/three"), OK_PAGE]}
+    )
+
+    assert make_fetcher(network).fetch(URL).title == "○○커피"
+    assert len(network.connections) == 4
+
+
+def test_stops_before_resolving_the_fourth_redirect() -> None:
+    resolver = FakeResolver({HOST: [PUBLIC_IP], "next.example": [OTHER_PUBLIC_IP]})
+    network = FakeNetwork(
+        {
+            PUBLIC_IP: [
+                redirect("/one"),
+                redirect("/two"),
+                redirect("/three"),
+                redirect("https://next.example/four"),
+            ]
+        }
+    )
+
+    assert failure_of(make_fetcher(network, resolver), URL) == FetchFailure.REDIRECT_LIMIT
+    assert resolver.queries == [HOST] * 4
+    assert len(network.connections) == 4
+    assert all(stream.closed for stream in network.streams)
+
+
+def test_accepts_body_at_size_limit() -> None:
+    body = html_page("<title>카페</title>").ljust(1_000_000)
+
+    assert fetch_page(http_response(body)).title == "카페"
+
+
+def test_rejects_content_length_over_size_limit() -> None:
+    response = http_response(headers={"Content-Length": "1000001"})
+    network = FakeNetwork({PUBLIC_IP: [response]})
+
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.RESPONSE_TOO_LARGE
+    assert network.streams[0].closed
+
+
+def test_rejects_chunked_body_over_size_limit() -> None:
+    body = b" " * 1_000_001
+    response = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + f"{len(body):x}\r\n".encode()
+        + body
+        + b"\r\n0\r\n\r\n"
+    )
+    network = FakeNetwork({PUBLIC_IP: [response]})
+
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.RESPONSE_TOO_LARGE
+    assert network.streams[0].closed
+
+
+def test_requests_uncompressed_body_and_rejects_compressed_response() -> None:
+    response = http_response(headers={"Content-Encoding": "gzip"})
+    network = FakeNetwork({PUBLIC_IP: [response]})
+
+    assert failure_of(make_fetcher(network), URL) == FetchFailure.UNSUPPORTED
+    assert b"\r\naccept-encoding: identity\r\n" in bytes(network.streams[0].sent).lower()
+
+
+def test_timeout_includes_dns_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = Event()
+    release = Event()
+
+    def slow_dns(host: str, port: int) -> list[str]:
+        started.set()
+        release.wait()
+        return [PUBLIC_IP]
+
+    monkeypatch.setattr(link_fetcher, "_FETCH_TIMEOUT", 0.1)
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+    fetcher = SafeLinkFetcher(resolver=slow_dns, network_backend=network)
+
+    try:
+        assert failure_of(fetcher, URL) == FetchFailure.TIMEOUT
+        assert started.is_set()
+        assert network.connections == []
+    finally:
+        release.set()
+
+
+def test_uses_one_deadline_across_redirect_and_body_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 100.0
+    expected_timeouts = [3.0, 2.0, 1.0]
+    read = FakeStream.read
+
+    def slow_read(stream: FakeStream, max_bytes: int, timeout: float | None = None) -> bytes:
+        nonlocal now
+        assert timeout == expected_timeouts.pop(0)
+        now += 1.0
+        return read(stream, max_bytes, timeout)
+
+    page = http_response(html_page("<title>카페</title>").ljust(200_000))
+    network = FakeNetwork({PUBLIC_IP: [redirect("/final"), page]})
+    monkeypatch.setattr(link_fetcher, "monotonic", lambda: now)
+    monkeypatch.setattr(FakeStream, "read", slow_read)
+
+    with pytest.raises(LinkFetchError) as caught:
+        make_fetcher(network)._fetch(URL, deadline=103.0)
+    assert caught.value.reason == FetchFailure.TIMEOUT
+    assert not expected_timeouts
+    assert all(stream.closed for stream in network.streams)
+
+
+def test_http_fetcher_requires_explicit_environment_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LINK_FETCHER", raising=False)
+    assert build_link_metadata_fetcher().fetch(URL) == LinkMetadata(title=None)
+
+    monkeypatch.setenv("LINK_FETCHER", "http")
+    assert isinstance(build_link_metadata_fetcher(), SafeLinkFetcher)

@@ -13,14 +13,19 @@ DNS를 해석하고, 해석한 주소가 모두 공인 주소일 때만 그 IP�
 """
 
 import codecs
+import os
 import re
 import socket
+import ssl
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
 from html.parser import HTMLParser
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from typing import Protocol
+from threading import BoundedSemaphore
+from time import monotonic
+from typing import Any, Protocol
 
 import httpcore2
 import httpx2
@@ -32,9 +37,17 @@ Resolver = Callable[[str, int], list[str]]
 
 _ALLOWED_SCHEMES = {"http": 80, "https": 443}  # 스킴과 기본 포트
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 3
+_MAX_BODY_BYTES = 1_000_000
+_FETCH_TIMEOUT = 3.0
+_MAX_CONCURRENT_FETCHES = 16
+# 시스템 DNS는 중간에 취소할 수 없다. 끝나지 않은 조회가 있어도 스레드와 대기열이 늘지 않게 한다.
+_FETCH_SLOTS = BoundedSemaphore(_MAX_CONCURRENT_FETCHES)
+_FETCH_POOL = ThreadPoolExecutor(max_workers=_MAX_CONCURRENT_FETCHES)
 _REQUEST_HEADERS = [
     (b"User-Agent", b"Mozilla/5.0 (compatible; VamosLinkPreview/0.1)"),
     (b"Accept", b"text/html,application/xhtml+xml"),
+    (b"Accept-Encoding", b"identity"),
 ]
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 # HTML Standard의 인코딩 사전 검사처럼 본문 앞 1024바이트에서 meta의 charset을 찾는다.
@@ -62,6 +75,9 @@ class FetchFailure(StrEnum):
     UNSUPPORTED = "UNSUPPORTED"  # HTML이 아닌 응답
     HTTP_ERROR = "HTTP_ERROR"  # 2xx가 아닌 응답
     NETWORK = "NETWORK"  # DNS 해석·연결 실패, HTTP 프로토콜 오류
+    REDIRECT_LIMIT = "REDIRECT_LIMIT"
+    RESPONSE_TOO_LARGE = "RESPONSE_TOO_LARGE"
+    TIMEOUT = "TIMEOUT"
 
 
 class LinkFetchError(Exception):
@@ -76,6 +92,20 @@ class LinkMetadataFetcher(Protocol):
     """링크 메타데이터 조회 인터페이스(설계서 11.1)."""
 
     def fetch(self, url: str) -> LinkMetadata: ...
+
+
+class FakeLinkMetadataFetcher:
+    """외부 요청 없이 메타데이터가 없는 상태를 돌려준다."""
+
+    def fetch(self, url: str) -> LinkMetadata:
+        return LinkMetadata(title=None)
+
+
+def build_link_metadata_fetcher() -> LinkMetadataFetcher:
+    """LINK_FETCHER=http일 때만 실제 링크 조회를 사용한다."""
+    if os.environ.get("LINK_FETCHER") == "http":
+        return SafeLinkFetcher()
+    return FakeLinkMetadataFetcher()
 
 
 def resolve_host(host: str, port: int) -> list[str]:
@@ -108,16 +138,38 @@ class SafeLinkFetcher:
 
     def fetch(self, url: str) -> LinkMetadata:
         """링크의 메타데이터를 읽는다. 얻지 못하면 LinkFetchError다."""
-        target = _allowed_url(url)
-        while True:
-            result = self._get(target)
-            if isinstance(result, _Page):
-                return _parse_metadata(_decode_html(result.body, result.content_type))
-            target = result
+        deadline = monotonic() + _FETCH_TIMEOUT
+        if not _FETCH_SLOTS.acquire(blocking=False):
+            raise LinkFetchError(FetchFailure.NETWORK)
+        try:
+            future = _FETCH_POOL.submit(self._fetch, url, deadline)
+        except RuntimeError:
+            _FETCH_SLOTS.release()
+            raise
+        future.add_done_callback(lambda _: _FETCH_SLOTS.release())
+        try:
+            return future.result(timeout=_remaining(deadline))
+        except TimeoutError as exc:
+            raise LinkFetchError(FetchFailure.TIMEOUT) from exc
 
-    def _get(self, url: httpx2.URL) -> _Page | httpx2.URL:
-        """한 번 요청한다. HTML 응답이면 본문, 리다이렉트면 검사를 마친 다음 주소다."""
-        network = _PinnedBackend(self._network, self._public_address(url))
+    def _fetch(self, url: str, deadline: float) -> LinkMetadata:
+        target = _allowed_url(url)
+        for redirect_count in range(_MAX_REDIRECTS + 1):
+            result = self._get(target, deadline)
+            _remaining(deadline)
+            if isinstance(result, _Page):
+                metadata = _parse_metadata(_decode_html(result.body, result.content_type))
+                _remaining(deadline)
+                return metadata
+            if redirect_count == _MAX_REDIRECTS:
+                break
+            target = _redirect_target(target, result)
+        raise LinkFetchError(FetchFailure.REDIRECT_LIMIT)
+
+    def _get(self, url: httpx2.URL, deadline: float) -> _Page | str:
+        """한 번 요청한다. HTML 본문 또는 리다이렉트의 Location을 돌려준다."""
+        _remaining(deadline)
+        network = _PinnedBackend(self._network, self._public_address(url), deadline)
         headers = [(b"Host", url.netloc), *_REQUEST_HEADERS]
         try:
             with (
@@ -128,13 +180,15 @@ class SafeLinkFetcher:
             ):
                 location = _header(response.headers, b"location")
                 if response.status in _REDIRECT_STATUSES and location:
-                    return _redirect_target(url, location)
+                    return location
                 if not 200 <= response.status < 300:
                     raise LinkFetchError(FetchFailure.HTTP_ERROR)
                 content_type = _header(response.headers, b"content-type")
                 if not _is_html(content_type):
                     raise LinkFetchError(FetchFailure.UNSUPPORTED)
-                return _Page(b"".join(response.iter_stream()), content_type)
+                return _Page(_read_body(response), content_type)
+        except httpcore2.TimeoutException as exc:
+            raise LinkFetchError(FetchFailure.TIMEOUT) from exc
         except (httpcore2.NetworkError, httpcore2.ProtocolError) as exc:
             raise LinkFetchError(FetchFailure.NETWORK) from exc
 
@@ -152,7 +206,7 @@ class SafeLinkFetcher:
     def _resolve(self, host: str, port: int) -> list[IPv4Address | IPv6Address]:
         try:
             addresses = [ip_address(address) for address in self._resolver(host, port)]
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise LinkFetchError(FetchFailure.NETWORK) from exc
         if not addresses:
             raise LinkFetchError(FetchFailure.NETWORK)
@@ -165,9 +219,10 @@ class _PinnedBackend(httpcore2.NetworkBackend):
     연결 주소만 바꾸므로 Host 헤더와 TLS 인증서 확인(SNI)은 원래 호스트 이름으로 한다.
     """
 
-    def __init__(self, network: httpcore2.NetworkBackend, address: str) -> None:
+    def __init__(self, network: httpcore2.NetworkBackend, address: str, deadline: float) -> None:
         self._network = network
         self._address = address
+        self._deadline = deadline
 
     def connect_tcp(
         self,
@@ -177,9 +232,64 @@ class _PinnedBackend(httpcore2.NetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore2.SOCKET_OPTION] | None = None,
     ) -> httpcore2.NetworkStream:
-        return self._network.connect_tcp(
-            self._address, port, timeout, local_address, socket_options
+        stream = self._network.connect_tcp(
+            self._address, port, _remaining(self._deadline), local_address, socket_options
         )
+        return _DeadlineStream(stream, self._deadline)
+
+
+class _DeadlineStream(httpcore2.NetworkStream):
+    """HTTP가 여러 번 읽더라도 같은 마감 시각을 적용한다."""
+
+    def __init__(self, stream: httpcore2.NetworkStream, deadline: float) -> None:
+        self._stream = stream
+        self._deadline = deadline
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _remaining(self._deadline))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, _remaining(self._deadline))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore2.NetworkStream:
+        stream = self._stream.start_tls(ssl_context, server_hostname, _remaining(self._deadline))
+        return _DeadlineStream(stream, self._deadline)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise LinkFetchError(FetchFailure.TIMEOUT)
+    return remaining
+
+
+def _read_body(response: httpcore2.Response) -> bytes:
+    # 압축을 풀지 않는다. 압축된 본문을 1MB 제한으로 검사해도 풀었을 때 크기는 알 수 없다.
+    if any(
+        name.lower() == b"content-encoding" and value.strip().lower() != b"identity"
+        for name, value in response.headers
+    ):
+        raise LinkFetchError(FetchFailure.UNSUPPORTED)
+    content_length = _header(response.headers, b"content-length")
+    if content_length is not None and int(content_length) > _MAX_BODY_BYTES:
+        raise LinkFetchError(FetchFailure.RESPONSE_TOO_LARGE)
+    body = bytearray()
+    for chunk in response.iter_stream():
+        if len(body) + len(chunk) > _MAX_BODY_BYTES:
+            raise LinkFetchError(FetchFailure.RESPONSE_TOO_LARGE)
+        body.extend(chunk)
+    return bytes(body)
 
 
 def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
@@ -188,7 +298,12 @@ def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
         parsed = httpx2.URL(url)
     except httpx2.InvalidURL as exc:
         raise LinkFetchError(FetchFailure.BLOCKED) from exc
-    if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.raw_host:
+    if (
+        parsed.scheme not in _ALLOWED_SCHEMES
+        or not parsed.raw_host
+        or parsed.userinfo
+        or (parsed.port is not None and not 1 <= parsed.port <= 65535)
+    ):
         raise LinkFetchError(FetchFailure.BLOCKED)
     return parsed
 
