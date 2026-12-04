@@ -4,8 +4,11 @@ version = "0.1.0"
 description = "바모스 API 서버 (FastAPI, 모듈형 단일 서버)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi>=0.165.0",
+    "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "sqlalchemy>=2.1.9",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -28,10 +31,14 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "N"]
 
+[tool.ruff.lint.isort]
+# 마이그레이션 디렉터리(server/alembic)를 같은 이름의 라이브러리로 오인하지 않게 한다.
+known-third-party = ["alembic"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "alembic"]
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
