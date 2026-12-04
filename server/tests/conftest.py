@@ -82,3 +82,10 @@ def app(db_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 def client(app: FastAPI) -> Iterator[TestClient]:
     with TestClient(app) as client:
         yield client
+
+
+@pytest.fixture
+def auth_headers(client: TestClient) -> dict[str, str]:
+    response = client.post("/v1/devices")
+    assert response.status_code == 201
+    return {"Authorization": f"Bearer {response.json()['device_token']}"}

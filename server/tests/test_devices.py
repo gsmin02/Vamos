@@ -4,12 +4,13 @@ import re
 from uuid import UUID
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from vamos.core.auth import authenticate_device
+from vamos.core.auth import CurrentUserId
 from vamos.repositories.models import User
 
 
@@ -44,16 +45,73 @@ def test_registrations_issue_distinct_users_and_tokens(client: TestClient) -> No
 def test_bearer_token_identifies_the_registered_user(
     app: FastAPI, client: TestClient, scheme: str
 ) -> None:
-    @app.get("/auth-check")
-    async def auth_check(request: Request) -> dict[str, UUID | None]:
-        return {"user_id": await authenticate_device(request)}
+    @app.get("/v1/auth-check")
+    def auth_check(user_id: CurrentUserId) -> dict[str, UUID]:
+        return {"user_id": user_id}
 
     registered = client.post("/v1/devices").json()
     client.post("/v1/devices")
 
     response = client.get(
-        "/auth-check", headers={"Authorization": scheme + registered["device_token"]}
+        "/v1/auth-check", headers={"Authorization": scheme + registered["device_token"]}
     )
 
     assert response.status_code == 200
     assert response.json() == {"user_id": registered["user_id"]}
+
+
+class Payload(BaseModel):
+    name: str
+
+
+@pytest.fixture
+def protected_client(app: FastAPI, client: TestClient) -> TestClient:
+    @app.post("/v1/protected")
+    def protected(payload: Payload, user_id: CurrentUserId) -> dict[str, str]:
+        return {"name": payload.name, "user_id": str(user_id)}
+
+    return client
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("Authorization", "Bearer")],
+        [("Authorization", "Basic invalid")],
+        [("Authorization", "Bearer invalid")],
+        [("Authorization", f"Bearer {'A' * 43}")],
+        [("Authorization", "Bearer invalid"), ("Authorization", "Bearer invalid")],
+    ],
+)
+def test_missing_or_invalid_token_returns_401_before_body_validation(
+    protected_client: TestClient, headers: list[tuple[str, str]]
+) -> None:
+    response = protected_client.post(
+        "/v1/protected",
+        content='{"name":',
+        headers=[*headers, ("Content-Type", "application/json")],
+    )
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    assert response.json() == {
+        "error": {"code": "UNAUTHORIZED", "message": "다시 시작해 주세요.", "field": None}
+    }
+
+
+def test_valid_token_allows_request_validation(
+    protected_client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    response = protected_client.post("/v1/protected", json={}, headers=auth_headers)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["field"] == "name"
+
+
+def test_authentication_precedes_route_errors(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    assert client.get("/v1/devices").status_code == 401
+    assert client.get("/v1/missing").status_code == 401
+    assert client.get("/v1/missing", headers=auth_headers).status_code == 404
