@@ -315,6 +315,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | 확인 항목 | 방법 | 결과 |
 |---|---|---|
 | Android 메인 화면에 SEND·`text/plain` 인텐트 필터가 생긴다 | `npx expo prebuild`로 만든 AndroidManifest, Jest(`npx expo config --type introspect`) | 확인 |
+| Android에서 보낸 URL·텍스트를 본 앱이 받는다 | 에뮬레이터에서 `adb`로 보내고 `getSharedPayloads()`의 `value`와 대조 | 미확인. 작업 환경에 Android SDK와 에뮬레이터가 없다 |
 | iOS 공유 확장 타깃이 생기고 수신 규칙(텍스트, 링크 1개)과 본 앱과 같은 App Group이 설정된다 | prebuild로 만든 Xcode 프로젝트·Info.plist·entitlements, Jest | 확인 |
 | iOS 시뮬레이터의 Safari 공유 시트에 바모스가 보이고, 고르면 본 앱이 열려 링크를 받는다 | iOS 26.5 시뮬레이터, Release 빌드, XCUITest. 받은 값을 보여 주는 확인용 임시 화면과 UI 테스트는 커밋하지 않았다 | 확인. 공유 시트에는 확장 이름(`expo-sharing-extension`)이 아니라 본 앱 이름(바모스)과 아이콘이 보였다. 본 앱이 열리고 `getSharedPayloads()`가 `url` 1건(`https://example.com/`)을 돌려줬다 |
 | iOS 26.5가 아닌 버전에서 공유 시트에 보이는 이름 | 배포 대상은 iOS 16.4 이상이다 | 미확인. 작업 환경에 iOS 26.5 런타임만 있다 |
@@ -323,7 +324,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 
 - 적용
   - A-06은 `vamos://expo-sharing`을 S5(`share.tsx`)로 보내는 `+native-intent.ts`를 만들고, 받은 값은 `getSharedPayloads()`로 읽는다. `useIncomingShare()`는 받은 링크마다 기기에서 GET 요청을 보내 내용을 확인하는데, 링크 조회는 서버(R-02)가 맡는다.
-  - 기기가 준비되면 루트 README의 "공유 수신 확인" 절차로 출처 3종을 확인하고, 받은 텍스트 예시(개인 정보 제거)를 R-03 테스트 자료로 남긴다. 늦어도 Q-04(실기기 E2E)에서 한다.
+  - Q-04(실기기 E2E)에서 루트 README의 "공유 수신 확인" 절차로 Android 에뮬레이터 수신값을 대조하고, iOS·Android 실기기의 출처 3종 수신을 확인한다. 받은 텍스트 예시에서 개인 정보를 제거해 R-03 테스트 자료로 남긴다. 기능 목록의 수신 항목은 두 플랫폼의 실기기 결과와 예시를 연결한 뒤 체크한다.
   - 다른 iOS 버전의 공유 시트에 `expo-sharing-extension`이 보이면, 공유 확장 Info.plist의 `CFBundleDisplayName`을 앱 이름으로 바꾸는 config plugin을 더한다. 확장 파일은 `expo-sharing`의 dangerous mod가 만드므로 그 뒤에 도는 finalized mod에서 고친다.
   - iOS에서 공유 확장이 본 앱을 열지 못하면 설계서 R3대로 Android를 먼저 시연하고, iOS는 붙여넣기 경로(A-05)로 받는다. `expo-sharing`만의 문제(받은 값 누락 등)면 `expo-share-intent`로 바꾸고 이 항목을 대체하는 결정을 새로 쓴다.
 - 날짜: 2026-12-03

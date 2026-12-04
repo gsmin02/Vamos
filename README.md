@@ -119,11 +119,13 @@ npx expo run:ios     # Xcode 필요. 실기기는 --device를 붙이고, App Gro
 
 이 명령은 `ios/`, `android/`를 만들면서 `package.json`의 `android`·`ios` 스크립트도 바꾼다. 생성물과 스크립트 변경은 커밋하지 않는다.
 
-Android 에뮬레이터에서는 다음 명령으로 공유를 흉내 내고, 받을 앱 목록이 뜨면 바모스를 고른다. iOS 시뮬레이터에서는 Safari의 더 보기(⋯) → 공유에서 바모스를 고른다. 공유 주소(`vamos://expo-sharing`)를 공유 받기 화면(S5)으로 잇는 연결과 그 화면은 A-06에서 만든다. 그 전에는 공유 메뉴에서 앱이 열리는 것까지 확인할 수 있다.
+Android 에뮬레이터에서는 다음 명령으로 공유를 흉내 내고, 받을 앱 목록이 뜨면 바모스를 고른다. iOS 시뮬레이터에서는 Safari의 더 보기(⋯) → 공유에서 바모스를 고른다.
 
 ```bash
 adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://naver.me/example"
 ```
+
+공유로 앱이 열린 뒤 `getSharedPayloads()`가 반환한 `value`를 보낸 URL·텍스트와 대조한다. A-06에서 공유 받기 화면(S5)을 연결하기 전에는 확인용 임시 화면에서 값을 읽고, 화면 변경은 커밋하지 않는다. Android 에뮬레이터 대조, iOS·Android 실기기의 출처 3종 수신, 개인정보를 제거한 R-03용 공유 텍스트 예시 수집은 Q-04에서 확인하고 기록한다.
 
 ### PostgreSQL(선택)
 
