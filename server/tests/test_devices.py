@@ -3,10 +3,13 @@ import hashlib
 import re
 from uuid import UUID
 
+import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from vamos.core.auth import authenticate_device
 from vamos.repositories.models import User
 
 
@@ -35,3 +38,22 @@ def test_registrations_issue_distinct_users_and_tokens(client: TestClient) -> No
     assert first.status_code == second.status_code == 201
     assert first.json()["user_id"] != second.json()["user_id"]
     assert first.json()["device_token"] != second.json()["device_token"]
+
+
+@pytest.mark.parametrize("scheme", ["Bearer ", "bearer  "])
+def test_bearer_token_identifies_the_registered_user(
+    app: FastAPI, client: TestClient, scheme: str
+) -> None:
+    @app.get("/auth-check")
+    async def auth_check(request: Request) -> dict[str, UUID | None]:
+        return {"user_id": await authenticate_device(request)}
+
+    registered = client.post("/v1/devices").json()
+    client.post("/v1/devices")
+
+    response = client.get(
+        "/auth-check", headers={"Authorization": scheme + registered["device_token"]}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"user_id": registered["user_id"]}

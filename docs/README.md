@@ -42,7 +42,7 @@
 - [x] 요청 검증 실패를 422 `INVALID_INPUT`으로 변환, 문제 필드를 `field`에 담기 (16.1 입력 검증)
 - [x] 오류 로그는 코드 중심으로 남기고 토큰·공유 텍스트 원문은 기록하지 않음 (16.1 로그)
 - [x] 기기 등록: 256비트 토큰 발급, 해시만 저장 — `POST /v1/devices` (FR-014, NFR-007)
-- [ ] 인증: `Authorization: Bearer` 토큰으로 사용자 확인 (NFR-005)
+- [x] 인증: `Authorization: Bearer` 토큰으로 사용자 확인 (NFR-005)
 - [ ] 예외: 토큰 없음·무효 401 `UNAUTHORIZED` (NFR-005)
 
 ### S-03 여행방 생성·조회 `server`
