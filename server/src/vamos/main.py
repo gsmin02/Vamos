@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from vamos.api import health
+from vamos.api import devices, health
 from vamos.core.errors import ErrorMiddleware, exception_handlers
 
 
@@ -8,6 +8,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Vamos API", version="0.1.0", exception_handlers=exception_handlers)
     app.add_middleware(ErrorMiddleware)
     app.include_router(health.router)
+    app.include_router(devices.router)
     return app
 
 

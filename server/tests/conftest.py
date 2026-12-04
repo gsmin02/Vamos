@@ -8,9 +8,13 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.orm import Session
 
+from vamos.main import create_app
+from vamos.repositories import db
 from vamos.repositories.db import create_db_engine
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
@@ -65,3 +69,16 @@ def db_session(db_engine: Engine) -> Iterator[Session]:
     """빈 DB에 연결한 세션."""
     with Session(db_engine) as session:
         yield session
+
+
+@pytest.fixture
+def app(db_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    """테스트 DB에 연결하는 앱."""
+    monkeypatch.setattr(db, "get_engine", lambda: db_engine)
+    return create_app()
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    with TestClient(app) as client:
+        yield client
