@@ -2,7 +2,7 @@
 
 DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 지도 공유 텍스트를 extract_map_share로
 먼저 읽는다. 공유 텍스트, 링크 제목, 링크 설명의 일반 단서는 extract_clues에서 얻는다.
-규칙과 범위는 decisions.md D30에 있다.
+규칙과 범위는 decisions.md D31에 있다.
 """
 
 import re

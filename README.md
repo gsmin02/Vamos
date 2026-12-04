@@ -98,10 +98,11 @@ uv run pytest                # 테스트
 ```bash
 cd app
 npm ci
+cp .env.example .env
 npm start
 ```
 
-Expo 개발 서버가 뜨면 iOS 시뮬레이터나 Android 에뮬레이터로 연다.
+앱은 `.env`의 `EXPO_PUBLIC_API_BASE_URL`에 적은 서버로 요청한다. 시뮬레이터·에뮬레이터·실기기별 값은 [app/.env.example](app/.env.example)에 설명이 있다. Expo 개발 서버가 뜨면 iOS 시뮬레이터나 Android 에뮬레이터로 연다.
 
 ```bash
 npm run typecheck    # 타입 검사
