@@ -1,5 +1,16 @@
+import httpx2
+import pytest
+from pydantic import SecretStr
+
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
-from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion, Rect, SearchRegion
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
+from vamos.adapters.place_search import (
+    PlaceSearchError,
+    PlaceSearchProvider,
+    PlaceSuggestion,
+    Rect,
+    SearchRegion,
+)
 
 BUSAN_RECT = Rect(min_lng=128.75, min_lat=34.88, max_lng=129.35, max_lat=35.40)
 BUSAN = SearchRegion(name="부산", rect=BUSAN_RECT)
@@ -73,3 +84,68 @@ def test_default_fake_places_have_unique_ids() -> None:
     place_ids = [place.provider_place_id for place in FAKE_PLACES]
 
     assert len(place_ids) == len(set(place_ids))
+
+
+KAKAO_DOCUMENT = {
+    "id": "12345678",
+    "place_name": "바모스커피 해운대점",
+    "address_name": "부산 해운대구 우동 1",
+    "road_address_name": "",
+    "y": "35.16",
+    "x": "129.16",
+    "category_group_code": "CE7",
+    "place_url": "https://place.map.kakao.com/12345678",
+}
+
+
+def test_kakao_queries_rect_and_keeps_at_most_five_results() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "GET"
+        assert request.url.scheme == "https"
+        assert request.url.host == "dapi.kakao.com"
+        assert request.url.path == "/v2/local/search/keyword.json"
+        assert request.headers["Authorization"] == "KakaoAK test-key"
+        assert dict(request.url.params) == {
+            "query": "바모스커피",
+            "size": "5",
+            "rect": "128.75,34.88,129.35,35.4",
+        }
+        documents = [KAKAO_DOCUMENT | {"id": str(number)} for number in range(1, 7)]
+        return httpx2.Response(200, json={"documents": documents})
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        provider: PlaceSearchProvider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        results = provider.search("바모스커피", BUSAN)
+
+    assert [place.provider_place_id for place in results] == ["1", "2", "3", "4", "5"]
+    assert results[0] == PlaceSuggestion(
+        provider_place_id="1",
+        name="바모스커피 해운대점",
+        address="부산 해운대구 우동 1",
+        road_address=None,
+        lat=35.16,
+        lng=129.16,
+        category_group_code="CE7",
+        place_url="https://place.map.kakao.com/12345678",
+    )
+
+
+def test_kakao_adds_region_name_without_rect_and_returns_empty_results() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert dict(request.url.params) == {"query": "부산 바모스커피", "size": "5"}
+        return httpx2.Response(200, json={"documents": []})
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        assert provider.search("바모스커피", BUSAN_BY_NAME) == []
+
+
+@pytest.mark.parametrize("body", [b"invalid JSON", b'{"documents":[{}]}'])
+def test_kakao_rejects_invalid_response(body: bytes) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=body)
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        with pytest.raises(PlaceSearchError, match="Invalid Kakao Local search response"):
+            provider.search("바모스커피", BUSAN)
