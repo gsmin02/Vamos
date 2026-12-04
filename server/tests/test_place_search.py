@@ -1,5 +1,8 @@
+from pathlib import Path
+
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
@@ -11,6 +14,7 @@ from vamos.adapters.place_search import (
     Rect,
     SearchRegion,
 )
+from vamos.main import create_app
 
 BUSAN_RECT = Rect(min_lng=128.75, min_lat=34.88, max_lng=129.35, max_lat=35.40)
 BUSAN = SearchRegion(name="부산", rect=BUSAN_RECT)
@@ -214,3 +218,38 @@ def test_place_suggestion_recommends_category(group_code: str | None, expected: 
     suggestion = HAEUNDAE_CAFE.model_copy(update={"category_group_code": group_code})
 
     assert suggestion.category_hint == [expected]
+
+
+@pytest.fixture
+def place_search_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PLACE_SEARCH_PROVIDER", raising=False)
+    monkeypatch.delenv("KAKAO_REST_API_KEY", raising=False)
+    return monkeypatch
+
+
+def test_app_starts_with_fake_provider_by_default(place_search_env: pytest.MonkeyPatch) -> None:
+    app = create_app()
+    with TestClient(app):
+        assert isinstance(app.state.place_search_provider, FakePlaceSearchProvider)
+
+
+def test_app_starts_with_kakao_when_configured(place_search_env: pytest.MonkeyPatch) -> None:
+    place_search_env.setenv("PLACE_SEARCH_PROVIDER", "kakao")
+    place_search_env.setenv("KAKAO_REST_API_KEY", "test-key")
+    app = create_app()
+    with TestClient(app):
+        assert isinstance(app.state.place_search_provider, KakaoLocalPlaceSearchProvider)
+
+
+@pytest.mark.parametrize("key", [None, "", "  "])
+def test_app_fails_startup_without_kakao_key(
+    place_search_env: pytest.MonkeyPatch, key: str | None
+) -> None:
+    place_search_env.setenv("PLACE_SEARCH_PROVIDER", "kakao")
+    if key is not None:
+        place_search_env.setenv("KAKAO_REST_API_KEY", key)
+
+    app = create_app()
+    with pytest.raises(RuntimeError, match="KAKAO_REST_API_KEY is required"), TestClient(app):
+        pass

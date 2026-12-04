@@ -117,7 +117,7 @@
 - [x] Kakao Local 키워드 검색: 최대 5개, 여행 지역 사각 범위 또는 지역명 검색어 (FR-004, TC-01)
 - [x] 예외: 시간 초과·429·5xx는 1회 재시도 후 실패 처리 (NFR-008, TC-13)
 - [x] 카카오 그룹 코드로 범주 추천 (FR-011, 13.3)
-- [ ] 환경 변수로 구현 선택(`PLACE_SEARCH_PROVIDER`), kakao인데 키가 없으면 기동 실패 (NFR-004)
+- [x] 환경 변수로 구현 선택(`PLACE_SEARCH_PROVIDER`), kakao인데 키가 없으면 기동 실패 (NFR-004)
 - [ ] Kakao Local 쿼터와 캐시 허용 조건 확인, 결정 기록 (NFR-008)
 
 ### S-05 공유 항목 저장 `server`
