@@ -17,7 +17,7 @@ import os
 import re
 import socket
 import ssl
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -53,6 +53,7 @@ _REQUEST_HEADERS = [
     (b"Accept-Encoding", b"identity"),
 ]
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_NON_DOCUMENT_CONTAINERS = frozenset({"svg", "math", "template"})
 _BYTE_ORDER_MARKS = (
     (codecs.BOM_UTF8, "utf-8"),
     (codecs.BOM_UTF16_BE, "utf-16-be"),
@@ -386,8 +387,11 @@ def _decode_html(body: bytes, content_type: str | None) -> str:
     for mark, encoding in _BYTE_ORDER_MARKS:
         if body.startswith(mark):
             return body[len(mark) :].decode(encoding, errors="replace")
-    for charset in (_charset_param(content_type), _prescan_charset(body[:_PRESCAN_BYTES])):
-        text = _decode_with(body, charset)
+    text = _decode_with(body, _charset_param(content_type))
+    if text is not None:
+        return text
+    for charset in _prescan_charsets(body[:_PRESCAN_BYTES]):
+        text = _decode_with(body, charset, from_meta=True)
         if text is not None:
             return text
     try:
@@ -406,8 +410,8 @@ def _charset_param(content_type: str | None) -> str | None:
     return None
 
 
-def _prescan_charset(head: bytes) -> str | None:
-    """본문 앞부분에서 meta의 인코딩 선언을 찾는다(HTML Standard의 사전 검사).
+def _prescan_charsets(head: bytes) -> Iterator[str]:
+    """본문 앞부분에서 meta의 인코딩 선언을 순서대로 찾는다(HTML Standard의 사전 검사).
 
     주석은 건너뛰고 태그는 속성 단위로 읽으므로, 주석이나 다른 속성 값에 든 'charset'은 선언으로
     보지 않는다. 태그가 끝나기 전에 바이트가 끝나면 선언이 없는 것으로 본다.
@@ -417,23 +421,22 @@ def _prescan_charset(head: bytes) -> str | None:
         if head.startswith(b"<!--", position):
             end = head.find(b"-->", position + 2)
             if end < 0:
-                return None
+                return
             position = end + 3
         elif tag := _PRESCAN_TAG.match(head, position):
             read = _prescan_attributes(head, tag.end())
             if read is None:
-                return None
+                return
             attributes, position = read
             if tag.group(1) and (charset := _meta_charset(attributes)):
-                return charset
+                yield charset
         elif head.startswith((b"<!", b"</", b"<?"), position):
             end = head.find(b">", position)
             if end < 0:
-                return None
+                return
             position = end + 1
         else:
             position += 1
-    return None
 
 
 def _prescan_attributes(head: bytes, position: int) -> tuple[dict[bytes, bytes], int] | None:
@@ -481,15 +484,20 @@ def _content_charset(content: bytes) -> bytes:
     return re.split(rb"[\t\n\f\r ;]", value, maxsplit=1)[0]
 
 
-def _decode_with(body: bytes, charset: str | None) -> str | None:
+def _decode_with(body: bytes, charset: str | None, *, from_meta: bool = False) -> str | None:
     """선언된 charset으로 읽는다. 모르거나 글자 인코딩이 아닌 이름이면 None이다.
 
-    WHATWG Encoding Standard처럼 EUC-KR은 그 확장인 CP949로 읽는다.
+    WHATWG Encoding Standard처럼 EUC-KR은 그 확장인 CP949로 읽는다. HTML의 meta 선언에
+    있는 UTF-16 계열은 UTF-8로, x-user-defined는 Windows-1252로 읽는다.
     """
     if not charset:
         return None
+    if from_meta and charset == "x-user-defined":
+        charset = "windows-1252"
     try:
         codec = codecs.lookup(charset).name
+        if from_meta and codec in {"utf-16", "utf-16-le", "utf-16-be"}:
+            codec = "utf-8"
         return body.decode("cp949" if codec == "euc_kr" else codec, errors="replace")
     except (LookupError, ValueError):  # 이름에 NUL이 있으면 ValueError다. UnicodeError도 포함한다
         return None
@@ -516,7 +524,7 @@ def _storable_title(title: str) -> str:
 
 
 class _MetaParser(HTMLParser):
-    """og:title, og:description, title만 모은다. 같은 값이 여러 번 오면 처음 것을 쓴다."""
+    """문서의 og:title, og:description, title을 모은다. SVG·MathML·template의 내용은 건너뛴다."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -524,19 +532,33 @@ class _MetaParser(HTMLParser):
         self.og_description: str | None = None
         self.title: str | None = None
         self._title_parts: list[str] | None = None
+        self._excluded_elements: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "meta":
+        if self._title_parts is not None:
+            return
+        if tag in _NON_DOCUMENT_CONTAINERS:
+            self._excluded_elements.append(tag)
+        elif self._excluded_elements:
+            return
+        elif tag == "meta":
             self._read_meta(dict(attrs))
         elif tag == "title" and self.title is None:
             self._title_parts = []
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in _NON_DOCUMENT_CONTAINERS:
+            super().handle_startendtag(tag, attrs)
 
     def handle_data(self, data: str) -> None:
         if self._title_parts is not None:
             self._title_parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title" and self._title_parts is not None:
+        if self._excluded_elements:
+            if tag == self._excluded_elements[-1]:
+                self._excluded_elements.pop()
+        elif tag == "title" and self._title_parts is not None:
             self.title = _clean("".join(self._title_parts))
             self._title_parts = None
 

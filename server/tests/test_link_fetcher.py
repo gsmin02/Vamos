@@ -7,8 +7,9 @@
 import socket
 import ssl
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
-from threading import Event
+from threading import Barrier, BoundedSemaphore, Event
 from typing import Any
 
 import httpcore2
@@ -186,6 +187,24 @@ def test_ignores_other_meta_tags_and_body_text() -> None:
     assert fetch_page(http_response(page)) == LinkMetadata(title=None, description=None)
 
 
+@pytest.mark.parametrize(
+    ("body", "title"),
+    [
+        ("<svg><title>검색 아이콘</title></svg>", None),
+        ("<math><title>수식</title></math>", None),
+        ('<template><meta property="og:title" content="미리보기"></template>', None),
+        ("<template><title>본문 틀</title></template>", None),
+        ("<svg/><title>○○커피</title>", "○○커피"),
+        ("<svg><title>검색 아이콘</title></svg><title>○○커피</title>", "○○커피"),
+    ],
+    ids=["SVG", "MathML", "template meta", "template title", "빈 SVG", "SVG 뒤의 HTML title"],
+)
+def test_reads_only_document_metadata(body: str, title: str | None) -> None:
+    page = html_page("", body=body)
+
+    assert fetch_page(http_response(page)).title == title
+
+
 def test_collapses_whitespace_and_reads_character_references() -> None:
     page = html_page("<title>\n  ○○커피 &amp; 베이커리\n\t해운대점  </title>")
 
@@ -293,8 +312,9 @@ def test_reads_utf8_page_without_usable_charset(content_type: str, head: str) ->
         '<meta name="description" content="charset=euc-kr 문서를 UTF-8로 옮기는 법">',
         '<meta name="description" content="<meta charset=euc-kr> 태그 설명">',
         '<!-- <meta charset="euc-kr"> -->',
+        '<meta http-equiv="refresh" content="text/html; charset=euc-kr">',
     ],
-    ids=["다른 meta의 설명", "속성 값 속 meta 태그", "주석 속 meta 태그"],
+    ids=["다른 meta의 설명", "속성 값 속 meta 태그", "주석 속 meta 태그", "content-type 아님"],
 )
 def test_reads_only_charset_declaration(head: str) -> None:
     # 인코딩 선언은 meta의 charset 속성과 http-equiv="content-type"인 meta의 content뿐이다
@@ -304,6 +324,26 @@ def test_reads_only_charset_declaration(head: str) -> None:
     metadata = fetch_page(http_response(page, content_type="text/html"))
 
     assert metadata.title == KOREAN_TITLE
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta charset="unknown"><meta charset="windows-1252">',
+        '<meta charset="base64"><meta charset="windows-1252">',
+        '<meta charset="x-user-defined">',
+    ],
+)
+def test_prescans_for_usable_legacy_meta_charset(head: str) -> None:
+    page = f"<html><head>{head}<title>Café</title></head></html>".encode("cp1252")
+
+    assert fetch_page(http_response(page, content_type="text/html")).title == "Café"
+
+
+def test_reads_utf8_for_utf16_meta_charset_without_bom() -> None:
+    page = html_page(f'<meta charset="utf-16le"><title>{KOREAN_TITLE}</title>')
+
+    assert fetch_page(http_response(page, content_type="text/html")).title == KOREAN_TITLE
 
 
 @pytest.mark.parametrize(
@@ -634,12 +674,54 @@ def test_timeout_includes_dns_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
     fetcher = SafeLinkFetcher(resolver=slow_dns, network_backend=network)
 
-    try:
-        assert failure_of(fetcher, URL) == FetchFailure.TIMEOUT
-        assert started.is_set()
-        assert network.connections == []
-    finally:
-        release.set()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        monkeypatch.setattr(link_fetcher, "_FETCH_POOL", workers)
+        try:
+            assert failure_of(fetcher, URL) == FetchFailure.TIMEOUT
+            assert started.is_set()
+            assert network.connections == []
+        finally:
+            release.set()
+
+
+def test_rejects_new_fetch_when_dns_fills_all_slots_until_a_job_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = Barrier(17)
+    release_dns = Event()
+    slot_released = Event()
+    slots = BoundedSemaphore(link_fetcher._MAX_CONCURRENT_FETCHES)
+    release_slot = slots.release
+
+    def slow_dns(host: str, port: int) -> list[str]:
+        started.wait(timeout=5)
+        release_dns.wait()
+        return [PUBLIC_IP]
+
+    def signal_released_slot() -> None:
+        release_slot()
+        slot_released.set()
+
+    monkeypatch.setattr(slots, "release", signal_released_slot)
+    monkeypatch.setattr(link_fetcher, "_FETCH_SLOTS", slots)
+    monkeypatch.setattr(link_fetcher, "_FETCH_TIMEOUT", 1.0)
+    network = FakeNetwork({})
+    slow_fetcher = make_fetcher(network, slow_dns)
+    fast_fetcher = make_fetcher(FakeNetwork({PUBLIC_IP: [OK_PAGE]}))
+
+    with ThreadPoolExecutor(max_workers=16) as workers, ThreadPoolExecutor(max_workers=16) as calls:
+        monkeypatch.setattr(link_fetcher, "_FETCH_POOL", workers)
+        try:
+            pending = [calls.submit(failure_of, slow_fetcher, URL) for _ in range(16)]
+            started.wait(timeout=5)
+            assert all(call.result(timeout=5) == FetchFailure.TIMEOUT for call in pending)
+            rejected = calls.submit(failure_of, fast_fetcher, URL)
+            assert rejected.result(timeout=0.5) == FetchFailure.NETWORK
+        finally:
+            release_dns.set()
+        assert slot_released.wait(timeout=5)
+        assert fast_fetcher.fetch(URL).title == "○○커피"
+    assert network.connections == []
 
 
 def test_uses_one_deadline_across_redirect_and_body_reads(monkeypatch: pytest.MonkeyPatch) -> None:
