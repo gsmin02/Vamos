@@ -1,0 +1,71 @@
+"""개발용 HTTPS 주소를 연다(D34).
+
+Cloudflare 임시 터널(Quick Tunnel)로 로컬 서버(http://127.0.0.1:8000)에 공개 HTTPS 주소를 붙인다.
+cloudflared의 로그를 터미널에 그대로 넘기고, 새 주소가 나오면 그 주소로 바꿀 설정을 보여 준다.
+
+    cd server
+    uv run scripts/dev_tunnel.py
+"""
+
+import re
+import shutil
+import signal
+import subprocess
+import sys
+
+LOCAL_SERVER_URL = "http://127.0.0.1:8000"
+
+# 새 주소는 cloudflared가 상자로 그린 안내 안에 있다.
+# 오류 로그에 나오는 api.trycloudflare.com 같은 상자 밖 주소는 새 주소가 아니다.
+TUNNEL_URL_IN_BANNER = re.compile(r"\|\s+(https://[a-z0-9-]+\.trycloudflare\.com)\s+\|")
+
+
+def tunnel_command(cloudflared: str) -> list[str]:
+    # 출력을 파이프로 받으면 cloudflared는 터미널 밖에서 돈다고 보고 자동 업데이트를 켠다.
+    # 업데이트로 다시 시작하면 주소가 바뀌므로 끈다.
+    return [cloudflared, "tunnel", "--no-autoupdate", "--url", LOCAL_SERVER_URL]
+
+
+def settings_guide(url: str) -> str:
+    return (
+        f"[dev_tunnel] 개발용 HTTPS 주소: {url}\n"
+        f"[dev_tunnel] server/.env에 PUBLIC_BASE_URL={url}\n"
+        f"[dev_tunnel] app/.env에 EXPO_PUBLIC_API_BASE_URL={url}\n"
+        "[dev_tunnel] 두 값을 바꾼 뒤 서버와 Expo 개발 서버를 다시 시작하세요. "
+        f"확인: {url}/health\n"
+    )
+
+
+def main() -> int:
+    cloudflared = shutil.which("cloudflared")
+    if cloudflared is None:
+        print(
+            "[dev_tunnel] cloudflared를 찾을 수 없습니다. "
+            "README의 '개발용 HTTPS 주소(실기기)' 절을 보고 설치하세요.",
+            file=sys.stderr,
+        )
+        return 1
+
+    with subprocess.Popen(
+        tunnel_command(cloudflared),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ) as tunnel:
+        # Ctrl+C는 cloudflared도 함께 받아 스스로 정리하고 끝낸다.
+        # 이 스크립트는 무시하고 cloudflared의 종료 로그까지 넘긴다.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        assert tunnel.stdout is not None
+        for line in tunnel.stdout:
+            sys.stdout.write(line)
+            found = TUNNEL_URL_IN_BANNER.search(line)
+            if found:
+                sys.stdout.write(settings_guide(found.group(1)))
+            sys.stdout.flush()
+    return tunnel.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

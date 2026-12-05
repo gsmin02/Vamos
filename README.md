@@ -131,6 +131,24 @@ adb shell am start -a android.intent.action.SEND -t text/plain --es android.inte
 
 공유로 앱이 열린 뒤 `getSharedPayloads()`가 반환한 `value`를 보낸 URL·텍스트와 대조한다. A-06에서 공유 받기 화면(S5)을 연결하기 전에는 확인용 임시 화면에서 값을 읽고, 화면 변경은 커밋하지 않는다. Android 에뮬레이터 대조, iOS·Android 실기기의 출처 3종 수신, 개인정보를 제거한 R-03용 공유 텍스트 예시 수집은 Q-04에서 확인하고 기록한다.
 
+### 개발용 HTTPS 주소(실기기)
+
+실기기의 앱과 초대 링크는 개발 서버에 공개 HTTPS 주소로 접속한다. 계정 없이 쓰는 Cloudflare 임시 터널(Quick Tunnel)로 로컬 서버에 `https://<임의 이름>.trycloudflare.com` 주소를 붙인다([D34](docs/decisions.md#d34-개발용-https-주소)). 주소를 아는 사람은 누구나 개발 서버에 접속할 수 있으므로 확인이 끝나면 터널을 끈다(Ctrl+C).
+
+1. [cloudflared](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)를 설치한다. macOS는 `brew install cloudflared`다.
+2. 서버를 띄운 터미널은 그대로 두고, 다른 터미널에서 터널을 연다.
+
+   ```bash
+   cd server
+   uv run scripts/dev_tunnel.py
+   ```
+
+3. 스크립트가 알려 주는 주소를 `server/.env`의 `PUBLIC_BASE_URL`과 `app/.env`의 `EXPO_PUBLIC_API_BASE_URL`에 넣는다. 주소 끝에 `/`를 붙이지 않는다.
+4. 서버와 Expo 개발 서버를 다시 시작한다.
+5. 휴대폰 브라우저나 `curl`로 `https://<주소>/health`를 열어 `{"status":"ok"}`가 오면 정상이다. 새 주소는 열리기까지 몇 초 걸릴 수 있다.
+
+터널 주소는 터널을 다시 열 때마다 바뀐다. 그때마다 3~5단계를 다시 한다. 이전 주소로 만든 초대 링크는 열리지 않으므로 초대 링크를 재발급한다.
+
 ### PostgreSQL(선택)
 
 ```bash
