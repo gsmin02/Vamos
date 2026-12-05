@@ -706,7 +706,7 @@ def test_rejects_new_fetch_when_dns_fills_all_slots_until_a_job_finishes(
     monkeypatch.setattr(link_fetcher, "_FETCH_SLOTS", slots)
     monkeypatch.setattr(link_fetcher, "_FETCH_TIMEOUT", 1.0)
     network = FakeNetwork({})
-    slow_fetcher = make_fetcher(network, slow_dns)
+    slow_fetcher = SafeLinkFetcher(resolver=slow_dns, network_backend=network)
     fast_fetcher = make_fetcher(FakeNetwork({PUBLIC_IP: [OK_PAGE]}))
 
     with ThreadPoolExecutor(max_workers=16) as workers, ThreadPoolExecutor(max_workers=16) as calls:
