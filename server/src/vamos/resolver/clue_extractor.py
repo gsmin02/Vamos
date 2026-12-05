@@ -6,6 +6,7 @@ DB와 API 없이 쓰는 순수 모듈이다. 기본 해석(S-06)은 지도 공�
 """
 
 import re
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -38,7 +39,9 @@ _MAP_SHARE_HEADERS = {
 }
 _ADDRESS_LABEL = re.compile(r"^주소\s*[:：]\s*")
 # 도로명이나 지번 주소의 끝에는 도로·법정동 이름과 건물 번호 또는 지번이 온다.
-_ADDRESS_NUMBER = re.compile(r"[가-힣\d·.]+(?:로|길|동|리|가|읍|면)\s+(?:산\s*)?\d+(?=\b|[-(])")
+_ADDRESS_NUMBER = re.compile(
+    r"[가-힣\d·.]+(?:(?:로|길)\s+(?:지하\s*)?|(?:동|리|가|읍|면)\s+(?:산\s*)?)\d+(?=\b|[-(])"
+)
 
 
 # 지역명과 단서에 넣을 이름. 17개 시·도의 짧은 이름, 짧은 이름으로 시작하지 않는 도의
@@ -63,6 +66,12 @@ _CITIES = (
     "안동", "전주", "군산", "여수", "순천", "목포", "통영", "거제", "남해", "서귀포",
 )  # fmt: skip
 _REGIONS = _PROVINCES | {name: name for name in _CITIES}
+
+# 핀 문구에서는 행정 구역부터 번지까지 주소 형식으로 이어질 때만 상호 후보에서 뺀다.
+_PIN_ADDRESS = re.compile(
+    rf"(?:(?>[가-힣\d·.]+(?:시|도|군|구|읍|면|동|리)\s+|(?:{'|'.join(_REGIONS)})\s+))*"
+    rf"{_ADDRESS_NUMBER.pattern}(?:-\d+)?(?:\s+(?:지하\s*)?\d+(?:동|층|호))*"
+)
 
 # 지역명 뒤에 붙는 행정 구역 이름과 조사. 부산광역시, 제주도에서처럼 붙어도 지역명이다.
 _ADMIN_SUFFIXES = (
@@ -92,23 +101,29 @@ _SHOP_NAME = re.compile(
     rf"((.+)(?:{'|'.join(_SHOP_TYPES)}))(?:{'|'.join(filter(None, _PARTICLES))})?"
 )
 
-_PIN = "📍"
+_PIN = re.compile("📍\ufe0f?")
 # 📍 뒤의 '항목: 값'. 상호를 적는 항목만 단서로 쓰고 주소·영업시간 같은 항목은 버린다.
 _LABELED = re.compile(r"\s*([가-힣]{1,5})\s*[:：]\s*(.*)")
 _NAME_LABELS = frozenset(
     {"상호", "상호명", "가게", "가게명", "매장", "매장명", "장소", "장소명", "이름"}
 )
 _EMOJI = "\U0001f000-\U0001faff\U00002600-\U000027bf\U00002b00-\U00002bff\U0000fe0f\U0000200d"
-# 단서 문구는 괄호, 구분 기호, 해시태그, 문장 부호, 이모지 앞에서 끝난다.
-_PHRASE_END = re.compile(rf"[()\[\]{{}}<>|/,·•#@~!?…:;{_EMOJI}]|\.(?:\s|$)|\s-\s")
 _EMOJI_CHAR = re.compile(f"[{_EMOJI}]")
 _QUOTES = "\"'“”‘’「」『』"
 _WORD_EDGES = _QUOTES + "()[]{}<>.,!?~…:;#@"
 # 큰따옴표, 둥근 따옴표, 낫표 안의 문구. 작은따옴표는 Mom's처럼 영문자에 붙은 것을 뺀다.
 _QUOTED = re.compile(
-    r'"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|「([^」\n]+)」|『([^』\n]+)』'
-    r"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])"
+    r'"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』'
+    r"|(?<![A-Za-z])'[^'\n]+'(?![A-Za-z])"
 )
+# 핀 구분 기호는 짝이 맞는 따옴표 밖에서 적용한다.
+_PIN_SEPARATOR = re.compile(
+    rf"{_QUOTED.pattern}|(?P<separator>[()\[\]{{}}<>|/,·•#@~!?…:;{_EMOJI}]|\.(?:\s|$)|\s-\s)"
+)
+# 따옴표 안에서는 괄호 주석 앞까지만 상호로 읽는다.
+_QUOTE_ANNOTATION = re.compile(r"[()\[\]{}<>]")
+# 지점 규칙에서 따옴표 문구는 한 낱말이다. 영문자 뒤의 아포스트로피는 단어에 남긴다.
+_TOKEN = re.compile(rf"(?P<quote>{_QUOTED.pattern})|(?:[^\s\"“‘「『']|(?<=[A-Za-z])')+|\S")
 # 점수(4.5점)와, '점'으로 끝나지만 지점이 아닌 말.
 _SCORE = re.compile(r"[\d.,/]+점")
 _NOT_BRANCH_ENDINGS = (
@@ -160,28 +175,34 @@ def extract_clues(texts: Iterable[str]) -> list[Clue]:
     """텍스트들에서 장소 단서를 찾아 앞선 규칙 순서로 최대 MAX_CLUES개를 돌려준다.
 
     규칙 순서는 📍 뒤 문구, "상호 + ○○점", 따옴표 안 상호, 해시태그, 지역명 바로 뒤 상호다.
-    같은 규칙 안에서는 텍스트 순서를 따른다. 앞 단서와 상호·지점이 같거나, 앞 단서와 상호가
-    같고 지점이 없는 단서는 넣지 않는다. 지역은 텍스트에서 처음 나온 지역명이고 모든 단서에
-    같이 넣는다.
+    같은 규칙 안에서는 텍스트 순서를 따른다. 지점이 하나면 앞선 단서에 채운다. 여러 지점이
+    나오면 지점이 명시된 단서의 순서를 따른다. 지역은 처음 나온 지역명으로 통일한다.
     """
     all_texts = [_URL.sub(" ", text) for text in texts]
     region = _find_region(all_texts)
-    clues: list[Clue] = []
-    for rule in (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues, _region_name_clues):
-        for text in all_texts:
-            for clue in rule(text):
-                if not _has_place_name(clue.name):
-                    continue
-                if not any(_covers(found, clue) for found in clues):
-                    clues.append(replace(clue, region=region))
-                    if len(clues) == MAX_CLUES:
-                        return clues
-    return clues
+    rules = (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues, _region_name_clues)
+    candidates = [
+        clue
+        for rule in rules
+        for text in all_texts
+        for clue in rule(text)
+        if _has_place_name(clue.name)
+    ]
+    branches: defaultdict[str, set[str]] = defaultdict(set)
+    for clue in candidates:
+        if clue.branch:
+            branches[clue.name].add(clue.branch)
 
-
-def _covers(found: Clue, clue: Clue) -> bool:
-    """앞 단서가 새 단서를 대신한다. 상호가 같고, 지점이 같거나 새 단서에 지점이 없다."""
-    return found.name == clue.name and clue.branch in (None, found.branch)
+    clues: dict[Clue, None] = {}
+    for clue in candidates:
+        known_branches = branches[clue.name]
+        if len(known_branches) > 1 and clue.branch is None:
+            continue
+        branch = next(iter(known_branches)) if len(known_branches) == 1 else clue.branch
+        clues[replace(clue, branch=branch, region=region)] = None
+        if len(clues) == MAX_CLUES:
+            break
+    return list(clues)
 
 
 def _has_place_name(phrase: str) -> bool:
@@ -196,8 +217,16 @@ def _has_place_name(phrase: str) -> bool:
 
 def _pin_clues(text: str) -> list[Clue]:
     """📍 뒤 문구를 상호와 지점으로 본다. 문구는 그 줄에서 구분 기호 앞까지다."""
-    phrases = (phrase for line in text.splitlines() for phrase in line.split(_PIN)[1:])
-    return _clues_of(_cut_phrase(_unlabel(phrase)) for phrase in phrases)
+    phrases: list[str] = []
+    for line in text.splitlines():
+        for part in _PIN.split(line)[1:]:
+            phrase = _unlabel(part).strip()
+            address = _PIN_ADDRESS.match(phrase)
+            if address and not _cut_phrase(phrase[address.end() :]).strip():
+                continue
+            prefix = _cut_phrase(phrase)
+            phrases.append(_QUOTED.sub(lambda match: _quoted_name_phrase(match.group()), prefix))
+    return _clues_of(phrases)
 
 
 def _unlabel(phrase: str) -> str:
@@ -209,8 +238,10 @@ def _unlabel(phrase: str) -> str:
 
 
 def _cut_phrase(phrase: str) -> str:
-    end = _PHRASE_END.search(phrase)
-    return phrase if end is None else phrase[: end.start()]
+    for match in _PIN_SEPARATOR.finditer(phrase):
+        if match.lastgroup == "separator":
+            return phrase[: match.start()]
+    return phrase
 
 
 def _branch_clues(text: str) -> list[Clue]:
@@ -220,7 +251,7 @@ def _branch_clues(text: str) -> list[Clue]:
     clues: list[Clue] = []
     for line in text.splitlines():
         # 📍 뒤 문구는 위치 표시 규칙에서 전체 상호를 뽑는다.
-        before_pin, *pinned = line.split(_PIN)
+        before_pin, *pinned = _PIN.split(line)
         phrases = [before_pin, *(part[len(_cut_phrase(part)) :] for part in pinned)]
         for phrase in phrases:
             clues.extend(_branch_pairs(phrase))
@@ -228,16 +259,23 @@ def _branch_clues(text: str) -> list[Clue]:
 
 
 def _skip_quoted_branch(match: re.Match[str]) -> str:
-    phrase = next(group for group in match.groups() if group is not None)
-    clue = _to_clue(_cut_phrase(phrase))
+    clue = _to_clue(_quoted_name_phrase(match.group()))
     return "\n" if clue and clue.branch else match.group()
 
 
 def _branch_pairs(phrase: str) -> Iterable[Clue]:
-    words = [_clean_word(word) for word in phrase.split()]
-    for name, word in pairwise(words):
-        branch = _strip_particle(word)
-        if name and _is_branch(branch):
+    for name_token, branch_token in pairwise(_TOKEN.finditer(phrase)):
+        if branch_token.group("quote"):
+            continue
+        branch = _strip_particle(_clean_word(branch_token.group()))
+        if not _is_branch(branch):
+            continue
+        if name_token.group("quote"):
+            clue = _to_clue(_quoted_name_phrase(name_token.group()))
+            name = clue.name if clue else ""
+        else:
+            name = _clean_word(name_token.group())
+        if name:
             yield Clue(name, branch)
 
 
@@ -264,9 +302,12 @@ def _is_branch(word: str) -> bool:
 
 
 def _quote_clues(text: str) -> list[Clue]:
-    """따옴표 안 문구를 상호와 지점으로 본다. 맞은 따옴표 종류의 그룹 하나에만 값이 있다."""
-    quoted = ("".join(filter(None, match.groups())) for match in _QUOTED.finditer(text))
-    return _clues_of(_cut_phrase(phrase) for phrase in quoted)
+    """따옴표 안 문구를 상호와 지점으로 본다."""
+    return _clues_of(_quoted_name_phrase(match.group()) for match in _QUOTED.finditer(text))
+
+
+def _quoted_name_phrase(quoted: str) -> str:
+    return _QUOTE_ANNOTATION.split(quoted[1:-1], maxsplit=1)[0]
 
 
 def _hashtag_clues(text: str) -> list[Clue]:

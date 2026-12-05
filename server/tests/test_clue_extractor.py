@@ -18,6 +18,16 @@ from vamos.resolver.clue_extractor import Clue, MapShare, extract_clues, extract
             id="naver-lot-address",
         ),
         pytest.param(
+            "[카카오맵] 광화문역\n서울특별시 종로구 세종대로 지하172\nhttps://kko.to/example",
+            MapShare("광화문역", "서울특별시 종로구 세종대로 지하172"),
+            id="kakao-underground-road-address",
+        ),
+        pytest.param(
+            "[네이버 지도]\n광화문역\n서울특별시 종로구 세종대로 지하 172\nhttps://naver.me/example",
+            MapShare("광화문역", "서울특별시 종로구 세종대로 지하 172"),
+            id="naver-underground-road-address",
+        ),
+        pytest.param(
             "파도 커피\n주소: 부산 해운대구 파도로 12\nhttps://map.naver.com/p/entry/place/123456",
             MapShare("파도 커피", "부산 해운대구 파도로 12"),
             id="labeled-address",
@@ -67,6 +77,14 @@ def test_pin_phrase_gives_name_and_branch() -> None:
         pytest.param("📍○○커피 해운대점 2층", Clue("○○커피", "해운대점"), id="after-branch"),
         pytest.param("📍상호: ○○커피 해운대점", Clue("○○커피", "해운대점"), id="name-label"),
         pytest.param("📍 매장명 : ○○커피", Clue("○○커피"), id="spaced-label"),
+        pytest.param(
+            "📍️파도 커피 해운대점", Clue("파도 커피", "해운대점"), id="pin-variation-selector"
+        ),
+        pytest.param(
+            "📍파도커피 부산 해운대구 우동 123",
+            Clue("파도커피 부산 해운대구 우동 123", region="부산"),
+            id="name-with-address",
+        ),
     ],
 )
 def test_pin_phrase(text: str, expected: Clue) -> None:
@@ -78,6 +96,9 @@ def test_pin_phrase(text: str, expected: Clue) -> None:
     [
         pytest.param("📍영업시간: 10:00~22:00", id="hours"),
         pytest.param("📍주소: 부산 해운대구 ○○로 00", id="address"),
+        pytest.param("📍부산 해운대구 우동 123", id="unlabeled-lot-address"),
+        pytest.param("📍부산광역시 해운대구 해운대로 123-4 2층", id="unlabeled-road-address"),
+        pytest.param("📍️서울특별시 종로구 세종대로 지하 172", id="unlabeled-underground-address"),
     ],
 )
 def test_pin_fields_other_than_name_are_not_clues(text: str) -> None:
@@ -94,6 +115,10 @@ def test_pin_fields_other_than_name_are_not_clues(text: str) -> None:
         pytest.param("「○○커피」 후기", Clue("○○커피"), id="corner-brackets"),
         pytest.param("『○○커피』 후기", Clue("○○커피"), id="white-corner-brackets"),
         pytest.param("“○○커피(해운대)” 후기", Clue("○○커피"), id="parenthesis-in-quotes"),
+        pytest.param("“파도·커피”", Clue("파도·커피"), id="punctuation-in-quotes"),
+        pytest.param(
+            "📍“파도·커피” 해운대점", Clue("파도·커피", "해운대점"), id="pinned-quoted-name"
+        ),
         pytest.param("“○○커피 해운대점” 후기", Clue("○○커피", "해운대점"), id="branch-in-quotes"),
     ],
 )
@@ -115,6 +140,15 @@ def test_apostrophe_is_not_a_quote() -> None:
         pytest.param("△△식당 2호점 오픈", Clue("△△식당", "2호점"), id="numbered"),
         pytest.param("○○커피 본점은 웨이팅이 길다", Clue("○○커피", "본점"), id="main-branch"),
         pytest.param("'○○커피' 해운대점 추천", Clue("○○커피", "해운대점"), id="quoted-name"),
+        pytest.param(
+            "“파도 커피” 해운대점", Clue("파도 커피", "해운대점"), id="quoted-multiword-name"
+        ),
+        pytest.param(
+            "어제“파도 커피” 해운대점에서", Clue("파도 커피", "해운대점"), id="quote-after-word"
+        ),
+        pytest.param(
+            "어제'파도 커피' 해운대점", Clue("파도 커피", "해운대점"), id="single-quote-after-word"
+        ),
     ],
 )
 def test_name_followed_by_branch(text: str, expected: Clue) -> None:
@@ -219,6 +253,29 @@ def test_other_branches_of_same_name_are_kept() -> None:
     assert extract_clues(["📍바다커피 해운대점 📍바다커피 광안리점"]) == [
         Clue("바다커피", "해운대점"),
         Clue("바다커피", "광안리점"),
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_single_branch_enriches_first_clue_before_limit(reverse: bool) -> None:
+    texts = ["📍파도커피 📍등대커피 📍바다커피 📍하늘커피 📍달커피", "파도커피 해운대점"]
+
+    assert extract_clues(reversed(texts) if reverse else texts) == [
+        Clue("파도커피", "해운대점"),
+        Clue("등대커피"),
+        Clue("바다커피"),
+        Clue("하늘커피"),
+        Clue("달커피"),
+    ]
+
+
+def test_multiple_branches_keep_their_own_priority() -> None:
+    texts = ["📍파도커피 📍등대커피", "파도커피 해운대점", "파도커피 광안리점"]
+
+    assert extract_clues(texts) == [
+        Clue("등대커피"),
+        Clue("파도커피", "해운대점"),
+        Clue("파도커피", "광안리점"),
     ]
 
 
