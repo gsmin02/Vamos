@@ -2,6 +2,7 @@ import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-li
 import { Text } from 'react-native';
 
 import { createTrip, listRegions } from '@/api/endpoints';
+import { ApiError } from '@/api/errors';
 import type { CreateTripResponse } from '@/api/types';
 import NewTripScreen from '@/app/trips/new';
 
@@ -82,5 +83,63 @@ describe('여행방 만들기', () => {
       nickname: '여행자',
     });
     await waitFor(() => expect(screen).toHavePathname('/'));
+  });
+
+  it('빈 이름, 긴 닉네임, 선택하지 않은 지역과 역순 날짜에 입력란 오류를 표시한다', async () => {
+    await openForm();
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '가'.repeat(13));
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '2026-12-22');
+    await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '2026-12-20');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(createTrip).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(/1~30자/);
+    expect(screen.getByLabelText('내 닉네임 오류', { exact: false })).toHaveTextContent(/2~12자/);
+    expect(screen.getByLabelText('지역 오류', { exact: false })).toHaveTextContent(/지역을 선택/);
+    expect(screen.getByLabelText('종료일 (선택) 오류', { exact: false })).toHaveTextContent(
+      /시작일과 같거나 이후/,
+    );
+  });
+
+  it('없는 날짜를 알리고 유니코드 글자 수 경계와 같은 날을 허용한다', async () => {
+    await openForm();
+    const name = '🏖'.repeat(30);
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), name);
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '빛☀');
+    await fireEvent.press(await screen.findByRole('radio', { name: '부산' }));
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '2027-02-29');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(createTrip).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('시작일 (선택) 오류', { exact: false })).toHaveTextContent(
+      /실제 날짜/,
+    );
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '2028-02-29');
+    await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '2028-02-29');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ name, nickname: '빛☀' }));
+  });
+
+  it.each([
+    ['name', '여행방 이름 오류'],
+    ['nickname', '내 닉네임 오류'],
+    ['region_code', '지역 오류'],
+    ['region_name', '지역 오류'],
+    ['start_date', '시작일 (선택) 오류'],
+    ['end_date', '종료일 (선택) 오류'],
+  ])('서버가 돌려준 422 %s를 대응하는 입력란에 표시한다', async (field, label) => {
+    jest
+      .mocked(createTrip)
+      .mockRejectedValueOnce(new ApiError('INVALID_INPUT', '서버 내부 문구', 422, field));
+    await openForm();
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '부산 여행');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '서윤');
+    await fireEvent.press(await screen.findByRole('radio', { name: '부산' }));
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(await screen.findByLabelText(label, { exact: false })).toHaveTextContent(
+      '입력값을 확인해 주세요.',
+    );
+    expect(screen).toHavePathname('/trips/new');
   });
 });

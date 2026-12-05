@@ -13,7 +13,10 @@ import {
 
 import { createTrip, listRegions } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { CreateTripResponse, Region } from '@/api/types';
+
+import { tripFieldFromApi, validateTrip, type TripFieldErrors } from './create-trip-validation';
 
 type RegionState = { regions: Region[] } | { error: string } | null;
 type RegionSelection = Region | 'custom' | null;
@@ -32,6 +35,7 @@ export function CreateTripForm({
   const [regionState, setRegionState] = useState<RegionState>(null);
   const [regionAttempt, setRegionAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<TripFieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
 
@@ -51,25 +55,41 @@ export function CreateTripForm({
   }, [regionAttempt]);
 
   async function submit() {
-    if (submitLock.current || selection === null) return;
+    if (submitLock.current) return;
+    const input = {
+      name: name.trim(),
+      nickname: nickname.trim(),
+      region_name: selection === 'custom' ? customRegion.trim() : (selection?.name ?? ''),
+      region_code: selection === 'custom' ? null : (selection?.code ?? null),
+      start_date: startDate.trim() || null,
+      end_date: endDate.trim() || null,
+    };
+    const errors = validateTrip(input);
+    setFieldErrors(errors);
+    setError(null);
+    if (Object.keys(errors).length > 0) return;
+
     submitLock.current = true;
     setSubmitting(true);
-    setError(null);
     try {
-      const result = await createTrip({
-        name: name.trim(),
-        nickname: nickname.trim(),
-        region_name: selection === 'custom' ? customRegion.trim() : selection.name,
-        region_code: selection === 'custom' ? null : selection.code,
-        start_date: startDate.trim() || null,
-        end_date: endDate.trim() || null,
-      });
+      const result = await createTrip(input);
       await onCreated(result);
     } catch (error) {
-      setError(errorGuidance(error));
+      const field =
+        error instanceof ApiError && error.status === 422 ? tripFieldFromApi(error.field) : null;
+      if (field) {
+        setFieldErrors({ [field]: errorGuidance(error) });
+      } else {
+        setError(errorGuidance(error));
+      }
       submitLock.current = false;
       setSubmitting(false);
     }
+  }
+
+  function selectRegion(region: RegionSelection) {
+    setSelection(region);
+    setFieldErrors((current) => ({ ...current, region_name: undefined }));
   }
 
   const regions = regionState && 'regions' in regionState ? regionState.regions : [];
@@ -80,7 +100,13 @@ export function CreateTripForm({
       keyboardShouldPersistTaps="handled"
       style={styles.screen}
     >
-      <TripField label="여행방 이름" value={name} onChangeText={setName} editable={!submitting} />
+      <TripField
+        label="여행방 이름"
+        value={name}
+        onChangeText={setName}
+        error={fieldErrors.name}
+        editable={!submitting}
+      />
       <View style={styles.field}>
         <Text style={styles.label}>지역</Text>
         {regionState === null ? <ActivityIndicator accessibilityLabel="지역 불러오는 중" /> : null}
@@ -105,14 +131,14 @@ export function CreateTripForm({
               label={region.name}
               selected={selection === region}
               disabled={submitting}
-              onPress={() => setSelection(region)}
+              onPress={() => selectRegion(region)}
             />
           ))}
           <RegionOption
             label="직접 입력"
             selected={selection === 'custom'}
             disabled={submitting}
-            onPress={() => setSelection('custom')}
+            onPress={() => selectRegion('custom')}
           />
         </View>
         {selection === 'custom' ? (
@@ -120,15 +146,19 @@ export function CreateTripForm({
             label="지역 이름"
             value={customRegion}
             onChangeText={setCustomRegion}
+            error={fieldErrors.region_name}
             editable={!submitting}
           />
-        ) : null}
+        ) : (
+          <FieldError label="지역" error={fieldErrors.region_name} />
+        )}
       </View>
       <TripField
         label="시작일 (선택)"
         placeholder="YYYY-MM-DD"
         value={startDate}
         onChangeText={setStartDate}
+        error={fieldErrors.start_date}
         editable={!submitting}
       />
       <TripField
@@ -136,12 +166,14 @@ export function CreateTripForm({
         placeholder="YYYY-MM-DD"
         value={endDate}
         onChangeText={setEndDate}
+        error={fieldErrors.end_date}
         editable={!submitting}
       />
       <TripField
         label="내 닉네임"
         value={nickname}
         onChangeText={setNickname}
+        error={fieldErrors.nickname}
         editable={!submitting}
       />
       {error ? (
@@ -149,16 +181,12 @@ export function CreateTripForm({
           {error}
         </Text>
       ) : null}
-      <Button
-        title={submitting ? '만드는 중' : '만들기'}
-        onPress={submit}
-        disabled={submitting || selection === null}
-      />
+      <Button title={submitting ? '만드는 중' : '만들기'} onPress={submit} disabled={submitting} />
     </ScrollView>
   );
 }
 
-function TripField({ label, ...input }: TextInputProps & { label: string }) {
+function TripField({ label, error, ...input }: TextInputProps & { label: string; error?: string }) {
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
@@ -166,9 +194,23 @@ function TripField({ label, ...input }: TextInputProps & { label: string }) {
         {...input}
         accessibilityLabel={label}
         placeholderTextColor="#52647a"
-        style={styles.input}
+        style={[styles.input, error && styles.invalidInput]}
       />
+      <FieldError label={label} error={error} />
     </View>
+  );
+}
+
+function FieldError({ label, error }: { label: string; error?: string }) {
+  if (!error) return null;
+  return (
+    <Text
+      accessibilityLabel={`${label} 오류. ${error}`}
+      accessibilityRole="alert"
+      style={styles.error}
+    >
+      {error}
+    </Text>
   );
 }
 
@@ -224,5 +266,6 @@ const styles = StyleSheet.create({
   },
   selectedRegion: { backgroundColor: '#1456ad', borderColor: '#1456ad' },
   selectedText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  invalidInput: { borderColor: '#9d241f' },
   error: { color: '#9d241f' },
 });
