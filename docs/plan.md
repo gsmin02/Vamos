@@ -73,7 +73,7 @@ Should(M5)는 Must(M1~M3)가 끝난 뒤 시작한다(설계서 R7). FR-020(Could
 
 | 파일 | 규칙 |
 |---|---|
-| `server/src/vamos/main.py` | 단위마다 라우터 등록 한 줄을 더한다. S-04는 접근 로그 필터 등록도 더한다. 동시에 진행한 단위끼리 충돌하면 두 줄을 모두 남긴다 |
+| `server/src/vamos/main.py` | 단위마다 라우터 등록 한 줄을 더한다. R-04는 자체 모듈의 수명주기 함수를 가져와 `FastAPI`의 `lifespan` 인자에 연결한다. S-04는 접근 로그 필터 등록도 더한다. 동시에 진행한 단위끼리 충돌하면 각 등록과 설정을 모두 남긴다 |
 | `server/src/vamos/core/errors.py` | S-02가 api.md의 오류 코드를 모두 정의한다. 이후 단위는 고치지 않는다 |
 | `server/src/vamos/repositories/models.py` | S-01이 Must 테이블을 모두 만든다. 이후 테이블을 더하는 단위는 X-03(Comment)뿐이다 |
 | `server/tests/conftest.py` | S-01~S-03이 공용 픽스처(앱, DB, 인증 사용자, 여행방)를 만든다. 이후 단위는 픽스처를 자기 테스트 파일에 둔다 |
@@ -331,7 +331,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 
 - 목표: 장소 검색을 인터페이스 뒤에 두고 fake와 Kakao Local 구현을 만든다.
 - 요구사항: FR-004, FR-011, NFR-004, NFR-008, NFR-009, TC-01, TC-13, 13.3
-- 파일: `adapters/place_search.py`, `adapters/kakao_local.py`, `adapters/fake_place_search.py`, `core/config.py`, `server/.env.example`, `server/tests/test_place_search.py`
+- 파일: `adapters/place_search.py`, `adapters/kakao_local.py`, `adapters/fake_place_search.py`, `adapters/place_search_lifespan.py`, `core/config.py`, `server/.env.example`, `server/tests/test_place_search.py`
 - 의존: P0
 - 키·기기: 실제 호출에는 `KAKAO_REST_API_KEY`가 필요하다.
 - 키·기기 없이 검증: Kakao 응답 형식의 고정 데이터를 모킹한 전송 계층으로 돌려준다. fake 구현은 고정 데이터로 결정적인 결과를 낸다.
@@ -379,6 +379,7 @@ Expo Router는 파일 경로가 곧 화면 주소다. 화면 단위는 자기 �
 - 요구사항: FR-005, FR-011, FR-012, TC-03, TC-08, TC-09
 - 파일: `services/candidate_service.py`, `repositories/candidate_repo.py`, `api/shares.py`, `server/tests/test_confirm.py`
 - 의존: S-06
+- 착수 전: D31의 저장 필드·출처 조건을 확정하고 설계서 13.2, D14, `api.md` 7.15를 함께 갱신한다. 실제 Kakao 응답 저장은 이용 권한 또는 독립 데이터 출처를 확보한 범위로 한정한다.
 - 키·기기: 없음
 - 수용 기준
   - 두 사람이 같은 장소를 공유·확정하면 후보 1개, 출처 2개다(TC-03).

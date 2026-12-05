@@ -598,7 +598,9 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 | `categories` | Category[] | X | 1~3개, 중복 없음. 생략하거나 `null`이면 고른 장소의 `category_hint` |
 | `reason` | string \| null | X | 추천 이유, 200자 이하 |
 
-서버는 `query`로 여행 지역 범위를 다시 검색(캐시 우선)해 `provider_place_id`를 찾는다. 찾은 정보로 Place를 저장한다(D14).
+서버는 `query`로 여행 지역 범위를 다시 검색해 `provider_place_id`를 찾는다(D14). 캐시는 제공자가 허용할 때 우선 조회하며 Kakao Local은 실시간으로 조회한다(D31).
+
+Place에 저장할 필드와 출처는 S-07 착수 전에 확정해 설계서 13.2, D14와 이 절에 함께 반영한다(D31). 실제 응답 저장에 필요한 이용 권한 또는 독립 데이터 출처를 확보할 때까지 저장 경로는 fake 데이터로 검증한다.
 
 - 이 여행방에 같은 장소의 후보가 없으면 후보를 만든다. 응답 201.
 - 이미 있으면 기존 후보에 이 공유 항목을 출처로 더한다. 응답 200이다. 이때 요청의 `categories`와 `reason`은 쓰지 않는다. 바꾸려면 `PATCH /v1/candidates/{candidate_id}`를 쓴다.
