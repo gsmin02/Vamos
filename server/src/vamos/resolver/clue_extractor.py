@@ -81,6 +81,16 @@ _REGION_TAILS = frozenset(
     {suffix + particle for suffix in _ADMIN_SUFFIXES for particle in _PARTICLES}
     | set(_GENERIC_WORDS)
 )
+# 상호 끝에 흔히 붙는 업종어. 앱 범주(설계서 13.3)의 맛집·카페·숙소·문화·관광에서 골랐다.
+# 카페는 #부산카페처럼 분류어로 더 많이 쓰여 넣지 않는다.
+_SHOP_TYPES = (
+    "커피", "베이커리", "제과", "빵집", "식당", "분식", "국밥", "횟집", "포차",
+    "호텔", "펜션", "리조트", "게스트하우스", "박물관", "미술관", "해수욕장",
+)  # fmt: skip
+# 이름 + 업종어 + 조사. '파도커피를'에서 상호는 파도커피, 이름은 파도다.
+_SHOP_NAME = re.compile(
+    rf"((.+)(?:{'|'.join(_SHOP_TYPES)}))(?:{'|'.join(filter(None, _PARTICLES))})?"
+)
 
 _PIN = "📍"
 # 📍 뒤의 '항목: 값'. 상호를 적는 항목만 단서로 쓰고 주소·영업시간 같은 항목은 버린다.
@@ -149,14 +159,15 @@ def _is_address(line: str) -> bool:
 def extract_clues(texts: Iterable[str]) -> list[Clue]:
     """텍스트들에서 장소 단서를 찾아 앞선 규칙 순서로 최대 MAX_CLUES개를 돌려준다.
 
-    규칙 순서는 📍 뒤 문구, "상호 + ○○점", 따옴표 안 상호, 해시태그다. 같은 규칙 안에서는
-    텍스트 순서를 따른다. 앞 단서와 상호·지점이 같거나, 앞 단서와 상호가 같고 지점이 없는
-    단서는 넣지 않는다. 지역은 텍스트에서 처음 나온 지역명이고 모든 단서에 같이 넣는다.
+    규칙 순서는 📍 뒤 문구, "상호 + ○○점", 따옴표 안 상호, 해시태그, 지역명 바로 뒤 상호다.
+    같은 규칙 안에서는 텍스트 순서를 따른다. 앞 단서와 상호·지점이 같거나, 앞 단서와 상호가
+    같고 지점이 없는 단서는 넣지 않는다. 지역은 텍스트에서 처음 나온 지역명이고 모든 단서에
+    같이 넣는다.
     """
     all_texts = [_URL.sub(" ", text) for text in texts]
     region = _find_region(all_texts)
     clues: list[Clue] = []
-    for rule in (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues):
+    for rule in (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues, _region_name_clues):
         for text in all_texts:
             for clue in rule(text):
                 if not _has_place_name(clue.name):
@@ -264,6 +275,18 @@ def _hashtag_clues(text: str) -> list[Clue]:
     return _clues_of(
         tag for tag in tags if _HANGUL.search(tag) and not tag.endswith(_GENERIC_WORDS)
     )
+
+
+def _region_name_clues(text: str) -> list[Clue]:
+    """'부산 파도커피'처럼 지역명 바로 뒤에 오는, 업종어로 끝나는 낱말을 상호로 본다."""
+    clues: list[Clue] = []
+    for line in text.splitlines():
+        words = [_clean_word(word) for word in line.split()]
+        for before, word in pairwise(words):
+            shop = _SHOP_NAME.fullmatch(word)
+            if shop and shop.group(2) not in _GENERIC_WORDS and _match_region(before):
+                clues.append(Clue(shop.group(1)))
+    return clues
 
 
 def _clues_of(phrases: Iterable[str]) -> list[Clue]:

@@ -144,6 +144,30 @@ def test_hashtag_name_may_start_with_region_name() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("부산 파도커피", [Clue("파도커피", region="부산")], id="shop-name"),
+        pytest.param("부산 카페", [], id="category-only"),
+        pytest.param(
+            "부산에서 파도커피를 찾았다", [Clue("파도커피", region="부산")], id="with-particles"
+        ),
+        pytest.param("어제 파도커피 다녀옴", [], id="without-region"),
+        pytest.param("부산 바다 구경", [], id="common-noun"),
+        pytest.param("부산 오션뷰호텔 추천", [], id="category-before-shop-type"),
+    ],
+)
+def test_shop_name_next_to_region_name(text: str, expected: list[Clue]) -> None:
+    assert extract_clues([text]) == expected
+
+
+def test_shop_name_next_to_region_name_comes_after_hashtags() -> None:
+    assert extract_clues(["부산 노을횟집 #바다커피"]) == [
+        Clue("바다커피", region="부산"),
+        Clue("노을횟집", region="부산"),
+    ]
+
+
+@pytest.mark.parametrize(
     ("text", "region"),
     [
         pytest.param("부산 여행 📍○○커피 해운대점", "부산", id="province"),
