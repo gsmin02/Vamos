@@ -1,12 +1,22 @@
 from fastapi import FastAPI
 
 from vamos.adapters.place_search_lifespan import place_search_lifespan
-from vamos.api import health
+from vamos.api import devices, health
+from vamos.core.auth import DeviceAuthMiddleware
+from vamos.core.errors import ErrorMiddleware, exception_handlers
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Vamos API", version="0.1.0", lifespan=place_search_lifespan)
+    app = FastAPI(
+        title="Vamos API",
+        version="0.1.0",
+        exception_handlers=exception_handlers,
+        lifespan=place_search_lifespan,
+    )
+    app.add_middleware(DeviceAuthMiddleware)
+    app.add_middleware(ErrorMiddleware)
     app.include_router(health.router)
+    app.include_router(devices.router)
     return app
 
 
