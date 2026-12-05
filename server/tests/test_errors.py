@@ -1,12 +1,18 @@
 import logging
+import traceback
+from collections.abc import AsyncIterator
 
 import pytest
 from fastapi import Request
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from sqlalchemy import Engine
+from starlette.exceptions import HTTPException
 
 from vamos.core.errors import APIError, ErrorCode
 from vamos.main import create_app
+from vamos.repositories import db
 
 CONTRACT_CODES = {
     "INVALID_URL": 400,
@@ -84,6 +90,19 @@ def test_framework_errors_use_the_same_format(
         assert response.headers["Allow"] == "GET"
 
 
+def test_other_http_400_responses_keep_their_status() -> None:
+    app = create_app()
+
+    @app.get("/bad-request")
+    def bad_request() -> None:
+        raise HTTPException(status_code=400)
+
+    response = TestClient(app).get("/bad-request")
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_INPUT"
+
+
 class Item(BaseModel):
     name: str
 
@@ -149,6 +168,43 @@ def test_unexpected_error_does_not_expose_request_data(caplog: pytest.LogCapture
     assert caplog.records[0].exc_info is None
     assert token not in response.text
     assert shared_text not in response.text
+
+
+def test_authentication_error_is_caught_by_error_middleware(
+    client: TestClient, auth_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable_engine() -> Engine:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(db, "get_engine", unavailable_engine)
+
+    response = client.get("/v1/devices", headers=auth_headers)
+
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "INTERNAL_ERROR"
+
+
+def test_stream_error_after_response_start_does_not_expose_original_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = create_app()
+    private_message = "비공개 공유 텍스트와 토큰"
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b"first chunk"
+        raise RuntimeError(private_message)
+
+    @app.get("/stream")
+    async def stream() -> StreamingResponse:
+        return StreamingResponse(body())
+
+    with pytest.raises(RuntimeError, match="^INTERNAL_ERROR$") as exc_info:
+        TestClient(app).get("/stream")
+
+    trace = "".join(traceback.format_exception(exc_info.value))
+    assert private_message not in trace
+    assert caplog.messages == ["INTERNAL_ERROR"]
+    assert caplog.records[0].exc_info is None
 
 
 def test_validation_log_contains_only_error_code(

@@ -109,9 +109,45 @@ def test_valid_token_allows_request_validation(
     assert response.json()["error"]["field"] == "name"
 
 
+@pytest.mark.parametrize(
+    ("authenticated", "status", "code"),
+    [(True, 422, "INVALID_INPUT"), (False, 401, "UNAUTHORIZED")],
+)
+def test_undecodable_json_respects_authentication_order(
+    protected_client: TestClient,
+    auth_headers: dict[str, str],
+    authenticated: bool,
+    status: int,
+    code: str,
+) -> None:
+    headers = {"Content-Type": "application/json"}
+    if authenticated:
+        headers.update(auth_headers)
+
+    response = protected_client.post("/v1/protected", content=b'{"name":"\xff"}', headers=headers)
+
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert response.json()["error"]["field"] is None
+    if not authenticated:
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
 def test_authentication_precedes_route_errors(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
     assert client.get("/v1/devices").status_code == 401
     assert client.get("/v1/missing").status_code == 401
     assert client.get("/v1/missing", headers=auth_headers).status_code == 404
+
+
+def test_authenticated_request_with_unsupported_method_returns_405(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    response = client.get("/v1/devices", headers=auth_headers)
+
+    assert response.status_code == 405
+    assert response.headers["Allow"] == "POST"
+    assert response.json() == {
+        "error": {"code": "INVALID_INPUT", "message": "입력값을 확인해 주세요.", "field": None}
+    }

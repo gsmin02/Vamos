@@ -70,6 +70,10 @@ async def handle_api_error(_request: Request, error: APIError) -> JSONResponse:
 
 async def handle_http_error(_request: Request, error: HTTPException) -> JSONResponse:
     status = error.status_code
+    # FastAPI는 JSON 디코딩 중 UnicodeDecodeError를 HTTP 400으로 감싼다.
+    if status == 400 and isinstance(error.__cause__, UnicodeDecodeError):
+        return error_response(APIError(ErrorCode.INVALID_INPUT, headers=error.headers))
+
     code = {
         401: ErrorCode.UNAUTHORIZED,
         403: ErrorCode.NOT_A_MEMBER,
