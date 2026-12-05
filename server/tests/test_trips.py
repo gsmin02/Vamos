@@ -269,3 +269,39 @@ def test_list_trips(
         "unresolved_count": 3,
         "created_at": datetime.isoformat(trip.created_at).replace("+00:00", "Z"),
     }
+
+
+def test_get_trip(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_with_activity: tuple[Trip, dict[str, str]],
+) -> None:
+    trip, member_headers = trip_with_activity
+    path = f"/v1/trips/{trip.id}"
+    response = client.get(path, headers=member_headers)
+
+    assert response.status_code == 200
+    detail = response.json()
+    members = detail.pop("members")
+    assert detail == {
+        "trip_id": str(trip.id),
+        "name": trip.name,
+        "region_code": "BUSAN",
+        "region_name": "부산",
+        "start_date": None,
+        "end_date": None,
+        "my_role": "MEMBER",
+        "candidate_count": 2,
+        "confirmed_count": 1,
+        "unresolved_count": 3,
+        "created_at": trip.created_at.isoformat().replace("+00:00", "Z"),
+    }
+    assert [(member["nickname"], member["role"]) for member in members] == [
+        ("서윤", "HOST"),
+        ("일행", "MEMBER"),
+    ]
+    assert members[0]["user_id"] == str(trip.host_user_id)
+    assert datetime.fromisoformat(members[0]["joined_at"]) == trip.created_at
+    host_response = client.get(path, headers=auth_headers)
+    assert host_response.status_code == 200
+    assert host_response.json() == detail | {"my_role": "HOST", "members": members}

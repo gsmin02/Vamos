@@ -1,11 +1,20 @@
 """여행방과 멤버 저장·조회."""
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from vamos.repositories.models import Candidate, Role, SharedItem, ShareStatus, Trip, TripMember
+from vamos.repositories.models import (
+    Candidate,
+    CandidateStatus,
+    Role,
+    SharedItem,
+    ShareStatus,
+    Trip,
+    TripMember,
+)
 
 _UNRESOLVED_STATUSES = (
     ShareStatus.RECEIVED,
@@ -52,3 +61,26 @@ def list_trips(db: Session, user_id: UUID) -> list[tuple[Trip, Role, int, int, i
         (trip, role, members, candidates, unresolved)
         for trip, role, members, candidates, unresolved in db.execute(statement)
     ]
+
+
+def get_trip_with_counts(db: Session, trip_id: UUID) -> tuple[Trip, int, int, int]:
+    confirmed_count = (
+        select(func.count())
+        .select_from(Candidate)
+        .where(Candidate.trip_id == Trip.id, Candidate.status == CandidateStatus.CONFIRMED)
+        .scalar_subquery()
+    )
+    statement = select(Trip, _CANDIDATE_COUNT, confirmed_count, _UNRESOLVED_COUNT).where(
+        Trip.id == trip_id
+    )
+    trip, candidates, confirmed, unresolved = db.execute(statement).one()
+    return trip, candidates, confirmed, unresolved
+
+
+def list_trip_members(db: Session, trip_id: UUID) -> Sequence[TripMember]:
+    statement = (
+        select(TripMember)
+        .where(TripMember.trip_id == trip_id)
+        .order_by(TripMember.joined_at, TripMember.user_id)
+    )
+    return db.scalars(statement).all()

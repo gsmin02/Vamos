@@ -1,6 +1,7 @@
 """여행방 API."""
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Annotated
 from uuid import UUID
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from vamos.api import regions
 from vamos.core.auth import CurrentUserId
 from vamos.core.config import Settings
+from vamos.core.permissions import require_trip_member
 from vamos.repositories import trip_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import Role, Trip, TripMember
@@ -101,7 +103,7 @@ class TripList(BaseModel):
 def _trip_detail(
     trip: Trip,
     role: Role,
-    members: list[TripMember],
+    members: Sequence[TripMember],
     candidate_count: int,
     confirmed_count: int,
     unresolved_count: int,
@@ -162,3 +164,13 @@ def list_trips(user_id: CurrentUserId, db: Annotated[Session, Depends(get_sessio
             for trip, role, members, candidates, unresolved in trip_repo.list_trips(db, user_id)
         ]
     )
+
+
+@router.get("/trips/{trip_id}", tags=["trips"])
+def get_trip(
+    trip_id: UUID, user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]
+) -> TripDetail:
+    member = require_trip_member(db, trip_id, user_id)
+    trip, candidates, confirmed, unresolved = trip_repo.get_trip_with_counts(db, trip_id)
+    members = trip_repo.list_trip_members(db, trip_id)
+    return _trip_detail(trip, member.role, members, candidates, confirmed, unresolved)
