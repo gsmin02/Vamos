@@ -7,8 +7,10 @@ cloudflared를 PATH 맨 앞에 둔다. 가짜 로그는 cloudflared 2026.12.0의
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
@@ -123,7 +125,16 @@ def test_opens_quick_tunnel_to_local_server(fake_bin: Path, tmp_path: Path) -> N
 
     assert result.returncode == 0
     args = json.loads(args_file.read_text(encoding="utf-8"))
-    assert args == ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8000"]
+    assert args == [
+        "tunnel",
+        "--no-autoupdate",
+        "--loglevel",
+        "info",
+        "--logfile=",
+        "--log-directory=",
+        "--url",
+        "http://127.0.0.1:8000",
+    ]
 
 
 def test_shows_settings_for_new_address(fake_bin: Path) -> None:
@@ -139,6 +150,94 @@ def test_shows_settings_for_new_address(fake_bin: Path) -> None:
     assert _cloudflared_lines(result.stdout) == log.splitlines()
     assert result.stdout.count(f"PUBLIC_BASE_URL={TUNNEL_URL}\n") == 1
     assert result.stdout.count(f"EXPO_PUBLIC_API_BASE_URL={TUNNEL_URL}\n") == 1
+
+
+def _request_failed(path: str) -> str:
+    """원본 서버에 닿지 못한 요청의 로그. cloudflared는 info 수준에서도 요청 주소 전체를 남긴다."""
+    return _log(
+        "05:00",
+        "ERR",
+        'Request failed error="Unable to reach the origin service. The service may be down or it '
+        "may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:8000: connect: "
+        f'connection refused" connIndex=0 dest={TUNNEL_URL}{path} event=0 ip=198.41.192.7 '
+        "type=http",
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "logged_path"),
+    [
+        pytest.param("/i/test-token", "/i/***", id="invite-page"),
+        pytest.param("/v1/invites/test-token/join", "/v1/invites/***/join", id="join"),
+        pytest.param("/i/test-token?from=kakao", "/i/***?from=kakao", id="invite-page-query"),
+        pytest.param(
+            "/v1/trips/7c1e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90/invite",
+            "/v1/trips/7c1e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90/invite",
+            id="reissue-has-no-token",
+        ),
+        pytest.param("/health", "/health", id="other-path"),
+    ],
+)
+def test_masks_invite_token_in_tunnel_log(fake_bin: Path, path: str, logged_path: str) -> None:
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=_request_failed(path)))
+
+    assert result.stdout == _request_failed(logged_path)
+    assert not result.stderr
+
+
+def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path) -> None:
+    path = "/%69/test-token"
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=_request_failed(path)))
+
+    assert result.stdout == "[dev_tunnel] 인코딩된 초대 경로가 포함된 로그를 가렸습니다.\n"
+    assert not result.stderr
+
+
+def test_local_server_omits_invite_paths_from_access_log() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        fd = listener.fileno()
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "vamos.main:app",
+                "--fd",
+                str(fd),
+                "--no-access-log",
+            ],
+            cwd=SCRIPT.parent.parent,
+            pass_fds=(fd,),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as server:
+            http = HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                for method, path in (
+                    ("GET", "/health"),
+                    ("GET", "/i/test-token"),
+                    ("POST", "/v1/invites/test-token/join"),
+                ):
+                    http.request(method, path)
+                    response = http.getresponse()
+                    body = response.read()
+                    if path == "/health":
+                        assert response.status == 200
+                        assert json.loads(body) == {"status": "ok"}
+                    else:
+                        assert 400 <= response.status < 500
+            finally:
+                http.close()
+                server.terminate()
+                logs, _ = server.communicate(timeout=10)
+
+    assert "Application startup complete" in logs
+    assert "test-token" not in logs
+    assert "GET /health" not in logs
 
 
 def test_exits_with_cloudflared_exit_code(fake_bin: Path) -> None:

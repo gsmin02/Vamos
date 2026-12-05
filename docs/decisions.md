@@ -430,8 +430,9 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 이유: (a)는 계정과 키 없이 명령 하나로 공개 HTTPS 주소를 받는다. 주소가 매번 바뀌는 대신 설정 두 개만 바꾸면 된다. (b)는 고정 주소를 쓸 수 있지만 계정과 인증 토큰이 필요하다. (c)는 계정과 운영용 DB를 준비해야 하고, 코드를 바꿀 때마다 배포해야 한다. (d)는 HTTPS가 아니고, 다른 네트워크에 있는 일행은 초대 링크를 열 수 없다. 임시 터널은 시험·개발 전용이고, 가동 보장이 없으며, 처리 중인 요청을 200개까지 받는다([Quick Tunnels 문서](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/)). 개발 중 확인과 시연에는 충분하다.
 - 적용
   - 터널은 `--no-autoupdate`로 연다. 실행 스크립트가 출력을 파이프로 받으면 cloudflared는 터미널 밖에서 돈다고 보고 자동 업데이트를 켠다. 업데이트 뒤 다시 시작하면 주소가 바뀐다.
+  - `cloudflared`는 로그 수준을 `info`로 고정하고 `--logfile=`, `--log-directory=`로 파일 로그를 끈다. 스크립트는 표준 출력과 오류 출력을 같은 파이프로 받아 초대 경로의 토큰을 `***`로 마스킹한다. URL 인코딩이 들어간 초대 경로가 있으면 로그 한 줄을 가린다. 터널에 연결하는 Uvicorn은 `--no-access-log`로 실행한다(D21). 앱의 접근 로그 필터 등록은 S-04에서 한다. [Cloudflare 로그 설정](https://developers.cloudflare.com/tunnel/configure-tunnels/run-parameters/#loglevel)
   - 운영 배포 방식은 정하지 않는다. 파일럿(17.1의 14주차)처럼 오래 열어 둘 고정 주소가 필요해지면 그때 새 결정으로 정한다.
-- 검증: 실행 스크립트는 가짜 cloudflared로 테스트한다(`server/tests/test_dev_tunnel.py`). 작업 환경에 cloudflared가 없어 공개 주소의 `/health`는 확인하지 못했고, 로컬 주소의 `/health`만 확인했다. 공개 주소 확인은 cloudflared를 설치한 환경에서 README 절차로 하고, 늦어도 Q-04(실기기 E2E)에서 한다.
+- 검증: `server/tests/test_dev_tunnel.py`는 가짜 cloudflared의 실패 요청 로그에서 테스트 토큰을 가리는지 확인한다. 실제 로컬 Uvicorn에 `/health`, `/i/test-token`, `/v1/invites/test-token/join`을 요청해 `/health`의 HTTP 200과 접근 로그에 토큰 원문이 없는지도 확인한다. 공개 HTTPS `/health`와 실기기 접속은 cloudflared와 실기기가 없어 미검증으로 남긴다. 공개 주소는 README 절차로, 초대 링크 생성과 실기기 참여는 S-04와 Q-04에서 확인한다.
 - 날짜: 2026-12-05
 
 ## 미결 항목
