@@ -41,6 +41,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D29 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
 | D30 | 앱의 기기 토큰은 설치와 서버 주소별로 관리하고, 계약상의 인증 거절에 재등록한다. 오류는 코드별 앱 문구로 안내한다 | Claude·Codex |
 | D31 | 공유 수신은 expo-sharing으로 받고, 앱 번들 ID는 `io.github.gsmin02.vamos`다 | Claude |
+| D32 | 프레임워크 오류에 공통 본문을 쓰고 프로토콜 헤더를 유지한다. JSON 디코딩 실패는 422로 처리한다 | Codex |
 
 ## D1. 공개 저장소 보호
 
@@ -399,6 +400,15 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
   - 다른 iOS 버전의 공유 시트에 `expo-sharing-extension`이 보이면, 공유 확장 Info.plist의 `CFBundleDisplayName`을 앱 이름으로 바꾸는 config plugin을 더한다. 확장 파일은 `expo-sharing`의 dangerous mod가 만드므로 그 뒤에 도는 finalized mod에서 고친다.
   - iOS에서 공유 확장이 본 앱을 열지 못하면 설계서 R3대로 Android를 먼저 시연하고, iOS는 붙여넣기 경로(A-05)로 받는다. `expo-sharing`만의 문제(받은 값 누락 등)면 `expo-share-intent`로 바꾸고 이 항목을 대체하는 결정을 새로 쓴다.
 - 날짜: 2026-12-03
+
+## D32. 프레임워크 오류의 공통 응답
+
+- 결정: FastAPI가 만든 HTTP 오류도 API 계약 3장의 JSON 형식으로 응답한다. 잘못된 메서드는 405와 `Allow` 헤더를 유지하고 본문에 `INVALID_INPUT`을 쓴다. JSON을 디코딩할 때 `UnicodeDecodeError`를 감싼 FastAPI의 400은 본문 검증 실패로 처리해 422 `INVALID_INPUT`을 반환한다. 그 밖의 프레임워크 오류는 HTTP 상태와 프로토콜 헤더를 유지한다.
+- 검증 오류가 여러 개면 처음 식별할 수 있는 최상위 요청 필드를 표시한다. 본문 누락이나 깨진 JSON처럼 필드를 식별할 수 없으면 `null`을 쓴다. 보호 경로에서는 본문을 디코딩할 수 없어도 401 인증 오류가 우선한다.
+- 기기 인증은 ASGI 미들웨어에서 본문 파싱과 라우팅 전에 수행한다. FastAPI 라우터 의존성만 쓰면 깨진 JSON을 인증 전에 거절할 수 있다. 인증에 성공한 요청에서는 `CurrentUserId` 의존성으로 사용자 ID를 받는다. [Starlette ASGI 미들웨어](https://starlette.dev/middleware/#pure-asgi-middleware)
+- 앱 생성 시 오류 미들웨어가 기기 인증 미들웨어를 감싸도록 기기 인증 미들웨어를 먼저 등록한다. 이 순서로 인증 단계에서 발생한 예외에도 공통 오류 응답을 적용한다.
+- 배경과 이유: API 계약은 공통 오류 본문을 정하고 있으며, 프레임워크가 만든 405 등의 코드는 표에 없다. 공통 코드를 추가하는 방법과 기존 코드를 재사용하는 방법을 검토했다. 기존 코드를 재사용하면 앱의 오류 코드 목록을 그대로 유지하면서 HTTP 메서드 같은 프로토콜 정보도 전달할 수 있다. [FastAPI 예외 처리](https://fastapi.tiangolo.com/tutorial/handling-errors/#override-the-httpexception-error-handler)
+- 날짜: 2026-12-04
 
 ## 미결 항목
 
