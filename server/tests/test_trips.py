@@ -1,7 +1,7 @@
 import base64
 import hashlib
 from datetime import datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -305,3 +305,24 @@ def test_get_trip(
     host_response = client.get(path, headers=auth_headers)
     assert host_response.status_code == 200
     assert host_response.json() == detail | {"my_role": "HOST", "members": members}
+
+
+def test_get_trip_requires_membership(client: TestClient, trip_id: str) -> None:
+    outsider_headers, _ = _register_device(client)
+    response = client.get(f"/v1/trips/{trip_id}", headers=outsider_headers)
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "error": {"code": "NOT_A_MEMBER", "message": "여행방 멤버만 볼 수 있어요.", "field": None}
+    }
+
+
+def test_get_missing_trip(client: TestClient, auth_headers: dict[str, str]) -> None:
+    path = f"/v1/trips/{uuid4()}"
+    response = client.get(path, headers=auth_headers)
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"code": "NOT_FOUND", "message": "찾을 수 없어요.", "field": None}
+    }
+    assert client.get(path).status_code == 401
