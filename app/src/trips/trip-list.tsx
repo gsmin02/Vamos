@@ -1,5 +1,5 @@
-import { Link, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { Link, useIsFocused } from 'expo-router';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -19,23 +19,23 @@ type TripListState = { trips: TripSummary[] } | { error: string } | null;
 export function TripList() {
   const [state, setState] = useState<TripListState>(null);
   const [attempt, setAttempt] = useState(0);
+  const focused = useIsFocused();
 
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      listTrips().then(
-        ({ trips }) => {
-          if (active) setState({ trips });
-        },
-        (error: unknown) => {
-          if (active) setState({ error: errorGuidance(error) });
-        },
-      );
-      return () => {
-        active = false;
-      };
-    }, [attempt]),
-  );
+  useEffect(() => {
+    if (!focused) return;
+    let active = true;
+    listTrips().then(
+      ({ trips }) => {
+        if (active) setState({ trips });
+      },
+      (error: unknown) => {
+        if (active) setState({ error: errorGuidance(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [focused, attempt]);
 
   const trips = state && 'trips' in state ? state.trips : [];
 
@@ -82,6 +82,16 @@ export function TripList() {
             </View>
             <Text style={styles.details}>{trip.region_name}</Text>
             {dates ? <Text style={styles.details}>{dates}</Text> : null}
+            {trip.my_role === 'HOST' ? (
+              <Link
+                href={{ pathname: '/trips/[tripId]/invite', params: { tripId: trip.trip_id } }}
+                asChild
+              >
+                <Pressable style={styles.inviteLink}>
+                  <Text style={styles.inviteLabel}>초대 공유</Text>
+                </Pressable>
+              </Link>
+            ) : null}
           </View>
         );
       }}
@@ -110,6 +120,8 @@ const styles = StyleSheet.create({
   cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   name: { flex: 1, fontSize: 18, fontWeight: '700', color: '#182a40' },
   details: { fontSize: 14, color: '#475b72' },
+  inviteLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
+  inviteLabel: { color: '#1456ad', fontSize: 15, fontWeight: '600' },
   badge: {
     overflow: 'hidden',
     borderRadius: 8,

@@ -1,12 +1,17 @@
 import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
-import { Text } from 'react-native';
-
-import { createTrip, listRegions } from '@/api/endpoints';
+import { createTrip, getTrip, listRegions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import type { CreateTripResponse } from '@/api/types';
+import InviteScreen from '@/app/trips/[tripId]/invite';
 import NewTripScreen from '@/app/trips/new';
+import { items } from '@/test-utils/fake-secure-store';
 
-jest.mock('@/api/endpoints', () => ({ createTrip: jest.fn(), listRegions: jest.fn() }));
+jest.mock('@/api/endpoints', () => ({
+  createTrip: jest.fn(),
+  getTrip: jest.fn(),
+  listRegions: jest.fn(),
+}));
+jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 
 const created: CreateTripResponse = {
   trip: {
@@ -26,21 +31,23 @@ const created: CreateTripResponse = {
   invite: {
     token: 'fake-token',
     url: 'https://api.test/i/fake-token',
-    expires_at: '2026-12-31T10:00:00Z',
+    expires_at: '2099-12-31T10:00:00Z',
   },
 };
 
 async function openForm() {
   await renderRouter(
-    { index: () => <Text>목록 화면</Text>, 'trips/new': NewTripScreen },
+    { 'trips/new': NewTripScreen, 'trips/[tripId]/invite': InviteScreen },
     { initialUrl: '/trips/new' },
   );
 }
 
 beforeEach(() => {
   jest.resetAllMocks();
+  items.clear();
   jest.mocked(listRegions).mockResolvedValue({ regions: [{ code: 'BUSAN', name: '부산' }] });
   jest.mocked(createTrip).mockResolvedValue(created);
+  jest.mocked(getTrip).mockResolvedValue(created.trip);
 });
 
 describe('여행방 만들기', () => {
@@ -62,7 +69,11 @@ describe('여행방 만들기', () => {
       end_date: '2026-12-22',
       nickname: '서윤',
     });
-    await waitFor(() => expect(screen).toHavePathname('/'));
+    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(screen).toHavePathname('/trips/trip-1/invite');
+    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+      { url: created.invite.url, expires_at: created.invite.expires_at },
+    ]);
   });
 
   it('지역 이름을 직접 입력하고 날짜를 비운 채 만들 수 있다', async () => {
@@ -82,7 +93,7 @@ describe('여행방 만들기', () => {
       end_date: null,
       nickname: '여행자',
     });
-    await waitFor(() => expect(screen).toHavePathname('/'));
+    await waitFor(() => expect(screen).toHavePathname('/trips/trip-1/invite'));
   });
 
   it('빈 이름, 긴 닉네임, 선택하지 않은 지역과 역순 날짜에 입력란 오류를 표시한다', async () => {

@@ -1,4 +1,4 @@
-import { fireEvent, renderRouter, screen } from 'expo-router/testing-library';
+import { fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
 import { listTrips } from '@/api/endpoints';
@@ -25,7 +25,10 @@ beforeEach(() => jest.resetAllMocks());
 
 describe('여행방 목록', () => {
   it('여행방 카드와 미확인 배지를 보여 주고 만들기 화면을 연다', async () => {
-    jest.mocked(listTrips).mockResolvedValue({ trips: [trip] });
+    jest
+      .mocked(listTrips)
+      .mockResolvedValueOnce({ trips: [trip] })
+      .mockResolvedValueOnce({ trips: [{ ...trip, unresolved_count: 0 }] });
     await renderRouter({ index: HomeScreen, 'trips/new': () => <Text>만들기 화면</Text> });
 
     expect(await screen.findByText('부산 여행')).toBeOnTheScreen();
@@ -34,6 +37,23 @@ describe('여행방 목록', () => {
     expect(screen.getByText('미확인 3')).toBeOnTheScreen();
     await fireEvent.press(screen.getByText('새 여행방'));
     expect(screen).toHavePathname('/trips/new');
+    await testRouter.back();
+    expect(await screen.findByText('미확인 0')).toBeOnTheScreen();
+  });
+
+  it('방장은 목록에서 초대 공유 화면을 다시 열 수 있다', async () => {
+    jest.mocked(listTrips).mockResolvedValue({
+      trips: [trip, { ...trip, trip_id: 'trip-2', name: '다른 여행', my_role: 'MEMBER' }],
+    });
+    await renderRouter({
+      index: HomeScreen,
+      'trips/[tripId]/invite': () => <Text>초대 화면</Text>,
+    });
+
+    expect(await screen.findByText('다른 여행')).toBeOnTheScreen();
+    expect(screen.getAllByText('초대 공유')).toHaveLength(1);
+    await fireEvent.press(screen.getByText('초대 공유'));
+    expect(screen).toHavePathname('/trips/trip-1/invite');
   });
 
   it('조회 실패를 안내하고 다시 시도할 수 있다', async () => {
