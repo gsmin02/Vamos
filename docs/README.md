@@ -38,12 +38,12 @@
 
 ### S-02 공통 오류 형식과 기기 인증 `server`
 
-- [ ] 오류 응답 형식과 오류 코드 전체 정의 (api.md 3장)
-- [ ] 요청 검증 실패를 422 `INVALID_INPUT`으로 변환, 문제 필드를 `field`에 담기 (16.1 입력 검증)
-- [ ] 오류 로그는 코드 중심으로 남기고 토큰·공유 텍스트 원문은 기록하지 않음 (16.1 로그)
-- [ ] 기기 등록: 256비트 토큰 발급, 해시만 저장 — `POST /v1/devices` (FR-014, NFR-007)
-- [ ] 인증: `Authorization: Bearer` 토큰으로 사용자 확인 (NFR-005)
-- [ ] 예외: 토큰 없음·무효 401 `UNAUTHORIZED` (NFR-005)
+- [x] 오류 응답 형식과 오류 코드 전체 정의 (api.md 3장)
+- [x] 요청 검증 실패를 422 `INVALID_INPUT`으로 변환, 문제 필드를 `field`에 담기 (16.1 입력 검증)
+- [x] 오류 로그는 코드 중심으로 남기고 토큰·공유 텍스트 원문은 기록하지 않음 (16.1 로그)
+- [x] 기기 등록: 256비트 토큰 발급, 해시만 저장 — `POST /v1/devices` (FR-014, NFR-007)
+- [x] 인증: `Authorization: Bearer` 토큰으로 사용자 확인 (NFR-005)
+- [x] 예외: 토큰 없음·무효 401 `UNAUTHORIZED` (NFR-005)
 
 ### S-03 여행방 생성·조회 `server`
 
@@ -66,11 +66,11 @@
 
 ### A-01 앱 기반 `app`
 
-- [ ] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
-- [ ] API 타입과 클라이언트: api.md의 모든 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분
-- [ ] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
-- [ ] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
-- [ ] 오류 코드별 안내 문구 (12.4, 15)
+- [x] API 기본 주소 환경 변수 `EXPO_PUBLIC_API_BASE_URL`과 `app/.env.example` (NFR-004)
+- [x] API 타입과 클라이언트: api.md의 JSON 응답 엔드포인트, 오류 형식 해석, PATCH의 생략과 `null` 구분. `GET /i/{invite_token}`의 응답은 브라우저가 여는 HTML 페이지다.
+- [x] 첫 실행 때 기기 등록, 토큰은 기기 보안 저장소에 보관 (FR-014, 16.1)
+- [x] 예외: 401이면 토큰을 지우고 다시 등록 (12.4)
+- [x] 오류 코드별 안내 문구 (12.4, 15)
 
 ### A-02 여행방 화면 `app`
 
@@ -113,12 +113,12 @@
 
 ### R-04 장소 검색 어댑터와 범주 추천 `server`
 
-- [ ] 장소 검색 인터페이스 `PlaceSearchProvider`와 fake 구현 (FR-004, NFR-009)
-- [ ] Kakao Local 키워드 검색: 최대 5개, 여행 지역 사각 범위 또는 지역명 검색어 (FR-004, TC-01)
-- [ ] 예외: 시간 초과·429·5xx는 1회 재시도 후 실패 처리 (NFR-008, TC-13)
-- [ ] 카카오 그룹 코드로 범주 추천 (FR-011, 13.3)
-- [ ] 환경 변수로 구현 선택(`PLACE_SEARCH_PROVIDER`), kakao인데 키가 없으면 기동 실패 (NFR-004)
-- [ ] Kakao Local 쿼터와 캐시 허용 조건 확인, 결정 기록 (NFR-008)
+- [x] 장소 검색 인터페이스 `PlaceSearchProvider`와 fake 구현 (FR-004, NFR-009)
+- [x] Kakao Local 키워드 검색: 최대 5개, 여행 지역 사각 범위 또는 지역명 검색어 (FR-004, TC-01)
+- [x] 예외: 시간 초과·429·5xx는 1회 재시도 후 실패 처리 (NFR-008, TC-13)
+- [x] 카카오 그룹 코드로 범주 추천 (FR-011, 13.3)
+- [x] 환경 변수로 구현 선택(`PLACE_SEARCH_PROVIDER`), kakao인데 키가 없으면 기동 실패 (NFR-004)
+- [x] Kakao Local 쿼터와 캐시 허용 조건 확인, 결정 기록 (NFR-008)
 
 ### S-05 공유 항목 저장 `server`
 
@@ -152,7 +152,10 @@
 
 ### A-04 공유 수신 기술 검증 `app`
 
-- [ ] expo-sharing(`useIncomingShare`)과 expo-share-intent 비교, iOS·Android 개발 빌드에서 출처 3종 수신 확인, 결과를 결정 기록에 남김 (FR-001, R3)
+- [x] expo-sharing과 expo-share-intent를 비교해 expo-sharing을 선택하고, 검증 결과와 실패 시 대응을 결정 기록에 남김 (FR-001, R3)
+- [ ] iOS·Android 실기기에서 출처 3종 수신을 확인하고 R-03용 공유 텍스트 예시 수집 (FR-001, Q-04에서 확인)
+
+iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Android SDK가 없어 Android는 생성된 매니페스트까지 확인했고, 두 플랫폼의 출처 앱 수신과 텍스트 예시 수집은 Q-04로 넘긴다.
 
 ### A-05 붙여넣기 등록과 임시 보관함 `app`
 
