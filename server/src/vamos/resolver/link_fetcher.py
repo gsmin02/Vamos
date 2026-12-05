@@ -50,9 +50,21 @@ _REQUEST_HEADERS = [
     (b"Accept-Encoding", b"identity"),
 ]
 _HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
-# HTML Standard의 인코딩 사전 검사처럼 본문 앞 1024바이트에서 meta의 charset을 찾는다.
+_BYTE_ORDER_MARKS = (
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+)
+# HTML Standard의 인코딩 사전 검사(prescan)처럼 본문 앞 1024바이트에서 meta의 선언을 찾는다.
+# 태그 이름을 읽은 뒤 속성을 '>'까지 하나씩 읽는다. 공백은 ASCII 공백(\t \n \f \r 스페이스)이다.
 _PRESCAN_BYTES = 1024
-_META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+_PRESCAN_TAG = re.compile(rb"<(?:(meta)(?=[\t\n\f\r /])|/?[a-z][^\t\n\f\r >]*)", re.IGNORECASE)
+_PRESCAN_ATTRIBUTE = re.compile(
+    rb"[\t\n\f\r /]*([^\t\n\f\r />][^\t\n\f\r />=]*)[\t\n\f\r ]*"
+    rb"(?:=[\t\n\f\r ]*(\"[^\"]*\"|'[^']*'|[^\t\n\f\r >\"'][^\t\n\f\r >]*|(?=>)))?"
+)
+_PRESCAN_TAG_END = re.compile(rb"[\t\n\f\r /]*>")
+_CONTENT_CHARSET = re.compile(rb"charset[\t\n\f\r ]*=[\t\n\f\r ]*", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -363,11 +375,14 @@ def _is_html(content_type: str | None) -> bool:
 def _decode_html(body: bytes, content_type: str | None) -> str:
     """HTML 본문을 문자열로 바꾼다.
 
-    HTTP 헤더의 charset, 본문 앞 meta의 charset 순서로 인코딩을 정한다(HTML Standard의 인코딩
+    BOM, HTTP 헤더의 charset, 본문 앞 meta의 선언 순서로 인코딩을 정한다(HTML Standard의 인코딩
     판단 순서). 선언이 없거나 쓸 수 없으면 UTF-8로 읽고, UTF-8이 아니면 한국어 페이지로 보고
     CP949로 읽는다.
     """
-    for charset in (_charset_param(content_type), _meta_charset(body)):
+    for mark, encoding in _BYTE_ORDER_MARKS:
+        if body.startswith(mark):
+            return body[len(mark) :].decode(encoding, errors="replace")
+    for charset in (_charset_param(content_type), _prescan_charset(body[:_PRESCAN_BYTES])):
         text = _decode_with(body, charset)
         if text is not None:
             return text
@@ -387,9 +402,79 @@ def _charset_param(content_type: str | None) -> str | None:
     return None
 
 
-def _meta_charset(body: bytes) -> str | None:
-    match = _META_CHARSET.search(body[:_PRESCAN_BYTES])
-    return match.group(1).decode("ascii") if match else None
+def _prescan_charset(head: bytes) -> str | None:
+    """본문 앞부분에서 meta의 인코딩 선언을 찾는다(HTML Standard의 사전 검사).
+
+    주석은 건너뛰고 태그는 속성 단위로 읽으므로, 주석이나 다른 속성 값에 든 'charset'은 선언으로
+    보지 않는다. 태그가 끝나기 전에 바이트가 끝나면 선언이 없는 것으로 본다.
+    """
+    position = 0
+    while (position := head.find(b"<", position)) >= 0:
+        if head.startswith(b"<!--", position):
+            end = head.find(b"-->", position + 2)
+            if end < 0:
+                return None
+            position = end + 3
+        elif tag := _PRESCAN_TAG.match(head, position):
+            read = _prescan_attributes(head, tag.end())
+            if read is None:
+                return None
+            attributes, position = read
+            if tag.group(1) and (charset := _meta_charset(attributes)):
+                return charset
+        elif head.startswith((b"<!", b"</", b"<?"), position):
+            end = head.find(b">", position)
+            if end < 0:
+                return None
+            position = end + 1
+        else:
+            position += 1
+    return None
+
+
+def _prescan_attributes(head: bytes, position: int) -> tuple[dict[bytes, bytes], int] | None:
+    """태그의 속성을 '>'까지 읽고, '>' 다음 위치를 함께 돌려준다.
+
+    이름과 값은 소문자로 바꾸고, 같은 이름이 또 오면 처음 값을 쓴다. 태그가 끝나기 전에 바이트가
+    끝나면 None이다.
+    """
+    attributes: dict[bytes, bytes] = {}
+    while attribute := _PRESCAN_ATTRIBUTE.match(head, position):
+        position = attribute.end()
+        if head.startswith(b"=", position):  # 따옴표가 닫히기 전에 바이트가 끝났다
+            return None
+        name, value = attribute.groups(b"")
+        if value[:1] in (b'"', b"'"):
+            value = value[1:-1]
+        attributes.setdefault(name.lower(), value.lower())
+    end = _PRESCAN_TAG_END.match(head, position)
+    return (attributes, end.end()) if end else None
+
+
+def _meta_charset(attributes: dict[bytes, bytes]) -> str | None:
+    """meta 태그 하나의 인코딩 선언이다.
+
+    charset 속성, 또는 http-equiv가 content-type인 meta의 content 속성 안 charset만 선언이다.
+    """
+    if b"charset" in attributes:
+        label = attributes[b"charset"]
+    elif attributes.get(b"http-equiv") == b"content-type":
+        label = _content_charset(attributes.get(b"content", b""))
+    else:
+        return None
+    return label.strip(b"\t\n\f\r ").decode("latin-1") or None
+
+
+def _content_charset(content: bytes) -> bytes:
+    """content 속성 값(예: text/html; charset=euc-kr)에서 charset 값을 꺼낸다. 없으면 빈 값이다."""
+    match = _CONTENT_CHARSET.search(content)
+    if match is None:
+        return b""
+    value = content[match.end() :]
+    if value[:1] in (b'"', b"'"):
+        label, closed, _ = value[1:].partition(value[:1])
+        return label if closed else b""
+    return re.split(rb"[\t\n\f\r ;]", value, maxsplit=1)[0]
 
 
 def _decode_with(body: bytes, charset: str | None) -> str | None:
@@ -402,7 +487,7 @@ def _decode_with(body: bytes, charset: str | None) -> str | None:
     try:
         codec = codecs.lookup(charset).name
         return body.decode("cp949" if codec == "euc_kr" else codec, errors="replace")
-    except (LookupError, UnicodeError):
+    except (LookupError, ValueError):  # 이름에 NUL이 있으면 ValueError다. UnicodeError도 포함한다
         return None
 
 

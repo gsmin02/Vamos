@@ -213,9 +213,10 @@ def test_keeps_description_out_of_repr() -> None:
         ("text/html; charset=EUC-KR", ""),
         ("text/html", '<meta charset="euc-kr">'),
         ("text/html", '<meta http-equiv="Content-Type" content="text/html; charset=euc-kr">'),
+        ("text/html", '<meta content="text/html; charset=euc-kr" http-equiv="Content-Type">'),
         ("text/html", ""),
     ],
-    ids=["헤더 charset", "meta charset", "meta http-equiv", "선언 없음"],
+    ids=["헤더 charset", "meta charset", "meta http-equiv", "meta http-equiv 뒤", "선언 없음"],
 )
 def test_reads_euc_kr_page(content_type: str, head: str) -> None:
     page = f"<html><head>{head}<title>{KOREAN_TITLE}</title></head></html>".encode("cp949")
@@ -231,11 +232,54 @@ def test_reads_euc_kr_page(content_type: str, head: str) -> None:
         ("text/html", ""),
         ("text/html; charset=idna", ""),
         ("text/html", '<meta charset="base64">'),
+        ("text/html", '<meta charset="utf-8\x00">'),
     ],
-    ids=["선언 없음", "헤더의 쓸 수 없는 charset", "meta의 쓸 수 없는 charset"],
+    ids=[
+        "선언 없음",
+        "헤더의 쓸 수 없는 charset",
+        "meta의 쓸 수 없는 charset",
+        "meta charset의 NUL",
+    ],
 )
 def test_reads_utf8_page_without_usable_charset(content_type: str, head: str) -> None:
     page = html_page(f"{head}<title>{KOREAN_TITLE}</title>")
+
+    metadata = fetch_page(http_response(page, content_type=content_type))
+
+    assert metadata.title == KOREAN_TITLE
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        '<meta name="description" content="charset=euc-kr 문서를 UTF-8로 옮기는 법">',
+        '<meta name="description" content="<meta charset=euc-kr> 태그 설명">',
+        '<!-- <meta charset="euc-kr"> -->',
+    ],
+    ids=["다른 meta의 설명", "속성 값 속 meta 태그", "주석 속 meta 태그"],
+)
+def test_reads_only_charset_declaration(head: str) -> None:
+    # 인코딩 선언은 meta의 charset 속성과 http-equiv="content-type"인 meta의 content뿐이다
+    # (HTML Standard의 사전 검사). 그 앞에 'charset'이 든 다른 글이 있어도 실제 선언을 따른다.
+    page = html_page(f'{head}<meta charset="utf-8"><title>{KOREAN_TITLE}</title>')
+
+    metadata = fetch_page(http_response(page, content_type="text/html"))
+
+    assert metadata.title == KOREAN_TITLE
+
+
+@pytest.mark.parametrize(
+    ("encoding", "content_type"),
+    [
+        ("utf-8", "text/html; charset=euc-kr"),
+        ("utf-16-le", "text/html"),
+        ("utf-16-be", "text/html"),
+    ],
+    ids=["UTF-8 BOM과 다른 헤더 charset", "UTF-16LE BOM", "UTF-16BE BOM"],
+)
+def test_reads_encoding_from_byte_order_mark(encoding: str, content_type: str) -> None:
+    # BOM은 HTTP 헤더의 charset과 meta 선언보다 먼저 본다(HTML Standard).
+    page = f"﻿<html><head><title>{KOREAN_TITLE}</title></head></html>".encode(encoding)
 
     metadata = fetch_page(http_response(page, content_type=content_type))
 
