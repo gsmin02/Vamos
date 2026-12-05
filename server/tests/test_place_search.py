@@ -1,10 +1,13 @@
+import logging
 from pathlib import Path
+from urllib.parse import unquote_plus
 
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from vamos.adapters import place_search_lifespan
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import (
@@ -100,6 +103,38 @@ KAKAO_DOCUMENT = {
     "category_group_code": "CE7",
     "place_url": "https://place.map.kakao.com/12345678",
 }
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_kakao_request_log_omits_private_values(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    query = "비공개 검색어"
+    key = "private-test-key"
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.params["query"] == query
+        assert request.url.params["rect"] == "128.75,34.88,129.35,35.4"
+        assert request.headers["Authorization"] == f"KakaoAK {key}"
+        return httpx2.Response(status, json={"documents": []})
+
+    with (
+        caplog.at_level(logging.INFO, logger="httpx2"),
+        httpx2.Client(transport=httpx2.MockTransport(respond)) as client,
+    ):
+        provider = KakaoLocalPlaceSearchProvider(SecretStr(key), client)
+        if status == 200:
+            assert provider.search(query, BUSAN) == []
+        else:
+            with pytest.raises(PlaceSearchError, match="Kakao Local request failed"):
+                provider.search(query, BUSAN)
+
+    log = unquote_plus(caplog.text)
+    assert "GET https://dapi.kakao.com/v2/local/search/keyword.json " in log
+    assert f" {status} " in log
+    assert query not in log
+    assert "128.75,34.88,129.35,35.4" not in log
+    assert key not in log
 
 
 def test_kakao_queries_rect_and_keeps_at_most_five_results() -> None:
@@ -240,6 +275,28 @@ def test_app_starts_with_kakao_when_configured(place_search_env: pytest.MonkeyPa
     app = create_app()
     with TestClient(app):
         assert isinstance(app.state.place_search_provider, KakaoLocalPlaceSearchProvider)
+
+
+def test_app_opens_and_closes_one_kakao_client(
+    place_search_env: pytest.MonkeyPatch,
+) -> None:
+    client = httpx2.Client()
+    timeouts: list[float] = []
+
+    def make_client(*, timeout: float) -> httpx2.Client:
+        timeouts.append(timeout)
+        return client
+
+    place_search_env.setenv("PLACE_SEARCH_PROVIDER", "kakao")
+    place_search_env.setenv("KAKAO_REST_API_KEY", "test-key")
+    place_search_env.setattr(place_search_lifespan, "Client", make_client)
+
+    with TestClient(create_app()) as api:
+        assert api.get("/health").status_code == 200
+        assert not client.is_closed
+        assert timeouts == [1.0]
+
+    assert client.is_closed
 
 
 @pytest.mark.parametrize("key", [None, "", "  "])

@@ -1,11 +1,23 @@
 """Kakao Local API의 키워드 장소 검색."""
 
+import logging
+
 import httpx2
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from vamos.adapters.place_search import MAX_RESULTS, PlaceSearchError, PlaceSuggestion, SearchRegion
 
 _KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
+
+
+def _strip_keyword_query(record: logging.LogRecord) -> bool:
+    # httpx2 passes the request URL as the second argument of its request log.
+    args = record.args
+    if isinstance(args, tuple) and len(args) >= 2:
+        url = args[1]
+        if isinstance(url, httpx2.URL) and str(url.copy_with(query=None)) == _KEYWORD_URL:
+            record.args = (args[0], _KEYWORD_URL, *args[2:])
+    return True
 
 
 class _KakaoDocument(BaseModel):
@@ -39,6 +51,7 @@ class KakaoLocalPlaceSearchProvider:
     def __init__(self, api_key: SecretStr, client: httpx2.Client) -> None:
         self._api_key = api_key
         self._client = client
+        logging.getLogger("httpx2").addFilter(_strip_keyword_query)
 
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         params = {"query": query, "size": str(MAX_RESULTS)}
