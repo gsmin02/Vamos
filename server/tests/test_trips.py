@@ -174,6 +174,19 @@ def test_trip_optional_and_equal_dates(
     assert trip["end_date"] == end_date
 
 
+@pytest.mark.parametrize("field", ["start_date", "end_date"])
+def test_trip_date_strips_whitespace(
+    client: TestClient, auth_headers: dict[str, str], trip_payload: dict[str, str], field: str
+) -> None:
+    response = client.post(
+        "/v1/trips", headers=auth_headers, json=trip_payload | {field: " 2026-12-20 "}
+    )
+
+    assert response.status_code == 201
+    trip = response.json()["trip"]
+    assert trip[field] == "2026-12-20"
+
+
 def _register_device(client: TestClient) -> tuple[dict[str, str], UUID]:
     response = client.post("/v1/devices")
     assert response.status_code == 201

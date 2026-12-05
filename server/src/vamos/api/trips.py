@@ -24,7 +24,10 @@ router.include_router(regions.router)
 
 
 def _require_date_string(value: object) -> object:
-    if not isinstance(value, str) or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+    if not isinstance(value, str):
+        raise ValueError("Expected a YYYY-MM-DD date")
+    value = value.strip()
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
         raise ValueError("Expected a YYYY-MM-DD date")
     return value
 
