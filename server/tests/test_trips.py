@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from vamos.adapters.place_search import Rect
 from vamos.core.regions import REGIONS
 from vamos.repositories.models import (
     Candidate,
@@ -22,6 +23,33 @@ from vamos.repositories.models import (
     TripMember,
 )
 
+# D34: 시·도 17곳 뒤에 관광 도시 6곳을 표시한다.
+EXPECTED_REGIONS = [
+    ("SEOUL", "서울"),
+    ("BUSAN", "부산"),
+    ("DAEGU", "대구"),
+    ("INCHEON", "인천"),
+    ("GWANGJU", "광주"),
+    ("DAEJEON", "대전"),
+    ("ULSAN", "울산"),
+    ("SEJONG", "세종"),
+    ("GYEONGGI", "경기"),
+    ("GANGWON", "강원"),
+    ("CHUNGBUK", "충북"),
+    ("CHUNGNAM", "충남"),
+    ("JEONBUK", "전북"),
+    ("JEONNAM", "전남"),
+    ("GYEONGBUK", "경북"),
+    ("GYEONGNAM", "경남"),
+    ("JEJU", "제주"),
+    ("GANGNEUNG", "강릉"),
+    ("GYEONGJU", "경주"),
+    ("SOKCHO", "속초"),
+    ("YEOSU", "여수"),
+    ("JEONJU", "전주"),
+    ("TONGYEONG", "통영"),
+]
+
 
 def test_regions(client: TestClient, auth_headers: dict[str, str]) -> None:
     assert client.get("/v1/regions").status_code == 401
@@ -29,14 +57,30 @@ def test_regions(client: TestClient, auth_headers: dict[str, str]) -> None:
 
     assert response.status_code == 200
     assert response.json() == {
-        "regions": [{"code": code, "name": region.name} for code, region in REGIONS.items()]
+        "regions": [{"code": code, "name": name} for code, name in EXPECTED_REGIONS]
     }
-    assert len(REGIONS) == 23
-    busan = REGIONS["BUSAN"]
-    assert busan.name == "부산"
-    assert busan.rect is not None
-    assert busan.rect.min_lng < 129.0756 < busan.rect.max_lng
-    assert busan.rect.min_lat < 35.1796 < busan.rect.max_lat
+
+
+def test_region_search_rects() -> None:
+    assert len(EXPECTED_REGIONS) == 23
+    assert [(code, region.name) for code, region in REGIONS.items()] == EXPECTED_REGIONS
+    for code, region in REGIONS.items():
+        rect = region.rect
+        assert rect is not None, code
+        assert 124 <= rect.min_lng < rect.max_lng <= 132, code
+        assert 33 <= rect.min_lat < rect.max_lat <= 39, code
+
+    busan = REGIONS["BUSAN"].rect
+    assert busan is not None
+    assert busan.min_lng < 129.0756 < busan.max_lng
+    assert busan.min_lat < 35.1796 < busan.max_lat
+
+    # D34: 대구 검색 범위는 2023년 편입한 군위군을 포함한다.
+    daegu = REGIONS["DAEGU"].rect
+    assert daegu == Rect(128.35, 35.60, 128.90, 36.32)
+    assert daegu is not None
+    assert daegu.min_lng < 128.5729 < daegu.max_lng
+    assert daegu.min_lat < 36.2428 < daegu.max_lat
 
 
 def test_create_trip(
