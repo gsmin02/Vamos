@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from vamos.core.regions import REGIONS
@@ -74,3 +75,89 @@ def test_create_trip(
         "unresolved_count": 0,
         "created_at": trip["created_at"],
     }
+
+
+@pytest.mark.parametrize(
+    ("field", "length", "expected_status"),
+    [
+        ("name", 0, 422),
+        ("name", 1, 201),
+        ("name", 30, 201),
+        ("name", 31, 422),
+        ("region_name", 0, 422),
+        ("region_name", 1, 201),
+        ("region_name", 30, 201),
+        ("region_name", 31, 422),
+        ("nickname", 1, 422),
+        ("nickname", 2, 201),
+        ("nickname", 12, 201),
+        ("nickname", 13, 422),
+    ],
+)
+def test_trip_text_boundaries(
+    client: TestClient, auth_headers: dict[str, str], field: str, length: int, expected_status: int
+) -> None:
+    payload = {"name": "부산 여행", "region_name": "부산", "nickname": "서윤"}
+    value = "가" * length
+    payload[field] = f" {value} "
+    response = client.post("/v1/trips", headers=auth_headers, json=payload)
+
+    assert response.status_code == expected_status
+    if expected_status == 422:
+        error = response.json()["error"]
+        assert (error["code"], error["field"]) == ("INVALID_INPUT", field)
+    else:
+        trip = response.json()["trip"]
+        saved = trip["members"][0] if field == "nickname" else trip
+        assert saved[field] == value
+        assert trip["region_code"] is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field"),
+    [
+        ({"start_date": "2026-12-20", "end_date": "2026-12-19"}, "end_date"),
+        ({"start_date": "2026-02-30"}, "start_date"),
+        ({"start_date": 0}, "start_date"),
+        ({"region_code": "UNKNOWN"}, "region_code"),
+        ({"name": "a\x00b"}, "name"),
+    ],
+)
+def test_invalid_trip_does_not_write(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_payload: dict[str, str],
+    db_session: Session,
+    overrides: dict[str, str | int],
+    field: str,
+) -> None:
+    response = client.post("/v1/trips", headers=auth_headers, json=trip_payload | overrides)
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert (error["code"], error["field"]) == ("INVALID_INPUT", field)
+    assert db_session.scalar(select(Trip.id)) is None
+
+
+@pytest.mark.parametrize(
+    "start_date",
+    [None, "2026-12-19", "2026-12-20"],
+)
+def test_trip_optional_and_equal_dates(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_payload: dict[str, str],
+    start_date: str | None,
+) -> None:
+    end_date = "2026-12-20"
+    response = client.post(
+        "/v1/trips",
+        headers=auth_headers,
+        json=trip_payload | {"region_code": None, "start_date": start_date, "end_date": end_date},
+    )
+
+    assert response.status_code == 201
+    trip = response.json()["trip"]
+    assert trip["region_code"] is None
+    assert trip["start_date"] == start_date
+    assert trip["end_date"] == end_date
