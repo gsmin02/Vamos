@@ -31,6 +31,9 @@ import httpcore2
 import httpx2
 
 MAX_TITLE_LENGTH = 200  # Share.meta_title(api.md 6.7)
+# Share.meta_title(PostgreSQL)에 넣을 수 없는 글자. PostgreSQL 문자열은 NUL을 담지 못하고,
+# 짝 없는 서로게이트는 UTF-8로 바꿀 수 없다.
+_UNSTORABLE_CHARACTERS = re.compile("[\x00\ud800-\udfff]")
 
 Resolver = Callable[[str, int], list[str]]
 """호스트 이름과 포트를 받아 IP 주소 목록을 돌려주는 DNS 해석기."""
@@ -71,7 +74,8 @@ _CONTENT_CHARSET = re.compile(rb"charset[\t\n\f\r ]*=[\t\n\f\r ]*", re.IGNORECAS
 class LinkMetadata:
     """링크의 공개 메타데이터.
 
-    title은 og:title, 없으면 title 태그이고 200자까지다. Share.meta_title로 저장한다.
+    title은 og:title, 없으면 title 태그이고 200자까지다. Share.meta_title로 저장하므로 NUL과 짝 없는
+    서로게이트는 U+FFFD로 바꾼다.
     description은 og:description이다. 단서 추출에만 쓰고 DB와 캐시에 저장하지 않는다
     (NFR-007, D26). 로그에도 남지 않도록 repr에서 뺀다.
     """
@@ -497,9 +501,18 @@ def _parse_metadata(html: str) -> LinkMetadata:
     parser.close()
     title = parser.og_title or parser.title
     return LinkMetadata(
-        title=title[:MAX_TITLE_LENGTH] if title else None,
+        title=_storable_title(title) if title else None,
         description=parser.og_description,
     )
+
+
+def _storable_title(title: str) -> str:
+    """Share.meta_title에 저장할 수 있는 제목이다.
+
+    NUL과 짝 없는 서로게이트를 U+FFFD로 바꾸고 200자까지 자른다. HTML 파서도 제목과 속성 값의
+    NUL을 U+FFFD로 바꾼다.
+    """
+    return _UNSTORABLE_CHARACTERS.sub("�", title)[:MAX_TITLE_LENGTH]
 
 
 class _MetaParser(HTMLParser):

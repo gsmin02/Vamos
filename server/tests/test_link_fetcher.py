@@ -199,6 +199,44 @@ def test_cuts_title_to_200_characters() -> None:
     assert fetch_page(http_response(page)).title == "가" * 200
 
 
+@pytest.mark.parametrize(
+    ("page", "content_type"),
+    [
+        (html_page("<title>○○커피\x00해운대점</title>"), "text/html; charset=utf-8"),
+        (
+            html_page('<meta property="og:title" content="○○커피\x00해운대점">'),
+            "text/html; charset=utf-8",
+        ),
+        (
+            "<html><head><title>○○커피\ud800해운대점</title></head></html>".encode("utf-7"),
+            "text/html; charset=utf-7",
+        ),
+    ],
+    ids=["title 태그의 NUL", "og:title의 NUL", "짝 없는 서로게이트"],
+)
+def test_replaces_characters_that_cannot_be_stored_in_title(page: bytes, content_type: str) -> None:
+    # PostgreSQL 문자열은 NUL을 담지 못하고, 짝 없는 서로게이트는 UTF-8로 바꿀 수 없다.
+    # HTML 파서가 제목의 NUL을 바꾸듯 U+FFFD로 바꾼다.
+    metadata = fetch_page(http_response(page, content_type=content_type))
+
+    assert metadata.title == "○○커피�해운대점"
+
+
+def test_title_is_utf8_text_that_fits_meta_title() -> None:
+    # Share.meta_title은 PostgreSQL의 200자 이하 문자열이다(api.md 6.7).
+    title = "\x00가\ud800 " * 100
+    page = f'<html><head><meta property="og:title" content="{title}"></head></html>'
+
+    metadata = fetch_page(
+        http_response(page.encode("utf-7"), content_type="text/html; charset=utf-7")
+    )
+
+    assert metadata.title is not None
+    assert len(metadata.title) <= 200
+    assert "\x00" not in metadata.title
+    assert metadata.title.encode("utf-8").decode("utf-8") == metadata.title
+
+
 def test_keeps_description_out_of_repr() -> None:
     # 설명은 단서 추출에만 쓰고 저장하지 않는다(NFR-007). 로그로도 남지 않게 repr에서 뺀다.
     metadata = LinkMetadata(title="○○커피", description="게시물 설명 원문")
