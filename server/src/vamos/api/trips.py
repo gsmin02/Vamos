@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from vamos.api import regions
 from vamos.core.auth import CurrentUserId
 from vamos.core.config import Settings
+from vamos.repositories import trip_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import Role, Trip, TripMember
 from vamos.services import trip_service
@@ -86,6 +87,17 @@ class TripCreated(BaseModel):
     invite: Invite
 
 
+class TripSummary(TripFields):
+    my_role: Role
+    member_count: int
+    candidate_count: int
+    unresolved_count: int
+
+
+class TripList(BaseModel):
+    trips: list[TripSummary]
+
+
 def _trip_detail(
     trip: Trip,
     role: Role,
@@ -128,4 +140,25 @@ def create_trip(
     return TripCreated(
         trip=_trip_detail(trip, host.role, [host], 0, 0, 0),
         invite=Invite(token=token, url=f"{base_url}/i/{token}", expires_at=trip.invite_expires_at),
+    )
+
+
+@router.get("/trips", tags=["trips"])
+def list_trips(user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]) -> TripList:
+    return TripList(
+        trips=[
+            TripSummary(
+                id=trip.id,
+                name=trip.name,
+                region_name=trip.region_name,
+                start_date=trip.start_date,
+                end_date=trip.end_date,
+                created_at=trip.created_at,
+                my_role=role,
+                member_count=members,
+                candidate_count=candidates,
+                unresolved_count=unresolved,
+            )
+            for trip, role, members, candidates, unresolved in trip_repo.list_trips(db, user_id)
+        ]
     )

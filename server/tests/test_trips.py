@@ -9,7 +9,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from vamos.core.regions import REGIONS
-from vamos.repositories.models import Role, Trip, TripMember
+from vamos.repositories.models import (
+    Candidate,
+    CandidateStatus,
+    Place,
+    Provider,
+    Role,
+    SharedItem,
+    ShareStatus,
+    SourceType,
+    Trip,
+    TripMember,
+)
 
 
 def test_regions(client: TestClient, auth_headers: dict[str, str]) -> None:
@@ -161,3 +172,100 @@ def test_trip_optional_and_equal_dates(
     assert trip["region_code"] is None
     assert trip["start_date"] == start_date
     assert trip["end_date"] == end_date
+
+
+def _register_device(client: TestClient) -> tuple[dict[str, str], UUID]:
+    response = client.post("/v1/devices")
+    assert response.status_code == 201
+    device = response.json()
+    return {"Authorization": f"Bearer {device['device_token']}"}, UUID(device["user_id"])
+
+
+@pytest.fixture
+def trip_with_activity(
+    client: TestClient, db_session: Session, trip_id: str
+) -> tuple[Trip, dict[str, str]]:
+    member_headers, member_id = _register_device(client)
+    trip = db_session.get(Trip, UUID(trip_id))
+    assert trip is not None
+    db_session.add(
+        TripMember(trip_id=trip.id, user_id=member_id, nickname="일행", role=Role.MEMBER)
+    )
+    places = [
+        Place(
+            provider=Provider.KAKAO,
+            provider_place_id=str(index),
+            name=f"장소 {index}",
+            lat=35.17,
+            lng=129.07,
+        )
+        for index in range(2)
+    ]
+    db_session.add_all(places)
+    db_session.flush()
+    active = Candidate(
+        trip_id=trip.id, place_id=places[0].id, added_by=trip.host_user_id, categories=["FOOD"]
+    )
+    confirmed = Candidate(
+        trip_id=trip.id,
+        place_id=places[1].id,
+        added_by=trip.host_user_id,
+        categories=["SIGHT"],
+        status=CandidateStatus.CONFIRMED,
+        confirmed_by=trip.host_user_id,
+        confirmed_at=trip.created_at,
+    )
+    db_session.add_all([active, confirmed])
+    db_session.flush()
+    db_session.add_all(
+        SharedItem(
+            trip_id=trip.id,
+            shared_by=member_id,
+            source_type=SourceType.OTHER,
+            status=share_status,
+            candidate_id=confirmed.id if share_status == ShareStatus.CONFIRMED else None,
+        )
+        for share_status in ShareStatus
+    )
+    db_session.commit()
+    return trip, member_headers
+
+
+def test_list_trips(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_payload: dict[str, str],
+    trip_with_activity: tuple[Trip, dict[str, str]],
+) -> None:
+    trip, member_headers = trip_with_activity
+    assert client.get("/v1/trips", headers=member_headers).json()["trips"][0]["my_role"] == "MEMBER"
+
+    other_headers, _ = _register_device(client)
+    assert client.get("/v1/trips", headers=other_headers).json() == {"trips": []}
+    hidden = client.post("/v1/trips", headers=other_headers, json=trip_payload)
+    assert hidden.status_code == 201
+    newer = client.post(
+        "/v1/trips", headers=auth_headers, json=trip_payload | {"name": "다음 여행"}
+    )
+    assert newer.status_code == 201
+    response = client.get("/v1/trips", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert [item["trip_id"] for item in response.json()["trips"]] == [
+        newer.json()["trip"]["trip_id"],
+        str(trip.id),
+    ]
+    first, second = response.json()["trips"]
+    assert (first["member_count"], first["candidate_count"], first["unresolved_count"]) == (1, 0, 0)
+    assert second == {
+        "trip_id": str(trip.id),
+        "name": trip.name,
+        "region_name": trip.region_name,
+        "start_date": None,
+        "end_date": None,
+        "my_role": "HOST",
+        "member_count": 2,
+        "candidate_count": 2,
+        "unresolved_count": 3,
+        "created_at": datetime.isoformat(trip.created_at).replace("+00:00", "Z"),
+    }
