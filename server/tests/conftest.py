@@ -89,3 +89,15 @@ def auth_headers(client: TestClient) -> dict[str, str]:
     response = client.post("/v1/devices")
     assert response.status_code == 201
     return {"Authorization": f"Bearer {response.json()['device_token']}"}
+
+
+@pytest.fixture
+def trip_payload() -> dict[str, str]:
+    return {"name": "부산 여행", "region_code": "BUSAN", "region_name": "부산", "nickname": "서윤"}
+
+
+@pytest.fixture
+def trip_id(client: TestClient, auth_headers: dict[str, str], trip_payload: dict[str, str]) -> str:
+    response = client.post("/v1/trips", json=trip_payload, headers=auth_headers)
+    assert response.status_code == 201
+    return str(response.json()["trip"]["trip_id"])
