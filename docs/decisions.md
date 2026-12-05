@@ -40,7 +40,8 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D28 | 링크 검사는 RFC 문법을 따르고, 정규화는 같은 링크임이 확실한 변환과 추적 파라미터 제거만 한다 | Claude |
 | D29 | DB는 psycopg 3과 동기 SQLAlchemy로 쓰고, 스키마는 SQLite와 PostgreSQL에 같이 적용하는 Alembic 마이그레이션으로 관리한다 | Claude |
 | D30 | 앱의 기기 토큰은 설치와 서버 주소별로 관리하고, 계약상의 인증 거절에 재등록한다. 오류는 코드별 앱 문구로 안내한다 | Claude·Codex |
-| D31 | 프레임워크 오류에 공통 본문을 쓰고 프로토콜 헤더를 유지한다. JSON 디코딩 실패는 422로 처리한다 | Codex |
+| D31 | 공유 수신은 expo-sharing으로 받고, 앱 번들 ID는 `io.github.gsmin02.vamos`다 | Claude |
+| D32 | 프레임워크 오류에 공통 본문을 쓰고 프로토콜 헤더를 유지한다. JSON 디코딩 실패는 422로 처리한다 | Codex |
 
 ## D1. 공개 저장소 보호
 
@@ -363,7 +364,44 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 스크린샷: Expo의 multipart 인코더에 파일명·MIME 타입·바이트를 제공하는 `File` 또는 이름이 있는 `Blob`을 넘긴다.
 - 초대 안내: 앱 API 클라이언트는 JSON 응답을 처리한다. `GET /i/{invite_token}`의 HTML 응답은 브라우저가 연다.
 
-## D31. 프레임워크 오류의 공통 응답
+## D31. 공유 수신 라이브러리와 앱 번들 ID
+
+- 결정: 공유 메뉴 수신은 Expo 공식 `expo-sharing`의 공유 수신 기능으로 한다. Android는 `text/plain` 공유(SEND)를 받고, iOS 공유 확장은 텍스트와 링크 1개를 받는다. iOS 번들 ID와 Android 패키지 이름은 `io.github.gsmin02.vamos`이고, App Group은 `group.io.github.gsmin02.vamos`다.
+- 배경: 설계서 9.4는 `expo-sharing`을 제안하고 커뮤니티 패키지 `expo-share-intent`를 대안으로 두었다. 둘 다 개발 빌드가 필요하다. iOS는 공유 확장이 본 앱을 여는 방식이라 기기에서 확인해야 한다(R3). `expo-sharing`의 iOS 설정에는 번들 ID가 있어야 하고, 공유 확장은 App Group으로 받은 값을 본 앱에 넘긴다.
+- 고려한 선택지: (a) `expo-sharing` 58.0.24 (b) `expo-share-intent` 9.0.0(SDK 58용). 두 패키지의 코드와 문서를 비교한 결과는 다음과 같다.
+
+| 비교 항목 | expo-sharing | expo-share-intent |
+|---|---|---|
+| 관리 | Expo 공식. SDK와 같이 배포된다 | 개인이 관리하는 커뮤니티 패키지. SDK마다 새 주 버전을 낸다 |
+| 안정성 | 공유 수신 함수가 실험적 기능(`@experimental`)이다 | 실험적 기능 표시가 없다 |
+| iOS에서 본 앱을 여는 방식 | 공유 확장이 응답자 체인(responder chain)으로 앱 URL을 연다. Apple이 공식 지원하지 않는다 | 같다 |
+| Expo Router 연결 | 두 플랫폼 모두 `vamos://expo-sharing` 주소로 앱을 연다. `+native-intent.ts`가 이 주소를 공유 화면으로 보내고, 그 화면이 받은 값을 읽는다 | 레이아웃(`_layout.tsx`)에서 받은 값을 처리하라고 안내한다. 여러 화면에서 쓰려면 최상위에 `ShareIntentProvider`를 둔다 |
+| iOS 공유 확장 표시 이름 | 옵션이 없다. 확장의 `CFBundleDisplayName`은 타깃 이름(`expo-sharing-extension`)이다 | `iosShareExtensionName` 옵션이 있다 |
+| 받은 값 | `value`, `shareType`(text, url 등), `mimeType`의 목록 | `text`, `webUrl`(텍스트에서 뽑은 링크), `meta.title` |
+
+- 이유: iOS에서 본 앱을 여는 방식이 같아서 R3 위험은 어느 쪽이든 같다. 그렇다면 SDK와 함께 갱신되는 공식 모듈이 업그레이드 위험이 작다. `expo-sharing`은 루트 레이아웃을 고치지 않고 S5 화면과 `+native-intent.ts`만으로 연결된다. 화면 단위가 `_layout.tsx`를 고치지 않는 규칙(plan.md 3.3)과도 맞다. 링크는 서버가 `text`에서 찾으므로(api.md 7.10) `webUrl`이 없어도 된다. 표시 이름 옵션은 없지만, iOS 26.5 시뮬레이터의 공유 시트는 확장 이름 대신 본 앱 이름(바모스)과 아이콘을 보여 줬다(검증 표). 그래서 확장 이름을 바꾸는 설정은 두지 않는다. 번들 ID는 소유한 도메인이 없어 GitHub 계정 네임스페이스(`io.github.{계정}`)를 역도메인으로 쓴다. 계정 이름은 저장소 주소에 이미 공개돼 있다.
+- 검증: 기기 없이 확인한 것과 확인하지 못한 것은 다음과 같다.
+
+| 확인 항목 | 방법 | 결과 |
+|---|---|---|
+| Android 메인 화면에 SEND·`text/plain` 인텐트 필터가 생긴다 | `npx expo prebuild`로 만든 AndroidManifest, Jest(`npx expo config --type introspect`) | 확인 |
+| Android에서 보낸 URL·텍스트를 본 앱이 받는다 | 에뮬레이터에서 `adb`로 보내고 `getSharedPayloads()`의 `value`와 대조 | 미확인. 작업 환경에 Android SDK와 에뮬레이터가 없다 |
+| iOS 본 앱의 App Group과 iOS 확장에 전달하는 플러그인 입력(텍스트, 링크 1개) | Jest(`npx expo config --type introspect`)로 본 앱의 entitlements·Info.plist와 `expo-sharing` 플러그인 옵션 확인 | 확인 |
+| iOS 공유 확장 타깃이 생기고 수신 규칙(텍스트, 링크 1개)과 본 앱과 같은 App Group이 설정된다 | prebuild로 만든 Xcode 프로젝트와 확장의 Info.plist·entitlements 확인 | 확인 |
+| iOS 시뮬레이터의 Safari 공유 시트에 바모스가 보이고, 고르면 본 앱이 열려 링크를 받는다 | iOS 26.5 시뮬레이터, Release 빌드, XCUITest. 받은 값을 보여 주는 확인용 임시 화면과 UI 테스트는 커밋하지 않았다 | 확인. 공유 시트에는 확장 이름(`expo-sharing-extension`)이 아니라 본 앱 이름(바모스)과 아이콘이 보였다. 본 앱이 열리고 `getSharedPayloads()`가 `url` 1건(`https://example.com/`)을 돌려줬다 |
+| iOS 26.5가 아닌 버전에서 공유 시트에 보이는 이름 | 배포 대상은 iOS 16.4 이상이다 | 미확인. 작업 환경에 iOS 26.5 런타임만 있다 |
+| 출처 3종(인스타그램, 네이버 블로그, 카카오맵 또는 네이버 지도)을 iOS·Android 개발 빌드에서 받는다 | 실기기 | 미확인. 실기기가 없다. 시뮬레이터에는 출처 앱을 설치할 수 없고, 작업 환경에 Android SDK가 없다 |
+| 받은 공유 텍스트 예시를 R-03 테스트 자료로 남긴다 | 위 수신 확인 때 함께 | 미확인 |
+
+- 적용
+  - 설정 테스트는 Expo introspection으로 플러그인 입력과 본 앱 설정을 검사한다. iOS 공유 확장 타깃·수신 규칙·App Group은 prebuild로 생성한 파일에서 확인한다.
+  - A-06은 `vamos://expo-sharing`을 S5(`share.tsx`)로 보내는 `+native-intent.ts`를 만들고, 받은 값은 `getSharedPayloads()`로 읽는다. `useIncomingShare()`는 받은 링크마다 기기에서 GET 요청을 보내 내용을 확인하는데, 링크 조회는 서버(R-02)가 맡는다.
+  - Q-04(실기기 E2E)에서 루트 README의 "공유 수신 확인" 절차로 Android 에뮬레이터 수신값을 대조하고, iOS·Android 실기기의 출처 3종 수신을 확인한다. 받은 텍스트 예시에서 개인 정보를 제거해 R-03 테스트 자료로 남긴다. 기능 목록의 수신 항목은 두 플랫폼의 실기기 결과와 예시를 연결한 뒤 체크한다.
+  - 다른 iOS 버전의 공유 시트에 `expo-sharing-extension`이 보이면, 공유 확장 Info.plist의 `CFBundleDisplayName`을 앱 이름으로 바꾸는 config plugin을 더한다. 확장 파일은 `expo-sharing`의 dangerous mod가 만드므로 그 뒤에 도는 finalized mod에서 고친다.
+  - iOS에서 공유 확장이 본 앱을 열지 못하면 설계서 R3대로 Android를 먼저 시연하고, iOS는 붙여넣기 경로(A-05)로 받는다. `expo-sharing`만의 문제(받은 값 누락 등)면 `expo-share-intent`로 바꾸고 이 항목을 대체하는 결정을 새로 쓴다.
+- 날짜: 2026-12-03
+
+## D32. 프레임워크 오류의 공통 응답
 
 - 결정: FastAPI가 만든 HTTP 오류도 API 계약 3장의 JSON 형식으로 응답한다. 잘못된 메서드는 405와 `Allow` 헤더를 유지하고 본문에 `INVALID_INPUT`을 쓴다. JSON을 디코딩할 때 `UnicodeDecodeError`를 감싼 FastAPI의 400은 본문 검증 실패로 처리해 422 `INVALID_INPUT`을 반환한다. 그 밖의 프레임워크 오류는 HTTP 상태와 프로토콜 헤더를 유지한다.
 - 검증 오류가 여러 개면 처음 식별할 수 있는 최상위 요청 필드를 표시한다. 본문 누락이나 깨진 JSON처럼 필드를 식별할 수 없으면 `null`을 쓴다. 보호 경로에서는 본문을 디코딩할 수 없어도 401 인증 오류가 우선한다.
@@ -378,7 +416,6 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 
 | 항목 | 정할 단위 |
 |---|---|
-| 공유 수신 라이브러리(expo-sharing의 `useIncomingShare` 또는 expo-share-intent)와 앱 번들 ID | A-04 |
 | 개발용 HTTPS 주소와 배포 방식 | O-01 |
 | Kakao Local 쿼터와 캐시 허용 조건 | R-04, Q-01 |
 | 지도 보기 방식(지도 SDK 또는 지도 앱 연결) | X-05 |

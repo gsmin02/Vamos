@@ -152,7 +152,10 @@
 
 ### A-04 공유 수신 기술 검증 `app`
 
-- [ ] expo-sharing(`useIncomingShare`)과 expo-share-intent 비교, iOS·Android 개발 빌드에서 출처 3종 수신 확인, 결과를 결정 기록에 남김 (FR-001, R3)
+- [x] expo-sharing과 expo-share-intent를 비교해 expo-sharing을 선택하고, 검증 결과와 실패 시 대응을 결정 기록에 남김 (FR-001, R3)
+- [ ] iOS·Android 실기기에서 출처 3종 수신을 확인하고 R-03용 공유 텍스트 예시 수집 (FR-001, Q-04에서 확인)
+
+iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Android SDK가 없어 Android는 생성된 매니페스트까지 확인했고, 두 플랫폼의 출처 앱 수신과 텍스트 예시 수집은 Q-04로 넘긴다.
 
 ### A-05 붙여넣기 등록과 임시 보관함 `app`
 
