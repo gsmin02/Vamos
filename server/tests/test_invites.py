@@ -5,12 +5,16 @@ import logging
 import logging.config
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
 from typing import Any, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -18,7 +22,8 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from httpx2 import Response
+from sqlalchemy import Engine, ExceptionContext, event, select, text
 from sqlalchemy.orm import Session
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter
@@ -425,10 +430,191 @@ def test_join_race_same_device(
     assert "다른이름" not in {member["nickname"] for member in response.json()["members"]}
 
 
+@pytest.fixture
+def race_requests(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., tuple[Response, Response, bool]]:
+    """첫 HTTP 요청의 트랜잭션을 열어 둔 채 둘째 요청이 DB에 도달했는지 확인한다."""
+
+    def run(
+        first: Callable[[], Response],
+        second: Callable[[], Response],
+        *,
+        before_insert: bool = False,
+    ) -> tuple[Response, Response, bool]:
+        paused, release, busy = Event(), Event(), Event()
+        blocker_pid: int | None = None
+        postgres = db_engine.dialect.name == "postgresql"
+        get_member = trip_repo.get_member
+
+        def pause(db: Session) -> None:
+            nonlocal blocker_pid
+            if paused.is_set():
+                return
+            if postgres:
+                blocker_pid = db.scalar(text("SELECT pg_backend_pid()"))
+            paused.set()
+            assert release.wait(10)
+
+        def pause_after_member_lookup(
+            db: Session, trip_id: UUID, user_id: UUID
+        ) -> TripMember | None:
+            member = get_member(db, trip_id, user_id)
+            pause(db)
+            return member
+
+        def after_flush(db: Session, _flush_context: object) -> None:
+            pause(db)
+
+        def observe_busy(context: ExceptionContext) -> None:
+            error = context.original_exception
+            if (
+                isinstance(error, sqlite3.OperationalError)
+                and error.sqlite_errorcode == sqlite3.SQLITE_BUSY
+            ):
+                busy.set()
+
+        if before_insert:
+            monkeypatch.setattr(trip_repo, "get_member", pause_after_member_lookup)
+        else:
+            event.listen(Session, "after_flush", after_flush)
+        if not postgres:
+            event.listen(db_engine, "handle_error", observe_busy)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_response = executor.submit(first)
+                try:
+                    assert paused.wait(5)
+                    second_response = executor.submit(second)
+                    if postgres:
+                        deadline = monotonic() + 5
+                        with db_engine.connect() as observer:
+                            while not second_response.done():
+                                blocked = observer.scalar(
+                                    text(
+                                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                                        "WHERE :pid = ANY(pg_blocking_pids(pid)))"
+                                    ),
+                                    {"pid": blocker_pid},
+                                )
+                                if blocked:
+                                    break
+                                assert monotonic() < deadline
+                                sleep(0.01)
+                            else:
+                                blocked = False
+                    else:
+                        blocked = busy.wait(5)
+                finally:
+                    release.set()
+                return first_response.result(10), second_response.result(10), bool(blocked)
+        finally:
+            if not before_insert:
+                event.remove(Session, "after_flush", after_flush)
+            if not postgres:
+                event.remove(db_engine, "handle_error", observe_busy)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("same_device", "nickname", "status"),
+    [(False, "지우", 201), (False, "민준", 409), (True, "민준", 200), (True, "지우", 200)],
+)
+def test_concurrent_joins(
+    client: TestClient,
+    created: dict[str, Any],
+    other_headers: dict[str, str],
+    db_engine: Engine,
+    race_requests: Callable[..., tuple[Response, Response, bool]],
+    same_device: bool,
+    nickname: str,
+    status: int,
+) -> None:
+    path = _join_path(created["invite"]["token"])
+    second_headers = other_headers
+    if not same_device:
+        device = client.post("/v1/devices")
+        assert device.status_code == 201
+        second_headers = {"Authorization": f"Bearer {device.json()['device_token']}"}
+
+    first, second, blocked = race_requests(
+        lambda: client.post(path, json={"nickname": "민준"}, headers=other_headers),
+        lambda: client.post(path, json={"nickname": nickname}, headers=second_headers),
+        before_insert=db_engine.dialect.name == "postgresql",
+    )
+
+    assert first.status_code == 201, first.text
+    assert second.status_code == status, second.text
+    assert blocked
+    if status == 409:
+        assert second.json()["error"]["code"] == "NICKNAME_TAKEN"
+    else:
+        guest_names = {
+            member["nickname"] for member in second.json()["members"] if member["role"] == "MEMBER"
+        }
+        assert guest_names == ({"민준", nickname} if status == 201 else {"민준"})
+
+
+@pytest.mark.parametrize("reissue_first", [True, False])
+def test_concurrent_join_and_reissue(
+    client: TestClient,
+    created: dict[str, Any],
+    auth_headers: dict[str, str],
+    other_headers: dict[str, str],
+    db_engine: Engine,
+    race_requests: Callable[..., tuple[Response, Response, bool]],
+    reissue_first: bool,
+) -> None:
+    def join() -> Response:
+        return client.post(
+            _join_path(created["invite"]["token"]), json={"nickname": "민준"}, headers=other_headers
+        )
+
+    def reissue() -> Response:
+        return client.post(_reissue_path(created), headers=auth_headers)
+
+    if reissue_first:
+        issued, joined, blocked = race_requests(reissue, join)
+        _assert_invite_expired(joined)
+    else:
+        joined, issued, blocked = race_requests(
+            join, reissue, before_insert=db_engine.dialect.name == "postgresql"
+        )
+        assert joined.status_code == 201, joined.text
+    assert issued.status_code == 200, issued.text
+    assert blocked
+    detail = client.get(f"/v1/trips/{created['trip']['trip_id']}", headers=auth_headers)
+    assert detail.status_code == 200
+    assert (
+        "민준" in {member["nickname"] for member in detail.json()["members"]}
+    ) is not reissue_first
+    _assert_invite_expired(join())
+
+
+def test_join_does_not_report_foreign_key_error_as_nickname_taken(
+    client: TestClient,
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def member_with_missing_user(**fields: Any) -> TripMember:
+        fields["user_id"] = uuid4()
+        return TripMember(**fields)
+
+    monkeypatch.setattr(invite_service, "TripMember", member_with_missing_user)
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": "민준"}, headers=other_headers
+    )
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "INTERNAL_ERROR"
+
+
 def _assert_page_headers(response: Any) -> None:
     assert response.headers["content-type"] == "text/html; charset=utf-8"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
+    assert '<meta name="robots" content="noindex">' in response.text
 
 
 def test_invite_page(client: TestClient, created: dict[str, Any]) -> None:
@@ -439,6 +625,10 @@ def test_invite_page(client: TestClient, created: dict[str, Any]) -> None:
     assert response.status_code == 200
     _assert_page_headers(response)
     assert f'<a id="open-app" href="vamos://join/{token}">앱에서 열기</a>' in response.text
+    assert (
+        '<script>window.location.href = document.getElementById("open-app").href;</script>'
+        in response.text
+    )
     assert "앱이 없나요?" in response.text
     assert "앱을 설치한 뒤" in response.text
 
@@ -494,16 +684,18 @@ def test_invite_page_escapes_token(
     [
         ("/i/q3ZkP0-_abc", "/i/***"),
         ("/i/q3ZkP0-_abc/", "/i/***/"),
-        ("/i/q3ZkP0-_abc?from=kakao", "/i/***?from=kakao"),
+        ("/i/q3ZkP0-_abc?from=kakao", "/i/***"),
         ("/v1/invites/q3ZkP0-_abc/join", "/v1/invites/***/join"),
         ("/v1/invites/q3ZkP0-_abc", "/v1/invites/***"),
         ("/i%2Fq3ZkP0-_abc", "/i/***"),
         ("/v1/invites%2Fq3ZkP0-_abc%2Fjoin", "/v1/invites/***/join"),
         ("/i/%71%33ZkP0-_abc", "/i/***"),
-        # 디코딩한 경로의 제어 문자는 다시 인코딩해 로그 줄을 위조하지 못한다.
-        ("/i/q3Zk%0Aforged log", "/i/***%0Aforged%20log"),
+        ("/i/q3Zk%3Fprivate%0Aforged%20log?source=kakao", "/i/***"),
+        # 토큰 밖의 제어 문자는 다시 인코딩해 로그 줄을 위조하지 못한다.
+        ("/i/q3Zk/suffix%0Aforged%20log", "/i/***/suffix%0Aforged%20log"),
         ("/v1/trips/9a41/invite", "/v1/trips/9a41/invite"),
         ("/health", "/health"),
+        ("/health?source=test", "/health?source=test"),
         ("/v1/shares?url=%2Fi%2Fq3ZkP0", "/v1/shares?url=/i/***"),
     ],
 )
@@ -578,7 +770,7 @@ def test_invite_requests_keep_token_out_of_logs(
         '127.0.0.1:50000 - "POST /v1/invites/***/join HTTP/1.1" 200 OK',
         '127.0.0.1:50000 - "POST /v1/invites/***/join HTTP/1.1" 410 Gone',
         '127.0.0.1:50000 - "GET /i/*** HTTP/1.1" 200 OK',
-        '127.0.0.1:50000 - "GET /i/***?from=kakao HTTP/1.1" 410 Gone',
+        '127.0.0.1:50000 - "GET /i/*** HTTP/1.1" 410 Gone',
     ]
     # 테스트 클라이언트(httpx)가 남긴 요청 로그는 서버 로그가 아니다.
     server_logs = [
@@ -605,14 +797,27 @@ def test_access_log_filter_installed_once(app: FastAPI) -> None:
             logger.handlers[:], logger.level, logger.propagate = handlers, level, propagate
 
 
-def test_uvicorn_access_log_masks_invite_tokens(db_url: str, db_engine: Engine) -> None:
+@pytest.mark.parametrize("protocol", ["h11", "httptools"])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_uvicorn_access_log_masks_invite_tokens(
+    db_url: str, db_engine: Engine, protocol: str, encoded: bool
+) -> None:
     """README의 기본 실행 명령(접근 로그 켜짐)으로 띄운 서버의 로그에 초대 토큰 원문이 없다(D21)."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         fd = listener.fileno()
         with subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "vamos.main:app", "--fd", str(fd)],
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "vamos.main:app",
+                "--fd",
+                str(fd),
+                "--http",
+                protocol,
+            ],
             cwd=Path(__file__).resolve().parents[1],
             env={**os.environ, "DATABASE_URL": db_url},
             pass_fds=(fd,),
@@ -633,6 +838,11 @@ def test_uvicorn_access_log_masks_invite_tokens(db_url: str, db_engine: Engine) 
                 is_json = response.getheader("Content-Type") == "application/json"
                 return response.status, json.loads(text) if is_json else text
 
+            def with_query(path: str) -> str:
+                if encoded:
+                    path = "/" + path[1:].replace("/", "%2F")
+                return f"{path}?source=review-query-marker&extra=%2Fprivate%3Fvalue"
+
             try:
                 host = call("POST", "/v1/devices")[1]["device_token"]
                 guest = call("POST", "/v1/devices")[1]["device_token"]
@@ -643,11 +853,11 @@ def test_uvicorn_access_log_masks_invite_tokens(db_url: str, db_engine: Engine) 
                 new_token = call("POST", trip_path, token=host)[1]["token"]
                 join = {"nickname": "민준"}
                 statuses = [
-                    call("POST", _join_path(new_token), join, guest)[0],
-                    call("POST", _join_path(new_token), join, guest)[0],
-                    call("POST", _join_path(old_token), join, guest)[0],
-                    call("GET", f"/i/{new_token}")[0],
-                    call("GET", f"/i/{old_token}")[0],
+                    call("POST", with_query(_join_path(new_token)), join, guest)[0],
+                    call("POST", with_query(_join_path(new_token)), join, guest)[0],
+                    call("POST", with_query(_join_path(old_token)), join, guest)[0],
+                    call("GET", with_query(f"/i/{new_token}"))[0],
+                    call("GET", with_query(f"/i/{old_token}"))[0],
                 ]
             finally:
                 http.close()
@@ -662,3 +872,6 @@ def test_uvicorn_access_log_masks_invite_tokens(db_url: str, db_engine: Engine) 
     assert '"GET /i/*** HTTP/1.1" 410 Gone' in logs
     assert old_token not in logs
     assert new_token not in logs
+    assert "source=" not in logs
+    assert "review-query-marker" not in logs
+    assert "extra=" not in logs
