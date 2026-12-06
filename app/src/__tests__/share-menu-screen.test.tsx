@@ -8,6 +8,7 @@ import {
   testRouter,
   waitFor,
 } from 'expo-router/testing-library';
+import { userEvent } from '@testing-library/react-native';
 import type { SharePayload } from 'expo-sharing';
 import { AppState, Text, type AppStateStatus } from 'react-native';
 
@@ -15,6 +16,7 @@ import ShareScreen from '@/app/share';
 import { getDeviceToken } from '@/auth/device-token';
 import { readOutbox } from '@/share/outbox';
 import { fakeFetch, jsonResponse, type RecordedRequest } from '@/test-utils/fake-fetch';
+import { items as secureItems } from '@/test-utils/fake-secure-store';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
@@ -237,5 +239,160 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
     expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
     expect(readOutbox().items).toMatchObject([{ url: 'hello', rejection: 'INVALID_URL' }]);
+  });
+});
+
+describe('S5 공유 받기: 여행방이 없을 때', () => {
+  const NEW_TRIP_ID = '00000000-0000-4000-8000-000000000007';
+  const NEW_SHARES = `POST /v1/trips/${NEW_TRIP_ID}/shares`;
+  const REGIONS = 'GET /v1/regions';
+  const CREATE_TRIP = 'POST /v1/trips';
+  const INVITE_URL = 'https://api.test/i/fake-token';
+  const created = {
+    trip: {
+      trip_id: NEW_TRIP_ID,
+      name: '부산 여행',
+      region_code: 'BUSAN',
+      region_name: '부산',
+      start_date: null,
+      end_date: null,
+      my_role: 'HOST',
+      members: [
+        {
+          user_id: 'user-1',
+          nickname: '서윤',
+          role: 'HOST',
+          joined_at: '2026-12-07T10:00:00Z',
+        },
+      ],
+      candidate_count: 0,
+      confirmed_count: 0,
+      unresolved_count: 0,
+      created_at: '2026-12-07T10:00:00Z',
+    },
+    invite: { token: 'fake-token', url: INVITE_URL, expires_at: '2099-12-31T10:00:00Z' },
+  };
+
+  async function createTripInShare(nickname = ' 서윤 ') {
+    await fireEvent.changeText(await screen.findByLabelText('여행방 이름'), '부산 여행');
+    await fireEvent.press(await screen.findByRole('radio', { name: '부산' }));
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), nickname);
+    // 생성 응답을 기다리지 않는다. 응답 전에 화면이 바뀌는 경우를 테스트가 만든다.
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+  }
+
+  function savedInvites(): unknown[] {
+    return [...secureItems.values()].filter((value) => value.includes(INVITE_URL));
+  }
+
+  beforeEach(() => {
+    [...secureItems.keys()]
+      .filter((key) => key.startsWith('vamos.trip_invite.'))
+      .forEach((key) => secureItems.delete(key));
+  });
+
+  it('받은 공유를 잃지 않고 같은 흐름에서 여행방을 만든 뒤 바로 저장한다 (US-01)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [] })],
+      [REGIONS]: [jsonResponse(200, { regions: [{ code: 'BUSAN', name: '부산' }] })],
+      [CREATE_TRIP]: [jsonResponse(201, created)],
+      [NEW_SHARES]: [jsonResponse(201, share({ trip_id: NEW_TRIP_ID }))],
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+
+    expect(await screen.findByText('공유를 담을 여행방을 먼저 만들어 주세요.')).toBeOnTheScreen();
+    expect(screen.getByText(LINK)).toBeOnTheScreen();
+    await createTripInShare();
+
+    const newTrip = await screen.findByRole('radio', { name: '부산 여행' });
+    expect(newTrip).toBeChecked();
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+    expect(screen).toHavePathname('/share');
+    expect(shareBodies(requests, CREATE_TRIP)).toEqual([
+      {
+        name: '부산 여행',
+        nickname: '서윤',
+        region_name: '부산',
+        region_code: 'BUSAN',
+        start_date: null,
+        end_date: null,
+      },
+    ]);
+    // 방장이 나중에 초대 화면을 다시 열 수 있게 초대 링크를 저장한다(D38).
+    expect(savedInvites()).toHaveLength(1);
+
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(shareBodies(requests, NEW_SHARES)).toEqual([
+      { client_request_id: expect.any(String), url: LINK, text: null },
+    ]);
+  });
+
+  it('닉네임은 앞뒤 공백을 지우고 2~12자여야 만든다 (D38)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [] })],
+      [REGIONS]: [jsonResponse(200, { regions: [{ code: 'BUSAN', name: '부산' }] })],
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+
+    await createTripInShare('\u0085빛 ');
+
+    expect(screen.getByText('닉네임을 2~12자로 입력해 주세요.')).toBeOnTheScreen();
+    expect(shareBodies(requests, CREATE_TRIP)).toHaveLength(0);
+  });
+
+  it('여행방을 만드는 동안 새로 공유하면 새로 받은 값으로 이어 간다', async () => {
+    const response = Promise.withResolvers<Response>();
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [] })],
+      [REGIONS]: [jsonResponse(200, { regions: [{ code: 'BUSAN', name: '부산' }] })],
+    });
+    const fetch = jest.mocked(globalThis.fetch);
+    const base = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      const recorded = await base(input, init);
+      return init?.method === 'POST' && String(input).endsWith('/v1/trips')
+        ? response.promise
+        : recorded;
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await createTripInShare();
+
+    await shareFromMenu(payload('○○커피 해운대점'));
+    await act(async () => response.resolve(jsonResponse(201, created)));
+
+    expect(await screen.findByRole('radio', { name: '부산 여행' })).toBeChecked();
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue('○○커피 해운대점');
+  });
+
+  it('여행방 생성 응답 전에 S5를 떠나면 초대 링크만 저장하고 화면을 바꾸지 않는다', async () => {
+    const response = Promise.withResolvers<Response>();
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [] })],
+      [REGIONS]: [jsonResponse(200, { regions: [{ code: 'BUSAN', name: '부산' }] })],
+    });
+    const fetch = jest.mocked(globalThis.fetch);
+    const base = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      const recorded = await base(input, init);
+      return init?.method === 'POST' && String(input).endsWith('/v1/trips')
+        ? response.promise
+        : recorded;
+    });
+    mockPayloads = [payload(LINK, 'url')];
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      share: ShareScreen,
+    });
+    await testRouter.push('/share');
+    await createTripInShare();
+    await testRouter.back('/');
+
+    await act(async () => response.resolve(jsonResponse(201, created)));
+
+    expect(screen).toHavePathname('/');
+    expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
+    await waitFor(() => expect(savedInvites()).toHaveLength(1));
   });
 });

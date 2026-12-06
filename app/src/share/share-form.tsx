@@ -15,7 +15,9 @@ import {
 import { listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
-import type { CreatedShare, TripSummary } from '@/api/types';
+import type { CreatedShare, CreateTripResponse, Trip, TripSummary } from '@/api/types';
+import { CreateTripForm } from '@/trips/create-trip-form';
+import { saveRecentInvite } from '@/trips/recent-invite';
 
 import { takeIncomingShare, type IncomingShare } from './incoming';
 import {
@@ -64,6 +66,21 @@ function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Dra
   return { tripId, mode: 'link', input: text ?? '' };
 }
 
+function tripSummary(trip: Trip): TripSummary {
+  return {
+    trip_id: trip.trip_id,
+    name: trip.name,
+    region_name: trip.region_name,
+    start_date: trip.start_date,
+    end_date: trip.end_date,
+    my_role: trip.my_role,
+    member_count: trip.members.length,
+    candidate_count: trip.candidate_count,
+    unresolved_count: trip.unresolved_count,
+    created_at: trip.created_at,
+  };
+}
+
 function shareRequest(mode: Mode, value: string, sharedText?: string | null) {
   if (mode === 'place' || isTextWithLink(value)) return { text: value };
   return { url: value, text: sharedText ?? null };
@@ -86,7 +103,15 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const [storageFailed, setStorageFailed] = useState(false);
   const [savedByRequest, setSavedByRequest] = useState<Record<string, CreatedShare>>({});
   const sync = useRef<ReturnType<typeof startOutboxSync> | null>(null);
+  const mounted = useRef(false);
   const router = useRouter();
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -182,6 +207,30 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     sync.current?.flush();
   }
 
+  /** 같은 흐름에서 만든 여행방을 고른다. 작성 중인 입력은 그대로 둔다. */
+  async function tripCreated({ trip, invite }: CreateTripResponse) {
+    await saveRecentInvite(trip.trip_id, invite);
+    if (!mounted.current) return;
+    setTripsState({ trips: [tripSummary(trip)] });
+    setDraft((current) => ({ ...current, tripId: trip.trip_id }));
+  }
+
+  if (tripsState !== null && 'trips' in tripsState && tripsState.trips.length === 0) {
+    return (
+      <View style={styles.screen}>
+        <View style={styles.intro}>
+          <Text style={styles.label}>공유를 담을 여행방을 먼저 만들어 주세요.</Text>
+          {value ? (
+            <Text style={styles.hint} numberOfLines={2}>
+              {value}
+            </Text>
+          ) : null}
+        </View>
+        <CreateTripForm onCreated={tripCreated} />
+      </View>
+    );
+  }
+
   const current = MODES.find((item) => item.mode === mode) ?? MODES[0];
 
   return (
@@ -200,8 +249,6 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
             }}
           />
         </View>
-      ) : tripsState.trips.length === 0 ? (
-        <Text style={styles.hint}>아직 여행방이 없어요. 여행방을 먼저 만들어 주세요.</Text>
       ) : (
         <View style={styles.chips} accessibilityRole="radiogroup">
           {tripsState.trips.map((trip) => {
@@ -343,6 +390,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f3f6fa' },
   content: { gap: 12, padding: 20 },
+  intro: { gap: 4, paddingHorizontal: 20, paddingTop: 20 },
   label: { fontSize: 15, fontWeight: '700', color: '#182a40' },
   hint: { fontSize: 14, color: '#475b72' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
