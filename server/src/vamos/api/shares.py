@@ -1,18 +1,23 @@
 """공유 항목 API."""
 
+from collections.abc import Callable
 from datetime import datetime
+from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
+from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
 from vamos.core.auth import CurrentUserId
 from vamos.repositories import share_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType
-from vamos.services import share_service
+from vamos.resolver.link_fetcher import LinkMetadataFetcher, build_link_metadata_fetcher
+from vamos.services import resolve_service, share_service
+from vamos.services.resolve_service import MAX_QUERY_LENGTH
 
 router = APIRouter(prefix="/v1", tags=["shares"])
 
@@ -65,6 +70,56 @@ class SavedShare(Share):
 
 class ShareList(BaseModel):
     shares: list[Share]
+
+
+class ShareSearch(BaseModel):
+    query: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=MAX_QUERY_LENGTH,
+            pattern=r"^[^\x00]*$",  # ShareText와 같게 NUL을 받지 않는다.
+        ),
+    ]
+
+
+class ResolveResult(BaseModel):
+    share_id: UUID
+    status: ShareStatus
+    source_type: SourceType
+    query: str | None
+    clues: list[Clue]
+    suggestions: list[PlaceSuggestion]
+    fail_reason: FailReason | None
+
+
+def get_place_search(request: Request) -> PlaceSearchProvider:
+    """앱 수명주기가 고른 장소 검색 구현(R-04)."""
+    provider: PlaceSearchProvider = request.app.state.place_search_provider
+    return provider
+
+
+def get_link_fetcher() -> LinkMetadataFetcher:
+    """LINK_FETCHER 설정으로 고른 링크 메타데이터 조회 구현(R-02, D35)."""
+    return build_link_metadata_fetcher()
+
+
+def get_resolve_clock() -> Callable[[], float]:
+    """해석 시간 예산을 재는 단조 시계(NFR-001). 테스트가 바꿔 끼운다."""
+    return monotonic
+
+
+def resolve_result(resolution: resolve_service.Resolution) -> ResolveResult:
+    return ResolveResult(
+        share_id=resolution.share_id,
+        status=resolution.status,
+        source_type=resolution.source_type,
+        query=resolution.query,
+        clues=[Clue.model_validate(clue) for clue in resolution.clues],
+        suggestions=resolution.suggestions,
+        fail_reason=resolution.fail_reason,
+    )
 
 
 def share_fields(share: SharedItem, nickname: str) -> Share:
@@ -127,3 +182,41 @@ def discard_share(
 ) -> Share:
     share = share_service.discard_share(db, share_id, user_id)
     return share_fields(share, share_repo.get_sharer_nickname(db, share))
+
+
+@router.post("/shares/{share_id}/resolve")
+def resolve_share(
+    share_id: UUID,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+    link_fetcher: Annotated[LinkMetadataFetcher, Depends(get_link_fetcher)],
+    clock: Annotated[Callable[[], float], Depends(get_resolve_clock)],
+    mode: resolve_service.ResolveMode = "rule",
+) -> ResolveResult:
+    """기본 해석. 장소를 찾지 못해도 오류가 아니라 NEEDS_INPUT으로 응답한다(api.md 7.13)."""
+    resolution = resolve_service.resolve_share(
+        db,
+        share_id,
+        user_id,
+        place_search=place_search,
+        link_fetcher=link_fetcher,
+        mode=mode,
+        clock=clock,
+    )
+    return resolve_result(resolution)
+
+
+@router.post("/shares/{share_id}/search")
+def search_share(
+    share_id: UUID,
+    request: ShareSearch,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+) -> ResolveResult:
+    """검색어를 고쳐 다시 검색한다. 결과가 없으면 NEEDS_INPUT(NO_RESULT)이다(api.md 7.14)."""
+    resolution = resolve_service.search_share(
+        db, share_id, user_id, request.query, place_search=place_search
+    )
+    return resolve_result(resolution)
