@@ -1,15 +1,31 @@
 """S-04 초대와 참여."""
 
+import json
+import logging
+import logging.config
+import os
+import socket
+import subprocess
+import sys
+from collections.abc import Iterator
 from datetime import datetime, timedelta
-from typing import Any
+from http.client import HTTPConnection
+from pathlib import Path
+from typing import Any, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
+from uvicorn.config import LOGGING_CONFIG
+from uvicorn.logging import AccessFormatter
+from uvicorn.protocols.utils import get_path_with_query_string
 
+from vamos.core.access_log import ACCESS_LOGGER, InviteTokenFilter, mask_invite_tokens
+from vamos.main import create_app
 from vamos.repositories import trip_repo
 from vamos.repositories.models import Role, Trip, TripMember
 from vamos.services import invite_service
@@ -471,3 +487,178 @@ def test_invite_page_escapes_token(
     expired = client.get(f"/i/{quote('<svg onload=alert(1)>', safe='')}")
     assert expired.status_code == 410
     assert "alert(1)" not in expired.text
+
+
+@pytest.mark.parametrize(
+    ("path", "logged"),
+    [
+        ("/i/q3ZkP0-_abc", "/i/***"),
+        ("/i/q3ZkP0-_abc/", "/i/***/"),
+        ("/i/q3ZkP0-_abc?from=kakao", "/i/***?from=kakao"),
+        ("/v1/invites/q3ZkP0-_abc/join", "/v1/invites/***/join"),
+        ("/v1/invites/q3ZkP0-_abc", "/v1/invites/***"),
+        ("/i%2Fq3ZkP0-_abc", "/i/***"),
+        ("/v1/invites%2Fq3ZkP0-_abc%2Fjoin", "/v1/invites/***/join"),
+        ("/i/%71%33ZkP0-_abc", "/i/***"),
+        # 디코딩한 경로의 제어 문자는 다시 인코딩해 로그 줄을 위조하지 못한다.
+        ("/i/q3Zk%0Aforged log", "/i/***%0Aforged%20log"),
+        ("/v1/trips/9a41/invite", "/v1/trips/9a41/invite"),
+        ("/health", "/health"),
+        ("/v1/shares?url=%2Fi%2Fq3ZkP0", "/v1/shares?url=/i/***"),
+    ],
+)
+def test_mask_invite_tokens(path: str, logged: str) -> None:
+    assert mask_invite_tokens(path) == logged
+
+
+@pytest.fixture
+def access_log() -> Iterator[list[str]]:
+    """`uvicorn.access`에 Uvicorn 접근 로그 형식으로 남은 줄."""
+    lines: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(self.format(record))
+
+    handler = Capture()
+    handler.setFormatter(
+        AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
+    )
+    logger = logging.getLogger(ACCESS_LOGGER)
+    level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    yield lines
+    logger.setLevel(level)
+    logger.removeHandler(handler)
+
+
+def _log_access(response: Any) -> None:
+    """Uvicorn(h11_impl·httptools_impl)이 응답마다 남기는 접근 로그와 같은 호출."""
+    raw_path, _, query_string = response.request.url.raw_path.partition(b"?")
+    scope = cast(Any, {"raw_path": raw_path, "query_string": query_string})
+    logging.getLogger(ACCESS_LOGGER).info(
+        '%s - "%s %s HTTP/%s" %d',
+        "127.0.0.1:50000",
+        response.request.method,
+        get_path_with_query_string(scope),
+        "1.1",
+        response.status_code,
+    )
+
+
+def test_invite_requests_keep_token_out_of_logs(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    access_log: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """16.1: 참여 성공(201·200)·만료(410)와 안내 페이지(200·410) 요청의 로그에 토큰 원문이 없다."""
+    caplog.set_level(logging.DEBUG)
+    old_token = created["invite"]["token"]
+    new_token = client.post(_reissue_path(created), headers=auth_headers).json()["token"]
+    join = {"nickname": "민준"}
+
+    responses = [
+        client.post(_join_path(new_token), json=join, headers=other_headers),
+        client.post(_join_path(new_token), json=join, headers=other_headers),
+        client.post(_join_path(old_token), json=join, headers=other_headers),
+        client.get(f"/i/{new_token}"),
+        client.get(f"/i/{old_token}?from=kakao"),
+    ]
+    assert [response.status_code for response in responses] == [201, 200, 410, 200, 410]
+    for response in responses:
+        _log_access(response)
+
+    assert access_log == [
+        '127.0.0.1:50000 - "POST /v1/invites/***/join HTTP/1.1" 201 Created',
+        '127.0.0.1:50000 - "POST /v1/invites/***/join HTTP/1.1" 200 OK',
+        '127.0.0.1:50000 - "POST /v1/invites/***/join HTTP/1.1" 410 Gone',
+        '127.0.0.1:50000 - "GET /i/*** HTTP/1.1" 200 OK',
+        '127.0.0.1:50000 - "GET /i/***?from=kakao HTTP/1.1" 410 Gone',
+    ]
+    # 테스트 클라이언트(httpx)가 남긴 요청 로그는 서버 로그가 아니다.
+    server_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if not record.name.startswith(("httpx", "httpcore"))
+    ]
+    assert any("INVITE_EXPIRED" in message for message in server_logs)
+    for token in (old_token, new_token):
+        assert all(token not in message for message in server_logs)
+
+
+def test_access_log_filter_installed_once(app: FastAPI) -> None:
+    """앱을 만들 때 필터를 달고, 앱을 다시 만들거나 Uvicorn이 로깅을 설정해도 하나만 남는다."""
+    loggers = [logging.getLogger(name) for name in LOGGING_CONFIG["loggers"]]
+    saved = [(logger.handlers[:], logger.level, logger.propagate) for logger in loggers]
+    try:
+        create_app()
+        logging.config.dictConfig(LOGGING_CONFIG)
+        access_filters = logging.getLogger(ACCESS_LOGGER).filters
+        assert [type(f) for f in access_filters].count(InviteTokenFilter) == 1
+    finally:
+        for logger, (handlers, level, propagate) in zip(loggers, saved, strict=True):
+            logger.handlers[:], logger.level, logger.propagate = handlers, level, propagate
+
+
+def test_uvicorn_access_log_masks_invite_tokens(db_url: str, db_engine: Engine) -> None:
+    """README의 기본 실행 명령(접근 로그 켜짐)으로 띄운 서버의 로그에 초대 토큰 원문이 없다(D21)."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        fd = listener.fileno()
+        with subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "vamos.main:app", "--fd", str(fd)],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "DATABASE_URL": db_url},
+            pass_fds=(fd,),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as server:
+            http = HTTPConnection("127.0.0.1", listener.getsockname()[1], timeout=10)
+
+            def call(method: str, path: str, body: object = None, token: str = "") -> Any:
+                headers = {"Content-Type": "application/json"}
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                data = None if body is None else json.dumps(body)
+                http.request(method, path, body=data, headers=headers)
+                response = http.getresponse()
+                text = response.read().decode()
+                is_json = response.getheader("Content-Type") == "application/json"
+                return response.status, json.loads(text) if is_json else text
+
+            try:
+                host = call("POST", "/v1/devices")[1]["device_token"]
+                guest = call("POST", "/v1/devices")[1]["device_token"]
+                trip_body = {"name": "부산 여행", "region_name": "부산", "nickname": "서윤"}
+                _, created = call("POST", "/v1/trips", trip_body, host)
+                old_token = created["invite"]["token"]
+                trip_path = f"/v1/trips/{created['trip']['trip_id']}/invite"
+                new_token = call("POST", trip_path, token=host)[1]["token"]
+                join = {"nickname": "민준"}
+                statuses = [
+                    call("POST", _join_path(new_token), join, guest)[0],
+                    call("POST", _join_path(new_token), join, guest)[0],
+                    call("POST", _join_path(old_token), join, guest)[0],
+                    call("GET", f"/i/{new_token}")[0],
+                    call("GET", f"/i/{old_token}")[0],
+                ]
+            finally:
+                http.close()
+                server.terminate()
+                logs, _ = server.communicate(timeout=10)
+
+    assert statuses == [201, 200, 410, 200, 410]
+    assert '"POST /v1/invites/***/join HTTP/1.1" 201 Created' in logs
+    assert '"POST /v1/invites/***/join HTTP/1.1" 200 OK' in logs
+    assert '"POST /v1/invites/***/join HTTP/1.1" 410 Gone' in logs
+    assert '"GET /i/*** HTTP/1.1" 200 OK' in logs
+    assert '"GET /i/*** HTTP/1.1" 410 Gone' in logs
+    assert old_token not in logs
+    assert new_token not in logs

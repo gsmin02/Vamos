@@ -2,11 +2,13 @@ from fastapi import FastAPI
 
 from vamos.adapters.place_search_lifespan import place_search_lifespan
 from vamos.api import devices, health, invite_page, invites, trips
+from vamos.core.access_log import install_access_log_filter
 from vamos.core.auth import DeviceAuthMiddleware
 from vamos.core.errors import ErrorMiddleware, exception_handlers
 
 
 def create_app() -> FastAPI:
+    install_access_log_filter()
     app = FastAPI(
         title="Vamos API",
         version="0.1.0",
