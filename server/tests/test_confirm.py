@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -931,10 +931,15 @@ def test_share_errors_follow_check_order(
 
 
 class BlockingPlaceSearch(RecordingPlaceSearch):
-    """첫 검색을 release가 설정될 때까지 붙잡는다. 그동안 다른 요청이 같은 항목을 처리한다."""
+    """첫 검색을 release가 설정될 때까지 붙잡는다. 그동안 다른 요청이 같은 항목을 처리한다.
 
-    def __init__(self) -> None:
+    붙잡은 첫 검색은 outcome에 따라 결과를 돌려주거나(match), 빈 결과를 주거나(miss), 실패한다
+    (unavailable). 다음 검색부터는 fake 결과를 그대로 돌려준다.
+    """
+
+    def __init__(self, outcome: str = "match") -> None:
         super().__init__()
+        self.outcome = outcome
         self.searching = threading.Event()
         self.release = threading.Event()
         self._lock = threading.Lock()
@@ -943,13 +948,24 @@ class BlockingPlaceSearch(RecordingPlaceSearch):
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         with self._lock:
             first, self._blocked = not self._blocked, True
-        if first:
-            self.searching.set()
-            assert self.release.wait(timeout=10)
-        return super().search(query, region)
+        if not first:
+            return super().search(query, region)
+        self.searching.set()
+        assert self.release.wait(timeout=10)
+        if self.outcome == "unavailable":
+            raise PlaceSearchError("Kakao Local request failed")
+        return super().search(query, region) if self.outcome == "match" else []
 
 
-@pytest.mark.parametrize("action", ["discard", "confirm"])
+@pytest.mark.parametrize("outcome", ["match", "miss", "unavailable"])
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        ("discard", (409, "INVALID_STATE", None)),
+        ("confirm", (409, "INVALID_STATE", None)),
+        ("remove_member", (403, "NOT_A_MEMBER", None)),
+    ],
+)
 def test_share_processed_during_place_search_is_not_overwritten(
     app: FastAPI,
     client: TestClient,
@@ -957,38 +973,46 @@ def test_share_processed_during_place_search_is_not_overwritten(
     trip_id: str,
     db_session: Session,
     action: str,
+    expected: tuple[int, str, str | None],
+    outcome: str,
 ) -> None:
-    """검색 중에는 행을 잠그지 않아 다른 요청이 기다리지 않고, 저장 전에 상태를 다시 본다.
+    """검색 중에는 행을 잠그지 않아 다른 요청이 기다리지 않고, 검색 뒤 행을 잠가 다시 본다.
 
-    느린 검색 중에 다른 멤버가 같은 항목을 버리거나 먼저 확정하면 409이고 그 결과를 덮어쓰지 않는다.
+    느린 검색 중에 다른 멤버가 같은 항목을 버리거나 먼저 확정하면 409, 확정하던 멤버가 여행방에서
+    빠지면 403이고 앞선 결과를 덮어쓰지 않는다. 검색 결과가 없거나(422) 검색이 실패해도(503)
+    403·409가 먼저다(D45).
     """
     share_id = _resolved_share(client, trip_id, auth_headers)
-    member_headers, _ = _add_member(client, db_session, trip_id)
-    provider = BlockingPlaceSearch()
+    member_headers, member_id = _add_member(client, db_session, trip_id)
+    provider = BlockingPlaceSearch(outcome)
     app.dependency_overrides[shares.get_place_search] = lambda: provider
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        slow = executor.submit(_confirm, client, share_id, auth_headers, categories=["FOOD"])
+        slow = executor.submit(_confirm, client, share_id, member_headers, categories=["FOOD"])
         assert provider.searching.wait(timeout=10)
         if action == "discard":
-            other = client.post(f"/v1/shares/{share_id}/discard", headers=member_headers)
+            other = client.post(f"/v1/shares/{share_id}/discard", headers=auth_headers)
             assert other.status_code == 200
-        else:
-            other = _confirm(client, share_id, member_headers, categories=["CAFE"])
+        elif action == "confirm":
+            other = _confirm(client, share_id, auth_headers, categories=["CAFE"])
             assert other.status_code == 201
+        else:
+            db_session.execute(delete(TripMember).where(TripMember.user_id == member_id))
+            db_session.commit()
         provider.release.set()
         response = slow.result(timeout=10)
 
-    assert _error(response) == (409, "INVALID_STATE", None)
+    assert _error(response) == expected
     share = _stored(db_session, share_id)
     candidates = _candidates(db_session)
-    if action == "discard":
-        assert (share.status, share.candidate_id, candidates) == (ShareStatus.DISCARDED, None, [])
-        assert _place_count(db_session) == 0
-    else:
+    if action == "confirm":
         [candidate] = candidates
         assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate.id)
         assert candidate.categories == ["CAFE"]
+        return
+    status = ShareStatus.DISCARDED if action == "discard" else ShareStatus.NEEDS_CONFIRMATION
+    assert (share.status, share.candidate_id, candidates) == (status, None, [])
+    assert _place_count(db_session) == 0
 
 
 def test_concurrent_confirms_of_same_share_confirm_once(

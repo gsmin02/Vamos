@@ -65,29 +65,28 @@ def confirm_share(
 
     범주를 생략하거나 null로 보내면 고른 장소의 추천 범주(category_hint)다(api.md 7.15).
     검색 장애는 503 EXTERNAL_UNAVAILABLE, 결과에 고른 장소가 없으면 422 PLACE_NOT_FOUND이고
-    두 경우 모두 공유 항목을 바꾸지 않는다.
+    두 경우 모두 공유 항목을 바꾸지 않는다. 검색 오류도 저장 단계에서 행을 잠가 멤버십과 상태를
+    다시 본 뒤에 알린다. 검색 중에 바뀐 항목은 403·409가 먼저다(D45).
     """
     chosen = None if categories is None else _validate_categories(categories)
     region = _read_region(db, share_id, user_id)
+    found: PlaceSuggestion | ErrorCode
     try:
         suggestions = place_search.search(query, region)
     except PlaceSearchError:
-        raise APIError(ErrorCode.EXTERNAL_UNAVAILABLE) from None
-    suggestion = next(
-        (
-            place
-            for place in suggestions
-            if (place.provider, place.provider_place_id) == (provider, provider_place_id)
-        ),
-        None,
-    )
-    if suggestion is None:
-        raise APIError(ErrorCode.PLACE_NOT_FOUND)
-    if chosen is None:
-        chosen = suggestion.category_hint
+        found = ErrorCode.EXTERNAL_UNAVAILABLE
+    else:
+        found = next(
+            (
+                place
+                for place in suggestions
+                if (place.provider, place.provider_place_id) == (provider, provider_place_id)
+            ),
+            ErrorCode.PLACE_NOT_FOUND,
+        )
     # Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다(D33, D45).
     may_add_place = not isinstance(place_search, KakaoLocalPlaceSearchProvider)
-    return _save(db, share_id, user_id, suggestion, chosen, reason, may_add_place)
+    return _save(db, share_id, user_id, found, chosen, reason, may_add_place)
 
 
 def _validate_categories(categories: Sequence[object]) -> list[Category]:
@@ -134,8 +133,8 @@ def _save(
     db: Session,
     share_id: UUID,
     user_id: UUID,
-    suggestion: PlaceSuggestion,
-    categories: list[Category],
+    found: PlaceSuggestion | ErrorCode,
+    categories: list[Category] | None,
     reason: str | None,
     may_add_place: bool,
 ) -> ConfirmResult:
@@ -143,7 +142,7 @@ def _save(
     retries = 0
     while True:
         try:
-            return _save_once(db, share_id, user_id, suggestion, categories, reason, may_add_place)
+            return _save_once(db, share_id, user_id, found, categories, reason, may_add_place)
         except OperationalError as error:
             # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
             db.rollback()
@@ -163,23 +162,27 @@ def _save_once(
     db: Session,
     share_id: UUID,
     user_id: UUID,
-    suggestion: PlaceSuggestion,
-    categories: list[Category],
+    found: PlaceSuggestion | ErrorCode,
+    categories: list[Category] | None,
     reason: str | None,
     may_add_place: bool,
 ) -> ConfirmResult:
     """공유 항목 행을 잠근 뒤 Place와 후보를 찾거나 만들고 공유 항목을 확정한다.
 
-    잠근 뒤 멤버십과 상태를 다시 본다. 검색 중에 다른 요청이 확정하거나 버린 항목은 409이고
-    덮어쓰지 않는다.
+    잠근 뒤 멤버십과 상태를 다시 본다. 검색 중에 다른 요청이 확정하거나 버린 항목은 409, 여행방에서
+    빠진 멤버는 403이고 덮어쓰지 않는다. 그다음에 검색 오류(found가 ErrorCode)를 알린다.
     """
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
     require_trip_member(db, share.trip_id, user_id)
     _require_needs_confirmation(share)
+    if isinstance(found, ErrorCode):
+        raise APIError(found)
+    if categories is None:
+        categories = found.category_hint
     trip_id = share.trip_id
-    place = _find_or_add_place(db, suggestion, may_add_place)
+    place = _find_or_add_place(db, found, may_add_place)
     place_id = place.id
     # 이 여행방에 같은 장소의 후보가 있으면 출처만 더하고 범주와 이유는 그대로 둔다.
     existing = candidate_repo.find_candidate(db, trip_id, place_id)
