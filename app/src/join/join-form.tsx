@@ -1,28 +1,67 @@
+import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { joinTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
+
+import { NICKNAME_RULE, validateNickname } from './nickname';
 
 /** S1 닉네임 입력. 초대 토큰으로 여행방에 참여한다(FR-014, US-03). */
 export function JoinForm({ token }: { token: string }) {
+  const router = useRouter();
   const [nickname, setNickname] = useState('');
+  const [nicknameError, setNicknameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expired, setExpired] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
 
   async function submit() {
     if (submitLock.current) return;
+    const input = { nickname: nickname.trim() };
+    const ruleError = validateNickname(input.nickname);
+    setNicknameError(ruleError);
     setError(null);
+    if (ruleError) return;
+
     submitLock.current = true;
     setSubmitting(true);
     try {
-      await joinTrip(token, { nickname: nickname.trim() });
+      await joinTrip(token, input);
     } catch (error) {
-      setError(errorGuidance(error));
+      showError(error);
       submitLock.current = false;
       setSubmitting(false);
     }
+  }
+
+  function showError(error: unknown) {
+    if (!(error instanceof ApiError)) {
+      setError(errorGuidance(error));
+    } else if (error.code === 'INVITE_EXPIRED') {
+      // 만료·재발급·없는 토큰(TC-20). 같은 링크로는 참여할 수 없으므로 입력란을 닫는다.
+      setExpired(errorGuidance(error));
+    } else if (error.code === 'NICKNAME_TAKEN') {
+      setNicknameError(errorGuidance(error));
+    } else if (error.code === 'INVALID_INPUT' && error.field === 'nickname') {
+      // 서버 규칙과 앱 규칙이 어긋난 경우다. 서버가 거절한 이유(길이)를 입력란에 보여 준다(TC-10).
+      setNicknameError(NICKNAME_RULE);
+    } else {
+      setError(errorGuidance(error));
+    }
+  }
+
+  if (expired) {
+    return (
+      <View style={styles.screen}>
+        <Text accessibilityRole="alert" style={styles.title}>
+          {expired}
+        </Text>
+        <Button onPress={() => router.replace('/')} title="처음 화면으로" />
+      </View>
+    );
   }
 
   return (
@@ -35,13 +74,17 @@ export function JoinForm({ token }: { token: string }) {
           accessibilityLabel="닉네임"
           autoFocus
           editable={!submitting}
-          onChangeText={setNickname}
+          onChangeText={(text) => {
+            setNickname(text);
+            setNicknameError(null);
+          }}
           onSubmitEditing={submit}
           placeholder="2~12자"
           returnKeyType="done"
-          style={styles.input}
+          style={[styles.input, nicknameError ? styles.inputInvalid : null]}
           value={nickname}
         />
+        {nicknameError ? <Text style={styles.error}>{nicknameError}</Text> : null}
       </View>
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
@@ -80,6 +123,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  inputInvalid: {
+    borderColor: '#D70015',
   },
   error: {
     color: '#D70015',

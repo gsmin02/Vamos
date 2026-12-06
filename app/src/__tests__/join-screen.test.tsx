@@ -110,3 +110,109 @@ describe('초대 딥링크', () => {
     expect(requestLines(requests)).toEqual([JOIN, JOIN]);
   });
 });
+
+describe('참여 예외', () => {
+  it.each([
+    ['1자', '서'],
+    ['13자', '가나다라마바사아자차카타파'],
+    ['앞뒤 공백을 지우면 1자', '  서  '],
+    ['빈 값', ''],
+  ])('닉네임이 %s이면 요청하지 않고 입력란에 규칙을 안내한다(TC-10)', async (_case, nickname) => {
+    const requests = fakeFetch(BASE_URL);
+    await openInvite();
+
+    await submitNickname(nickname);
+
+    expect(screen.getByText('닉네임을 2~12자로 입력해 주세요.')).toBeOnTheScreen();
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['2자', '서윤'],
+    ['12자', '가나다라마바사아자차카타'],
+    ['이모지 2개(코드 포인트 2개)', '😀😀'],
+  ])('닉네임이 %s이면 참여를 요청한다(TC-10)', async (_case, nickname) => {
+    const requests = fakeFetch(BASE_URL, { [JOIN]: [jsonResponse(201, trip)] });
+    await openInvite();
+
+    await submitNickname(nickname);
+
+    expect(requestLines(requests)).toEqual([JOIN]);
+    expect(screen.queryByText('닉네임을 2~12자로 입력해 주세요.')).toBeNull();
+  });
+
+  it('만료된 초대(410)면 "만료된 초대예요"를 보여 주고 입력란을 닫는다(TC-20)', async () => {
+    fakeFetch(BASE_URL, {
+      [JOIN]: [
+        jsonResponse(410, {
+          error: { code: 'INVITE_EXPIRED', message: '만료된 초대예요.', field: null },
+        }),
+      ],
+    });
+    await openInvite();
+
+    await submitNickname('지우');
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/^만료된 초대예요/);
+    expect(screen.queryByLabelText('닉네임')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '처음 화면으로' }));
+    expect(screen).toHavePathname('/');
+  });
+
+  it('닉네임이 겹치면(409) 입력란에 안내하고 고쳐서 다시 참여할 수 있다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [JOIN]: [
+        jsonResponse(409, {
+          error: { code: 'NICKNAME_TAKEN', message: '이미 쓰는 닉네임이에요.', field: 'nickname' },
+        }),
+        jsonResponse(201, trip),
+      ],
+    });
+    await openInvite();
+
+    await submitNickname('서윤');
+
+    expect(
+      screen.getByText('이미 쓰는 닉네임이에요. 다른 닉네임을 입력해 주세요.'),
+    ).toBeOnTheScreen();
+    expect(screen.getByLabelText('닉네임')).toHaveDisplayValue('서윤');
+
+    await fireEvent.changeText(screen.getByLabelText('닉네임'), '서윤2');
+    expect(screen.queryByText('이미 쓰는 닉네임이에요. 다른 닉네임을 입력해 주세요.')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '참여하기' }));
+    expect(requestLines(requests)).toEqual([JOIN, JOIN]);
+    expect(JSON.parse(String(requests[1].body))).toEqual({ nickname: '서윤2' });
+  });
+
+  it('서버가 닉네임 길이를 거절하면(422) 입력란에 규칙을 안내한다', async () => {
+    fakeFetch(BASE_URL, {
+      [JOIN]: [
+        jsonResponse(422, {
+          error: { code: 'INVALID_INPUT', message: '입력값을 확인해 주세요.', field: 'nickname' },
+        }),
+      ],
+    });
+    await openInvite();
+
+    await submitNickname('지우');
+
+    expect(screen.getByText('닉네임을 2~12자로 입력해 주세요.')).toBeOnTheScreen();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('입력란과 무관한 422는 화면 안내로 보여 준다', async () => {
+    fakeFetch(BASE_URL, {
+      [JOIN]: [
+        jsonResponse(422, {
+          error: { code: 'INVALID_INPUT', message: '입력값을 확인해 주세요.', field: null },
+        }),
+      ],
+    });
+    await openInvite();
+
+    await submitNickname('지우');
+
+    expect(screen.getByRole('alert')).toHaveTextContent('입력값을 확인해 주세요.');
+    expect(screen.queryByText('닉네임을 2~12자로 입력해 주세요.')).toBeNull();
+  });
+});
