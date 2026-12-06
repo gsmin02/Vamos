@@ -62,8 +62,11 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     for (const result of results) {
       if (result.outcome === 'rejected') {
         // 거절된 요청은 보관함에서 빠졌으므로 입력란으로 되돌려 잃지 않게 한다.
+        // 링크가 아니면(INVALID_URL) 입력한 글자를 장소명으로 옮겨 장소명 검색을 안내한다(TC-11).
+        const notLink = result.error.code === 'INVALID_URL';
         setError(errorGuidance(result.error));
-        setMode(result.item.url !== null ? 'link' : 'place');
+        setTripId(result.item.trip_id);
+        setMode(notLink || result.item.url === null ? 'place' : 'link');
         setInput(result.item.url ?? result.item.text ?? '');
       }
     }

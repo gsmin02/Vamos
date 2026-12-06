@@ -183,3 +183,37 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     expect(requestLines(requests)).toContain(TRIPS);
   });
 });
+
+describe('S5 공유 받기: 링크가 아닌 입력', () => {
+  it('INVALID_URL이면 장소명 검색을 안내하고, 입력한 글자를 장소명으로 옮겨 저장할 수 있다 (TC-11)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(400, {
+          error: { code: 'INVALID_URL', message: '링크가 아님', field: 'url' },
+        }),
+        jsonResponse(201, share({ source_type: 'OTHER', source_url: null })),
+      ],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), 'hello');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '링크를 찾지 못했어요. 장소명을 입력해 주세요.',
+    );
+    expect(screen.getByRole('tab', { name: '장소명' })).toBeSelected();
+    expect(screen.getByLabelText('장소명')).toHaveDisplayValue('hello');
+    expect(listOutbox()).toEqual([]);
+
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(2));
+    const [rejected, retried] = shareBodies(requests) as Record<string, unknown>[];
+    expect(rejected).toMatchObject({ url: 'hello', text: null });
+    expect(retried).toMatchObject({ url: null, text: 'hello' });
+    // 다른 요청이므로 보관함 항목도, 요청 ID도 새로 만든다.
+    expect(retried.client_request_id).not.toBe(rejected.client_request_id);
+  });
+});
