@@ -5,17 +5,27 @@ import { Text } from 'react-native';
 import {
   confirmCandidate,
   getCandidate,
+  getDecisions,
   getResults,
   getTrip,
   unconfirmCandidate,
 } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
-import type { CandidateDetail, CandidateSummary, ResultItem, Results, Trip } from '@/api/types';
+import type {
+  CandidateDetail,
+  CandidateSummary,
+  DecisionGroup,
+  ResultItem,
+  Results,
+  Trip,
+} from '@/api/types';
+import DecisionsScreen from '@/app/trips/[tripId]/decisions';
 import ResultsScreen from '@/app/trips/[tripId]/results';
 
 jest.mock('@/api/endpoints', () => ({
   confirmCandidate: jest.fn(),
   getCandidate: jest.fn(),
+  getDecisions: jest.fn(),
   getResults: jest.fn(),
   getTrip: jest.fn(),
   unconfirmCandidate: jest.fn(),
@@ -97,7 +107,7 @@ function CandidateStub() {
 const routes = {
   _layout: () => <Stack />,
   'trips/[tripId]/results': ResultsScreen,
-  'trips/[tripId]/decisions': () => <Text>확정 목록 화면</Text>,
+  'trips/[tripId]/decisions': DecisionsScreen,
   'candidates/[candidateId]': CandidateStub,
   other: () => <Text>다른 화면</Text>,
 };
@@ -106,6 +116,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(getTrip).mockResolvedValue(trip);
   jest.mocked(getResults).mockResolvedValue(results);
+  jest.mocked(getDecisions).mockResolvedValue({ groups: [] });
   jest
     .mocked(getCandidate)
     .mockResolvedValue(detail('sashimi', [{ reason: 'DIET', memo: '회는 못 먹어요' }]));
@@ -262,6 +273,136 @@ describe('방장 확정', () => {
     jest.mocked(getTrip).mockResolvedValue(host);
   });
 
+  it('후보 상세 한 건이 지연되어도 묶음과 방장 버튼을 먼저 표시하고 메모는 도착 순서대로 표시한다', async () => {
+    const slow = Promise.withResolvers<CandidateDetail>();
+    jest.mocked(getResults).mockResolvedValue({
+      ...results,
+      agreeable: [{ ...allVoted, status: 'CONFIRMED' }],
+      needs_discussion: [sashimi, museum],
+      low_interest: [],
+    });
+    jest
+      .mocked(getCandidate)
+      .mockImplementation((id) =>
+        id === 'sashimi'
+          ? slow.promise
+          : Promise.resolve(detail(id, [{ reason: 'BUDGET', memo: '입장료가 비싸요' }])),
+      );
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+
+    expect(await screen.findByRole('header', { name: '조율 필요 2' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: `${sashimi.name} 확정` })).toBeEnabled();
+    expect(screen.getByRole('button', { name: `${cafe.name} 확정 취소` })).toBeEnabled();
+    expect(await screen.findByText('예산: 입장료가 비싸요')).toBeOnTheScreen();
+    expect(screen.queryByText('식단: 회는 못 먹어요')).toBeNull();
+
+    await act(() => slow.resolve(detail('sashimi', [{ reason: 'DIET', memo: '회는 못 먹어요' }])));
+    expect(screen.getByText('식단: 회는 못 먹어요')).toBeOnTheScreen();
+    expect(screen.getByText('예산: 입장료가 비싸요')).toBeOnTheScreen();
+  });
+
+  it.each([
+    [
+      '포커스 이탈·복귀',
+      async () => {
+        await testRouter.push('/other');
+        await testRouter.back('/trips/trip-1/results');
+      },
+    ],
+    [
+      '언마운트·재마운트',
+      async () => {
+        await testRouter.back('/other');
+        await testRouter.push('/trips/trip-1/results');
+      },
+    ],
+    [
+      'tripId 변경',
+      async () => {
+        await testRouter.setParams({ tripId: 'trip-2' });
+      },
+    ],
+    [
+      '확정 후 재조회',
+      async () => {
+        await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정` }));
+      },
+    ],
+  ] as const)(
+    '%s 후에 도착한 이전 메모가 최신 메모를 덮어쓰지 않는다',
+    async (_scenario, reload) => {
+      const stale = Promise.withResolvers<CandidateDetail>();
+      jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [allVoted] });
+      jest.mocked(getCandidate).mockReturnValueOnce(stale.promise);
+      jest.mocked(confirmCandidate).mockResolvedValueOnce(settled);
+      await renderRouter(routes, { initialUrl: '/other' });
+      await testRouter.push('/trips/trip-1/results');
+      expect(getCandidate).toHaveBeenCalledTimes(1);
+
+      await reload();
+      expect(await screen.findByText('식단: 회는 못 먹어요')).toBeOnTheScreen();
+      expect(getCandidate).toHaveBeenCalledTimes(2);
+
+      await act(() => stale.resolve(detail('sashimi', [{ reason: 'DIET', memo: '이전 메모' }])));
+      expect(screen.queryByText('식단: 이전 메모')).toBeNull();
+      expect(screen.getByText('식단: 회는 못 먹어요')).toBeOnTheScreen();
+    },
+  );
+
+  it.each([
+    { action: '확정', status: 'ACTIVE', request: confirmCandidate },
+    { action: '확정 취소', status: 'CONFIRMED', request: unconfirmCandidate },
+  ] as const)(
+    'S10 최초 조회 후 S9의 $action 요청이 끝나면 확정 목록을 갱신한다',
+    async ({ action, status, request }) => {
+      const response = Promise.withResolvers<CandidateSummary>();
+      const listed: DecisionGroup = {
+        groups: [
+          {
+            category: 'CAFE',
+            candidates: [
+              {
+                candidate_id: cafe.candidate_id,
+                name: cafe.name,
+                categories: cafe.categories,
+                address: null,
+                road_address: null,
+                place_url: null,
+                sources: [],
+                confirmed_at: '2026-12-02T09:00:00Z',
+              },
+            ],
+          },
+        ],
+      };
+      const empty: DecisionGroup = { groups: [] };
+      const emptyMessage = '아직 확정한 장소가 없어요.';
+      const wasConfirmed = status === 'CONFIRMED';
+      jest
+        .mocked(getResults)
+        .mockResolvedValue({ ...results, agreeable: [{ ...allVoted, status }] });
+      jest.mocked(request).mockReturnValueOnce(response.promise);
+      jest
+        .mocked(getDecisions)
+        .mockResolvedValueOnce(wasConfirmed ? listed : empty)
+        .mockResolvedValueOnce(wasConfirmed ? empty : listed);
+
+      await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+      await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} ${action}` }));
+      expect(request).toHaveBeenCalledWith(cafe.candidate_id);
+      await fireEvent.press(screen.getByRole('link', { name: '확정 목록 보기' }));
+      expect(screen).toHavePathname('/trips/trip-1/decisions');
+      expect(await screen.findByText(wasConfirmed ? cafe.name : emptyMessage)).toBeOnTheScreen();
+      expect(getDecisions).toHaveBeenCalledTimes(1);
+
+      await act(() => response.resolve(settled));
+      expect(await screen.findByText(wasConfirmed ? emptyMessage : cafe.name)).toBeOnTheScreen();
+      expect(screen.queryByText(wasConfirmed ? cafe.name : emptyMessage)).toBeNull();
+      expect(getDecisions).toHaveBeenCalledTimes(2);
+      expect(getDecisions).toHaveBeenLastCalledWith('trip-1');
+    },
+  );
+
   it('일행에게는 확정·확정 취소 버튼을 숨긴다', async () => {
     jest.mocked(getTrip).mockResolvedValue(trip);
     jest
@@ -408,5 +549,23 @@ describe('방장 확정', () => {
     await testRouter.back('/trips/trip-1/results');
     expect(await screen.findByRole('button', { name: '○○커피 해운대점 확정' })).toBeEnabled();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('확정 요청 중 S9를 닫았다 다시 열면 요청 실패 뒤 잠금이 풀리고 오류가 표시된다', async () => {
+    const response = Promise.withResolvers<CandidateSummary>();
+    jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [allVoted] });
+    jest.mocked(confirmCandidate).mockReturnValueOnce(response.promise);
+    await renderRouter(routes, { initialUrl: '/other' });
+    await testRouter.push('/trips/trip-1/results');
+    await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정` }));
+    await testRouter.back('/other');
+    await testRouter.push('/trips/trip-1/results');
+
+    expect(await screen.findByRole('button', { name: `${cafe.name} 확정` })).toBeDisabled();
+    await act(() => response.reject(new ApiError('HOST_ONLY', 'no', 403)));
+
+    expect(await screen.findByRole('button', { name: `${cafe.name} 확정` })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('방장만 할 수 있어요.');
+    expect(getResults).toHaveBeenCalledTimes(3);
   });
 });

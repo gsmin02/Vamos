@@ -1,5 +1,5 @@
 import { Link, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -35,24 +35,6 @@ type Loaded = {
 type ScreenState =
   { kind: 'loading' } | { kind: 'failed'; message: string } | { kind: 'ready'; data: Loaded };
 
-/**
- * 방장 여부(여행방 상세)와 집계 결과를 함께 불러온다.
- * 집계 결과에는 메모가 없으므로 조율 필요 후보의 메모는 후보 상세에서 가져온다(D16, 작성자 없음).
- */
-async function loadResults(tripId: string): Promise<Loaded> {
-  const [trip, results] = await Promise.all([getTrip(tripId), getResults(tripId)]);
-  const details = await Promise.allSettled(
-    results.needs_discussion.map((item) => getCandidate(item.candidate_id)),
-  );
-  const memos = Object.fromEntries(
-    results.needs_discussion.map((item, index) => {
-      const detail = details[index];
-      return [item.candidate_id, detail.status === 'fulfilled' ? detail.value.hard_memos : null];
-    }),
-  );
-  return { role: trip.my_role, results, memos };
-}
-
 /** 어려워요나 미투표자가 있으면 확정 전에 확인을 받는다(설계서 10.3, TC-21). */
 function needsConfirmation(item: ResultItem): boolean {
   return item.hard > 0 || item.not_voted > 0;
@@ -63,16 +45,38 @@ export function TripResults({ tripId }: { tripId: string }) {
   const [lowInterestOpen, setLowInterestOpen] = useState(false);
   const [confirming, setConfirming] = useState<ResultItem | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const focused = useRef(false);
   const pending = usePendingDecisions();
   const begin = useLatestRequest();
 
   const load = useCallback(() => {
     const isCurrent = begin();
     setState({ kind: 'loading' });
-    loadResults(tripId).then(
-      (data) => {
-        if (isCurrent()) setState({ kind: 'ready', data });
+    Promise.all([getTrip(tripId), getResults(tripId)]).then(
+      ([trip, results]) => {
+        if (!isCurrent()) return;
+        setState({ kind: 'ready', data: { role: trip.my_role, results, memos: {} } });
+
+        // 조율 필요 후보의 메모는 후보 상세에서 가져온다(D16, 작성자 없음).
+        for (const { candidate_id } of results.needs_discussion) {
+          getCandidate(candidate_id)
+            .then(
+              ({ hard_memos }) => hard_memos,
+              () => null,
+            )
+            .then((memos) => {
+              if (!isCurrent()) return;
+              setState((previous) => {
+                if (previous.kind !== 'ready') return previous;
+                return {
+                  kind: 'ready',
+                  data: {
+                    ...previous.data,
+                    memos: { ...previous.data.memos, [candidate_id]: memos },
+                  },
+                };
+              });
+            });
+        }
       },
       (error: unknown) => {
         if (isCurrent()) setState({ kind: 'failed', message: errorGuidance(error) });
@@ -82,31 +86,24 @@ export function TripResults({ tripId }: { tripId: string }) {
 
   useFocusEffect(
     useCallback(() => {
-      focused.current = true;
       setActionError(null);
+      const unsubscribe = onDecisionSettled((settledTripId, outcome) => {
+        if (settledTripId !== tripId) return;
+        if (!outcome.ok) setActionError(errorGuidance(outcome.error));
+        load();
+      });
       load();
       return () => {
-        focused.current = false;
+        unsubscribe();
         setConfirming(null);
       };
-    }, [load]),
-  );
-
-  // 확정·확정 취소가 끝나면(이 화면이 보낸 요청이 아니어도) 최신 결과를 다시 불러온다.
-  useEffect(
-    () =>
-      onDecisionSettled((settledTripId) => {
-        if (settledTripId === tripId && focused.current) load();
-      }),
-    [load, tripId],
+    }, [load, tripId]),
   );
 
   function decide(item: ResultItem, action: DecisionAction) {
     setConfirming(null);
     setActionError(null);
-    sendDecision(tripId, item.candidate_id, action)?.catch((error: unknown) => {
-      setActionError(errorGuidance(error));
-    });
+    sendDecision(tripId, item.candidate_id, action);
   }
 
   const isHost = state.kind === 'ready' && state.data.role === 'HOST';

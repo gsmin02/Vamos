@@ -17,6 +17,7 @@ import type { DecidedCandidate, DecisionGroup } from '@/api/types';
 import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
 
+import { onDecisionSettled } from './decision-requests';
 import { SOURCE_NAMES, isSafeLink } from './labels';
 
 type ScreenState =
@@ -52,8 +53,12 @@ export function TripDecisions({ tripId }: { tripId: string }) {
   useFocusEffect(
     useCallback(() => {
       setLinkError(null);
+      const unsubscribe = onDecisionSettled((settledTripId) => {
+        if (settledTripId === tripId) load();
+      });
       load();
-    }, [load]),
+      return unsubscribe;
+    }, [load, tripId]),
   );
 
   function open(url: string) {
