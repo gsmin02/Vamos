@@ -5,7 +5,7 @@
 """
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import (
     MAX_RESULTS,
+    PlaceSearchError,
     PlaceSearchProvider,
     PlaceSuggestion,
     SearchRegion,
@@ -112,7 +113,7 @@ def _resolve(
     url = share_input.source_url
     if url is None and text is not None and len(text) <= MAX_QUERY_LENGTH:
         # 직접 입력한 장소명은 그대로 검색어다(FR-002, D23).
-        return _Outcome(text, [], _search(text, share_input.region, place_search))
+        return _search([text], [], share_input.region, place_search)
 
     place_id = None
     if url is not None and share_input.source_type == SourceType.KAKAO_MAP:
@@ -121,9 +122,9 @@ def _resolve(
     if map_share is not None:
         # 지도 앱 공유는 장소명으로 찾고, 공유한 주소와 같은 결과를 앞에 둔다(설계서 10.2, D34).
         clues = [Clue(map_share.name)]
-        query, suggestions = _search_clues(clues, share_input.region, place_search)
-        ranked = _rank(suggestions, place_id=place_id, address=map_share.address)
-        return _Outcome(query, clues, ranked)
+        outcome = _search_clues(clues, share_input.region, place_search)
+        ranked = _rank(outcome.suggestions, place_id=place_id, address=map_share.address)
+        return replace(outcome, suggestions=ranked)
 
     meta_title = None
     metadata_unavailable = False
@@ -141,8 +142,9 @@ def _resolve(
     if not clues:
         reason = FailReason.METADATA_UNAVAILABLE if metadata_unavailable else FailReason.NO_CLUE
         return _Outcome(None, [], [], meta_title, reason)
-    query, suggestions = _search_clues(clues, share_input.region, place_search)
-    return _Outcome(query, clues, _rank(suggestions, place_id=place_id), meta_title)
+    outcome = _search_clues(clues, share_input.region, place_search)
+    ranked = _rank(outcome.suggestions, place_id=place_id)
+    return replace(outcome, suggestions=ranked, meta_title=meta_title)
 
 
 def _kakao_place_id(url: str) -> str | None:
@@ -161,23 +163,29 @@ def _kakao_place_id(url: str) -> str | None:
 
 def _search_clues(
     clues: list[Clue], region: SearchRegion, place_search: PlaceSearchProvider
-) -> tuple[str | None, list[PlaceSuggestion]]:
-    """단서를 우선순위대로 검색해 처음으로 결과가 나온 검색어와 결과를 돌려준다.
-
-    모든 단서에 결과가 없으면 첫 단서의 검색어와 빈 목록이다.
-    """
-    queries = [_clue_query(clue) for clue in clues]
-    for query in queries:
-        suggestions = _search(query, region, place_search)
-        if suggestions:
-            return query, suggestions
-    return (queries[0] if queries else None), []
+) -> _Outcome:
+    return _search([_clue_query(clue) for clue in clues], clues, region, place_search)
 
 
 def _search(
-    query: str, region: SearchRegion, place_search: PlaceSearchProvider
-) -> list[PlaceSuggestion]:
-    return place_search.search(query, region)[:MAX_RESULTS]
+    queries: list[str],
+    clues: list[Clue],
+    region: SearchRegion,
+    place_search: PlaceSearchProvider,
+) -> _Outcome:
+    """검색어를 차례로 검색해 처음으로 결과가 나온 검색어와 결과를 돌려준다.
+
+    모든 검색어에 결과가 없으면 첫 검색어와 NO_RESULT다. 장소 검색이 재시도 후에도 실패하면
+    그 검색어와 EXTERNAL_TIMEOUT이다(api.md 4장 FailReason).
+    """
+    for query in queries:
+        try:
+            suggestions = place_search.search(query, region)[:MAX_RESULTS]
+        except PlaceSearchError:
+            return _Outcome(query, clues, [], fail_reason=FailReason.EXTERNAL_TIMEOUT)
+        if suggestions:
+            return _Outcome(query, clues, suggestions)
+    return _Outcome(queries[0], clues, [], fail_reason=FailReason.NO_RESULT)
 
 
 def _clue_query(clue: Clue) -> str:

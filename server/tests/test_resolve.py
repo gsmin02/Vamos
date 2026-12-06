@@ -8,9 +8,11 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
 from vamos.api import shares
 from vamos.core.regions import REGIONS
@@ -614,3 +616,131 @@ def test_resolve_without_metadata_and_text_clue_needs_input(
         "METADATA_UNAVAILABLE",
         url,
     )
+
+
+# 5. 장소를 찾지 못한 해석
+
+
+def test_resolve_with_metadata_but_without_clue_needs_input(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    link_fetcher.metadata = LinkMetadata(title="Instagram", description="오늘의 기록")
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["fail_reason"], body["query"]) == (
+        "NEEDS_INPUT",
+        "NO_CLUE",
+        None,
+    )
+    assert place_search.calls == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "query", "clues"),
+    [
+        ({"text": "없는가게 본점"}, "없는가게 본점", []),
+        (
+            {"text": f"📍없는가게 본점 {NAVER_BLOG}"},
+            "없는가게 본점",
+            [{"name": "없는가게", "branch": "본점", "region": None}],
+        ),
+    ],
+)
+def test_resolve_without_result_needs_input(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    fields: dict[str, str],
+    query: str,
+    clues: list[dict[str, str | None]],
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, **fields)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body == {
+        "share_id": share_id,
+        "status": "NEEDS_INPUT",
+        "source_type": "OTHER" if not clues else "NAVER_BLOG",
+        "query": query,
+        "clues": clues,
+        "suggestions": [],
+        "fail_reason": "NO_RESULT",
+    }
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason, share.clues) == (
+        ShareStatus.NEEDS_INPUT,
+        "NO_RESULT",
+        clues,
+    )
+
+
+def _kakao_failure(failure: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if failure == "timeout":
+            raise httpx2.ReadTimeout("timed out", request=request)
+        return httpx2.Response(429 if failure == "429" else 503)
+
+    return respond
+
+
+@pytest.mark.parametrize("failure", ["429", "timeout", "503"])
+def test_place_search_failure_needs_input_and_keeps_share(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    link_fetcher: StubLinkFetcher,
+    failure: str,
+) -> None:
+    """TC-13. Kakao Local이 재시도 후에도 실패하면 NEEDS_INPUT(EXTERNAL_TIMEOUT)이다."""
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 해운대점 {NAVER_BLOG}")
+    transport = httpx2.MockTransport(_kakao_failure(failure))
+    with httpx2.Client(transport=transport) as kakao_client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
+        app.dependency_overrides[shares.get_place_search] = lambda: provider
+        response = _resolve(client, share_id, auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "share_id": share_id,
+        "status": "NEEDS_INPUT",
+        "source_type": "NAVER_BLOG",
+        "query": "바모스커피 해운대점",
+        "clues": [{"name": "바모스커피", "branch": "해운대점", "region": None}],
+        "suggestions": [],
+        "fail_reason": "EXTERNAL_TIMEOUT",
+    }
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_INPUT, "EXTERNAL_TIMEOUT")
+
+
+def test_resolve_again_replaces_previous_result(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """NEEDS_INPUT에서 다시 해석해 찾으면 NEEDS_CONFIRMATION이 되고 fail_reason이 지워진다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    _use_places(app, [])
+    assert _resolve(client, share_id, auth_headers).json()["fail_reason"] == "NO_RESULT"
+
+    _use_places(app, FAKE_PLACES)
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["fail_reason"]) == ("NEEDS_CONFIRMATION", None)
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_CONFIRMATION, None)
