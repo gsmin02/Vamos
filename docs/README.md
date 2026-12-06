@@ -57,7 +57,7 @@
 ### S-04 초대와 참여 `server`
 
 - [x] 초대 링크 재발급, 이전 링크 무효, 링크 주소는 `PUBLIC_BASE_URL` 뒤에 `/i/{token}` — `POST /v1/trips/{trip_id}/invite` (FR-014)
-- [ ] 예외: 방장이 아니면 403 `HOST_ONLY` (NFR-005)
+- [x] 예외: 방장이 아니면 403 `HOST_ONLY` (NFR-005)
 - [ ] 닉네임으로 참여, 이미 멤버면 그대로 응답 — `POST /v1/invites/{invite_token}/join` (FR-014, US-03)
 - [ ] 예외: 만료·재발급·없는 토큰 410 `INVITE_EXPIRED` (FR-014, TC-20)
 - [ ] 예외: 닉네임 1자·13자 422 `INVALID_INPUT`, 여행방 안 중복 409 `NICKNAME_TAKEN` (FR-014, TC-10)

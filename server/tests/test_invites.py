@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from vamos.repositories.models import Trip
+from vamos.repositories.models import Role, Trip, TripMember
 from vamos.services.invite_service import hash_invite_token
 
 
@@ -28,6 +28,25 @@ def other_headers(client: TestClient) -> dict[str, str]:
     """방장이 아닌 두 번째 기기."""
     response = client.post("/v1/devices")
     assert response.status_code == 201
+    return {"Authorization": f"Bearer {response.json()['device_token']}"}
+
+
+@pytest.fixture
+def member_headers(
+    client: TestClient, created: dict[str, Any], db_session: Session
+) -> dict[str, str]:
+    """방장이 만든 여행방에 일행(MEMBER)으로 들어 있는 기기."""
+    response = client.post("/v1/devices")
+    assert response.status_code == 201
+    db_session.add(
+        TripMember(
+            trip_id=UUID(created["trip"]["trip_id"]),
+            user_id=UUID(response.json()["user_id"]),
+            nickname="민준",
+            role=Role.MEMBER,
+        )
+    )
+    db_session.commit()
     return {"Authorization": f"Bearer {response.json()['device_token']}"}
 
 
@@ -91,3 +110,25 @@ def test_reissue_invite_errors(
     response = client.post(f"/v1/trips/{uuid4()}/invite", headers=auth_headers)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_reissue_invite_host_only(
+    client: TestClient,
+    member_headers: dict[str, str],
+    created: dict[str, Any],
+    db_session: Session,
+) -> None:
+    trip = db_session.get(Trip, UUID(created["trip"]["trip_id"]))
+    assert trip is not None
+    token_hash = trip.invite_token_hash
+
+    response = client.post(_reissue_path(created), headers=member_headers)
+
+    assert response.status_code == 403
+    assert response.json()["error"] == {
+        "code": "HOST_ONLY",
+        "message": "방장만 할 수 있어요.",
+        "field": None,
+    }
+    db_session.refresh(trip)
+    assert trip.invite_token_hash == token_hash
