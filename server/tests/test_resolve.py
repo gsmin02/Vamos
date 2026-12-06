@@ -16,7 +16,12 @@ from vamos.api import shares
 from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
 from vamos.repositories.models import Role, SharedItem, ShareStatus, TripMember
-from vamos.resolver.link_fetcher import LinkMetadata
+from vamos.resolver.link_fetcher import (
+    FetchFailure,
+    LinkFetchError,
+    LinkMetadata,
+    SafeLinkFetcher,
+)
 
 NAVER_BLOG = "https://blog.naver.com/vamos/1"
 INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
@@ -40,10 +45,13 @@ class StubLinkFetcher:
 
     def __init__(self, metadata: LinkMetadata | None = None) -> None:
         self.metadata = metadata or LinkMetadata(title=None)
+        self.error: LinkFetchError | None = None
         self.calls: list[str] = []
 
     def fetch(self, url: str) -> LinkMetadata:
         self.calls.append(url)
+        if self.error is not None:
+            raise self.error
         return self.metadata
 
 
@@ -196,8 +204,8 @@ def test_resolve_returns_at_most_five_suggestions(
         def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
             return [_place(str(number), f"바모스커피 {number}호점") for number in range(7)]
 
-    app.dependency_overrides[shares.get_place_search] = ManyResults
-    app.dependency_overrides[shares.get_link_fetcher] = StubLinkFetcher
+    app.dependency_overrides[shares.get_place_search] = lambda: ManyResults()
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: StubLinkFetcher()
     share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
 
     body = _resolve(client, share_id, auth_headers).json()
@@ -513,3 +521,96 @@ def test_query_from_long_clue_is_cut_to_100_characters(
 
     assert body["query"] == "바" * 100
     assert place_search.calls == [("바" * 100, BUSAN)]
+
+
+# 4. 메타데이터 없이 이어 가기
+
+
+def _fail_metadata(app: FastAPI, link_fetcher: StubLinkFetcher, failure: str) -> None:
+    """메타데이터 3초 초과, 또는 실제 조회기로 내부 주소 링크를 차단한다(TC-12, TC-18)."""
+    if failure == "timeout":
+        link_fetcher.error = LinkFetchError(FetchFailure.TIMEOUT)
+    else:
+        app.dependency_overrides[shares.get_link_fetcher] = lambda: SafeLinkFetcher()
+
+
+METADATA_FAILURES = [
+    ("timeout", INSTAGRAM),
+    ("internal", "http://127.0.0.1/admin"),
+    ("internal", "http://169.254.169.254/latest/meta-data/"),
+]
+
+
+@pytest.mark.parametrize(("failure", "url"), METADATA_FAILURES)
+def test_resolve_continues_with_text_clue_without_metadata(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    failure: str,
+    url: str,
+) -> None:
+    _fail_metadata(app, link_fetcher, failure)
+    share_id = _share(client, trip_id, auth_headers, url=url, text="📍바모스커피 해운대점")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"]) == ("NEEDS_CONFIRMATION", "바모스커피 해운대점")
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[0])]
+
+
+def test_map_share_text_finds_place_when_metadata_times_out(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """TC-12. 지도 앱 공유 텍스트에 상호가 있으면 메타데이터 없이 결과를 준다."""
+    link_fetcher.error = LinkFetchError(FetchFailure.TIMEOUT)
+    text = "[네이버 지도]\n바모스커피 해운대점\nhttps://naver.me/abcd"
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"]) == ("NEEDS_CONFIRMATION", "바모스커피 해운대점")
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[0])]
+
+
+@pytest.mark.parametrize(("failure", "url"), METADATA_FAILURES)
+def test_resolve_without_metadata_and_text_clue_needs_input(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    failure: str,
+    url: str,
+) -> None:
+    """TC-12, TC-18. 공유 항목은 남고 NEEDS_INPUT(METADATA_UNAVAILABLE)이다."""
+    _fail_metadata(app, link_fetcher, failure)
+    share_id = _share(client, trip_id, auth_headers, url=url, text="여기 가 보자")
+
+    response = _resolve(client, share_id, auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "share_id": share_id,
+        "status": "NEEDS_INPUT",
+        "source_type": "INSTAGRAM" if failure == "timeout" else "OTHER",
+        "query": None,
+        "clues": [],
+        "suggestions": [],
+        "fail_reason": "METADATA_UNAVAILABLE",
+    }
+    assert place_search.calls == []
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason, share.source_url) == (
+        ShareStatus.NEEDS_INPUT,
+        "METADATA_UNAVAILABLE",
+        url,
+    )

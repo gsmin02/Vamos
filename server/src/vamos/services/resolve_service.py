@@ -23,7 +23,7 @@ from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType, Trip
 from vamos.resolver.clue_extractor import Clue, extract_clues, extract_map_share
-from vamos.resolver.link_fetcher import LinkMetadataFetcher
+from vamos.resolver.link_fetcher import LinkFetchError, LinkMetadataFetcher
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
 
@@ -126,14 +126,21 @@ def _resolve(
         return _Outcome(query, clues, ranked)
 
     meta_title = None
+    metadata_unavailable = False
     texts = [text] if text else []
     if url is not None:
-        metadata = link_fetcher.fetch(url)
-        meta_title = metadata.title
-        texts += [value for value in (metadata.title, metadata.description) if value]
+        try:
+            metadata = link_fetcher.fetch(url)
+        except LinkFetchError:
+            # 차단·시간 초과여도 공유 텍스트의 단서로 이어 간다(설계서 15장 API 오류).
+            metadata_unavailable = True
+        else:
+            meta_title = metadata.title
+            texts += [value for value in (metadata.title, metadata.description) if value]
     clues = extract_clues(texts)
     if not clues:
-        return _Outcome(None, [], [], meta_title, FailReason.NO_CLUE)
+        reason = FailReason.METADATA_UNAVAILABLE if metadata_unavailable else FailReason.NO_CLUE
+        return _Outcome(None, [], [], meta_title, reason)
     query, suggestions = _search_clues(clues, share_input.region, place_search)
     return _Outcome(query, clues, _rank(suggestions, place_id=place_id), meta_title)
 
