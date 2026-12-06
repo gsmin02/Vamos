@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import Role, Trip, TripMember
+from vamos.services import invite_service
 from vamos.services.invite_service import hash_invite_token
 
 
@@ -192,3 +193,86 @@ def test_join_requires_device(client: TestClient, created: dict[str, Any]) -> No
     response = client.post(_join_path(created["invite"]["token"]), json={"nickname": "민준"})
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def _assert_invite_expired(response: Any) -> None:
+    assert response.status_code == 410
+    assert response.json()["error"] == {
+        "code": "INVITE_EXPIRED",
+        "message": "만료된 초대예요.",
+        "field": None,
+    }
+
+
+def test_join_with_reissued_token(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+) -> None:
+    """TC-20: 재발급하면 이전 링크로는 참여할 수 없고 새 링크로는 참여한다."""
+    old_token = created["invite"]["token"]
+    new_token = client.post(_reissue_path(created), headers=auth_headers).json()["token"]
+
+    _assert_invite_expired(
+        client.post(_join_path(old_token), json={"nickname": "민준"}, headers=other_headers)
+    )
+    response = client.post(_join_path(new_token), json={"nickname": "민준"}, headers=other_headers)
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize("token", ["no-such-token", "A" * 43, "%E2%9C%93"])
+def test_join_with_unknown_token(
+    client: TestClient, other_headers: dict[str, str], created: dict[str, Any], token: str
+) -> None:
+    _assert_invite_expired(
+        client.post(_join_path(token), json={"nickname": "민준"}, headers=other_headers)
+    )
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expected_status"),
+    [
+        (timedelta(days=30) - timedelta(microseconds=1), 201),
+        (timedelta(days=30), 410),
+        (timedelta(days=31), 410),
+    ],
+)
+def test_join_after_expiry(
+    client: TestClient,
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    elapsed: timedelta,
+    expected_status: int,
+) -> None:
+    """초대는 만든 뒤 30일 동안 유효하다. 30일이 되는 시각부터 410이다."""
+    created_at = datetime.fromisoformat(created["trip"]["created_at"])
+    monkeypatch.setattr(invite_service, "utc_now", lambda: created_at + elapsed)
+
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": "민준"}, headers=other_headers
+    )
+
+    assert response.status_code == expected_status
+    if expected_status == 410:
+        _assert_invite_expired(response)
+
+
+def test_member_join_with_expired_token(
+    client: TestClient,
+    member_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """이미 멤버여도 만료된 링크는 410이다. 여행방은 멤버 API로 연다."""
+    created_at = datetime.fromisoformat(created["trip"]["created_at"])
+    monkeypatch.setattr(invite_service, "utc_now", lambda: created_at + timedelta(days=30))
+
+    _assert_invite_expired(
+        client.post(
+            _join_path(created["invite"]["token"]),
+            json={"nickname": "민준"},
+            headers=member_headers,
+        )
+    )

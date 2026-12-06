@@ -43,7 +43,8 @@ def join_trip(
     반환값은 (여행방 ID, 멤버, 새로 참여했는지)다.
     """
     trip = trip_repo.get_trip_by_invite_hash(db, hash_invite_token(token))
-    if trip is None:
+    # 재발급으로 바뀐 토큰과 없는 토큰은 해시가 맞는 여행방이 없다. 만료 시각부터는 만료다.
+    if trip is None or trip.invite_expires_at <= utc_now():
         raise APIError(ErrorCode.INVITE_EXPIRED)
     trip_id = trip.id
     member = db.get(TripMember, (trip_id, user_id))
