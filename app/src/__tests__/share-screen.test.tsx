@@ -95,8 +95,21 @@ function ShareDetailStub() {
   return <Text>장소 확인 {shareId}</Text>;
 }
 
+/** 이어지는 화면(S8 후보 상세)의 자리 */
+function CandidateDetailStub() {
+  const { candidateId } = useLocalSearchParams<{ candidateId: string }>();
+  return <Text>후보 상세 {candidateId}</Text>;
+}
+
 async function renderShareScreen(initialUrl = '/share?tripId=trip-1') {
-  await renderRouter({ share: ShareScreen, 'shares/[shareId]': ShareDetailStub }, { initialUrl });
+  await renderRouter(
+    {
+      share: ShareScreen,
+      'shares/[shareId]': ShareDetailStub,
+      'candidates/[candidateId]': CandidateDetailStub,
+    },
+    { initialUrl },
+  );
   await screen.findByRole('radio', { name: '부산 2박 3일' });
 }
 
@@ -245,5 +258,46 @@ describe('S5 공유 받기: 저장 완료', () => {
 
     expect(screen).toHavePathname('/shares/share-1');
     expect(screen.getByText('장소 확인 share-1')).toBeOnTheScreen();
+  });
+});
+
+describe('S5 공유 받기: 이미 후보가 된 링크', () => {
+  it('응답 항목이 CONFIRMED면 "이미 후보에 있어요"와 함께 S8 후보 상세로 안내한다 (15 데이터 오류)', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(
+          200,
+          share({ status: 'CONFIRMED', candidate_id: 'candidate-1', duplicate: true }),
+        ),
+      ],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('이미 후보에 있어요')).toBeOnTheScreen();
+    expect(screen.queryByText('저장했어요')).toBeNull();
+    expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: '후보 보기' }));
+
+    expect(screen).toHavePathname('/candidates/candidate-1');
+    expect(screen.getByText('후보 상세 candidate-1')).toBeOnTheScreen();
+  });
+
+  it('같은 링크라도 아직 확정 전이면(duplicate: true) 기존 항목으로 장소 확인을 이어 간다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(200, share({ status: 'NEEDS_INPUT', duplicate: true }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+
+    expect(screen).toHavePathname('/shares/share-1');
   });
 });

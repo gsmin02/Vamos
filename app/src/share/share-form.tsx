@@ -171,16 +171,40 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
 
       {saved ? (
         <View style={styles.card} accessibilityLiveRegion="polite">
-          <Text style={styles.cardTitle}>저장했어요</Text>
-          <Text style={styles.hint} numberOfLines={1}>
-            {saved.source_url ?? saved.shared_text}
-          </Text>
-          <Button
-            title="장소 확인하기"
-            onPress={() =>
-              router.push({ pathname: '/shares/[shareId]', params: { shareId: saved.share_id } })
-            }
-          />
+          {saved.status === 'CONFIRMED' && saved.candidate_id !== null ? (
+            // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
+            <>
+              <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
+              <Text style={styles.hint} numberOfLines={1}>
+                {saved.source_url ?? saved.shared_text}
+              </Text>
+              <Button
+                title="후보 보기"
+                onPress={() =>
+                  router.push({
+                    pathname: '/candidates/[candidateId]',
+                    params: { candidateId: saved.candidate_id },
+                  })
+                }
+              />
+            </>
+          ) : (
+            <>
+              <Text style={styles.cardTitle}>저장했어요</Text>
+              <Text style={styles.hint} numberOfLines={1}>
+                {saved.source_url ?? saved.shared_text}
+              </Text>
+              <Button
+                title="장소 확인하기"
+                onPress={() =>
+                  router.push({
+                    pathname: '/shares/[shareId]',
+                    params: { shareId: saved.share_id },
+                  })
+                }
+              />
+            </>
+          )}
         </View>
       ) : null}
 
