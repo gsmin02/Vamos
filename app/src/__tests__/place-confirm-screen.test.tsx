@@ -119,6 +119,25 @@ describe('S6 장소 확인: 해석 결과', () => {
     expect(await screen.findByText('○○커피 1점')).toBeOnTheScreen();
     expect(resolveShare).toHaveBeenCalledTimes(2);
   });
+
+  it('해석 요청이 계속 실패해도 장소 이름으로 검색하거나 나중에 확인할 수 있다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', null))
+      .mockRejectedValueOnce(new ApiError('EXTERNAL_UNAVAILABLE', 'timeout', 503));
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved());
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: '다시 시도' }));
+
+    expect(await screen.findByText(/장소 이름으로 다시 검색하거나 나중에/)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
+    await fireEvent.changeText(screen.getByLabelText('검색어'), '해운대 카페');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+    expect(searchShare).toHaveBeenCalledWith('share-1', { query: '해운대 카페' });
+    expect(resolveShare).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+  });
 });
 
 describe('S6 장소 확인: 검색어 고치기와 나중에', () => {
@@ -313,6 +332,28 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
     expect(screen.getByRole('radio', { name: '○○커피 2점' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '다시 검색' })).toBeDisabled();
     await fireEvent.press(screen.getByRole('button', { name: '저장하는 중' }));
+    expect(confirmShare).toHaveBeenCalledTimes(1);
+
+    await act(() => response.resolve(created));
+    expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
+  });
+
+  it('저장 응답 전에 복귀하면 재검색과 재저장을 막고 완료를 표시한다', async () => {
+    const response = Promise.withResolvers<ConfirmShareResult>();
+    jest.mocked(confirmShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    await testRouter.push('/shares/share-2');
+    await testRouter.back('/shares/share-1');
+
+    const search = screen.getByRole('button', { name: '다시 검색' });
+    const save = screen.getByRole('button', { name: '저장하는 중' });
+    expect(search).toBeDisabled();
+    expect(save).toBeDisabled();
+    await fireEvent.press(search);
+    await fireEvent.press(save);
+    expect(searchShare).not.toHaveBeenCalled();
     expect(confirmShare).toHaveBeenCalledTimes(1);
 
     await act(() => response.resolve(created));

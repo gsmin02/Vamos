@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -20,6 +20,8 @@ import { CATEGORY_LABELS, FAIL_REASON_LABELS, SOURCE_LABELS, clueText } from './
 import { useLatestRequest } from './latest-request';
 import { checkQuery } from './text';
 
+const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.';
+
 type Phase =
   | { kind: 'resolving' }
   | { kind: 'failed'; message: string }
@@ -36,6 +38,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const confirmPending = useRef(false);
   const begin = useLatestRequest();
   const resolving = phase.kind === 'resolving';
   const busy = searching || saving;
@@ -49,6 +52,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   const startResolve = useCallback(() => {
     const isCurrent = begin();
+    setQueryError(null);
     resolveShare(shareId).then(
       (result) => {
         if (isCurrent()) showResult(result);
@@ -61,15 +65,14 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   useFocusEffect(
     useCallback(() => {
-      // 포커스를 잃어 무시한 응답이 버튼을 계속 잠그지 않게 한다.
+      // 포커스를 잃어 무시한 검색 응답이 버튼을 계속 잠그지 않게 한다.
       setSearching(false);
-      setSaving(false);
       if (resolving) startResolve();
     }, [resolving, startResolve]),
   );
 
   function search() {
-    if (busy) return;
+    if (busy || confirmPending.current) return;
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
@@ -99,10 +102,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     categories: Category[],
     reason: string | null,
   ) {
-    if (busy) return;
+    if (busy || confirmPending.current) return;
+    // 라우트는 shareId를 키로 사용한다. 이 항목의 확정 결과는 포커스를 잃어도 유지한다.
+    confirmPending.current = true;
     setSaving(true);
     setSaveError(null);
-    const isCurrent = begin();
     confirmShare(shareId, {
       provider: place.provider,
       provider_place_id: place.provider_place_id,
@@ -111,12 +115,12 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       reason,
     }).then(
       (confirmed) => {
-        if (!isCurrent()) return;
+        confirmPending.current = false;
         setSaving(false);
         setPhase({ kind: 'confirmed', confirmed });
       },
       (error: unknown) => {
-        if (!isCurrent()) return;
+        confirmPending.current = false;
         setSaving(false);
         setSaveError(errorGuidance(error));
       },
@@ -138,18 +142,6 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }
 
-  if (phase.kind === 'failed') {
-    return (
-      <View style={styles.content}>
-        <Text style={styles.error} accessibilityRole="alert">
-          {phase.message}
-        </Text>
-        <Button title="다시 시도" onPress={() => setPhase({ kind: 'resolving' })} />
-        <Button title="나중에" onPress={leave} />
-      </View>
-    );
-  }
-
   if (phase.kind === 'confirmed') {
     const { confirmed } = phase;
     return (
@@ -160,6 +152,41 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         <Text style={styles.text}>출처 {confirmed.source_count}개</Text>
         <Button title="완료" onPress={leave} />
       </View>
+    );
+  }
+
+  const searchForm = (
+    <View style={styles.card}>
+      <Text style={styles.label}>검색어 고치기</Text>
+      <TextInput
+        accessibilityLabel="검색어"
+        value={queryText}
+        onChangeText={setQueryText}
+        onSubmitEditing={search}
+        editable={!busy}
+        returnKeyType="search"
+        style={styles.input}
+      />
+      {queryError ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {queryError}
+        </Text>
+      ) : null}
+      <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
+    </View>
+  );
+
+  if (phase.kind === 'failed') {
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+        <Text style={styles.error} accessibilityRole="alert">
+          {phase.message}
+        </Text>
+        <Text style={styles.text}>{SEARCH_GUIDANCE}</Text>
+        <Button title="다시 시도" disabled={busy} onPress={() => setPhase({ kind: 'resolving' })} />
+        {searchForm}
+        <Button title="나중에" onPress={leave} />
+      </ScrollView>
     );
   }
 
@@ -180,7 +207,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
           {result.fail_reason ? (
             <Text style={styles.text}>{FAIL_REASON_LABELS[result.fail_reason]}</Text>
           ) : null}
-          <Text style={styles.text}>장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.</Text>
+          <Text style={styles.text}>{SEARCH_GUIDANCE}</Text>
         </View>
       )}
       <Text style={styles.text}>
@@ -215,24 +242,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         />
       ) : null}
 
-      <View style={styles.card}>
-        <Text style={styles.label}>검색어 고치기</Text>
-        <TextInput
-          accessibilityLabel="검색어"
-          value={queryText}
-          onChangeText={setQueryText}
-          onSubmitEditing={search}
-          editable={!busy}
-          returnKeyType="search"
-          style={styles.input}
-        />
-        {queryError ? (
-          <Text style={styles.error} accessibilityRole="alert">
-            {queryError}
-          </Text>
-        ) : null}
-        <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
-      </View>
+      {searchForm}
       <Button title="나중에" disabled={saving} onPress={leave} />
     </ScrollView>
   );
