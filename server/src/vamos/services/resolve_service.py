@@ -60,6 +60,7 @@ class _Outcome:
     clues: list[Clue]
     suggestions: list[PlaceSuggestion]
     meta_title: str | None = None
+    fail_reason: FailReason | None = None
 
 
 def resolve_share(
@@ -109,6 +110,10 @@ def _resolve(
 ) -> _Outcome:
     text = share_input.shared_text
     url = share_input.source_url
+    if url is None and text is not None and len(text) <= MAX_QUERY_LENGTH:
+        # 직접 입력한 장소명은 그대로 검색어다(FR-002, D23).
+        return _Outcome(text, [], _search(text, share_input.region, place_search))
+
     place_id = None
     if url is not None and share_input.source_type == SourceType.KAKAO_MAP:
         place_id = _kakao_place_id(url)
@@ -127,6 +132,8 @@ def _resolve(
         meta_title = metadata.title
         texts += [value for value in (metadata.title, metadata.description) if value]
     clues = extract_clues(texts)
+    if not clues:
+        return _Outcome(None, [], [], meta_title, FailReason.NO_CLUE)
     query, suggestions = _search_clues(clues, share_input.region, place_search)
     return _Outcome(query, clues, _rank(suggestions, place_id=place_id), meta_title)
 
@@ -154,10 +161,16 @@ def _search_clues(
     """
     queries = [_clue_query(clue) for clue in clues]
     for query in queries:
-        suggestions = place_search.search(query, region)[:MAX_RESULTS]
+        suggestions = _search(query, region, place_search)
         if suggestions:
             return query, suggestions
     return (queries[0] if queries else None), []
+
+
+def _search(
+    query: str, region: SearchRegion, place_search: PlaceSearchProvider
+) -> list[PlaceSuggestion]:
+    return place_search.search(query, region)[:MAX_RESULTS]
 
 
 def _clue_query(clue: Clue) -> str:
@@ -196,7 +209,7 @@ def _save(db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcom
         raise APIError(ErrorCode.NOT_FOUND)
     status = ShareStatus.NEEDS_CONFIRMATION if outcome.suggestions else ShareStatus.NEEDS_INPUT
     share.status = status
-    share.fail_reason = None
+    share.fail_reason = outcome.fail_reason
     share.clues = [asdict(clue) for clue in outcome.clues]
     if outcome.meta_title is not None:
         share.meta_title = outcome.meta_title
@@ -208,5 +221,5 @@ def _save(db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcom
         query=outcome.query,
         clues=outcome.clues,
         suggestions=outcome.suggestions,
-        fail_reason=None,
+        fail_reason=outcome.fail_reason,
     )

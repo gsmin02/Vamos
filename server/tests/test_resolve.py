@@ -410,3 +410,106 @@ def test_place_id_of_other_source_does_not_change_order(
         "22222222",
         "33333333",
     ]
+
+
+# 3. 검색어 규칙
+
+SENTENCE = "오늘 날씨가 정말 좋아서 산책했어요 "  # 단서가 없는 20자 문장
+
+
+def test_place_name_without_link_is_query_as_is(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """FR-002. 직접 입력한 장소명은 단서를 찾지 않고 그대로 검색한다."""
+    share_id = _share(client, trip_id, auth_headers, text="  바모스커피 해운대점 ")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["source_type"] == "OTHER"
+    assert (body["query"], body["clues"]) == ("바모스커피 해운대점", [])
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[0])]
+    assert place_search.calls == [("바모스커피 해운대점", BUSAN)]
+    assert link_fetcher.calls == []
+
+
+def test_text_of_100_characters_without_link_is_query(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    text = SENTENCE * 4 + "바모스커피 해운대점 " + "가" * 9
+    assert len(text) == 100
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["query"] == text
+    assert place_search.calls == [(text, BUSAN)]
+
+
+def test_text_of_101_characters_without_link_makes_query_from_clue(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    text = SENTENCE * 4 + "📍바모스커피 해운대점 " + "가" * 9
+    assert len(text) == 101
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["query"] == "바모스커피 해운대점"
+    assert body["clues"] == [{"name": "바모스커피", "branch": "해운대점", "region": None}]
+    assert body["status"] == "NEEDS_CONFIRMATION"
+    assert link_fetcher.calls == []
+
+
+def test_text_of_101_characters_without_clue_needs_input(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    text = SENTENCE * 5 + "가"
+    assert len(text.strip()) == 101
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body == {
+        "share_id": share_id,
+        "status": "NEEDS_INPUT",
+        "source_type": "OTHER",
+        "query": None,
+        "clues": [],
+        "suggestions": [],
+        "fail_reason": "NO_CLUE",
+    }
+    assert place_search.calls == []
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_INPUT, "NO_CLUE")
+
+
+def test_query_from_long_clue_is_cut_to_100_characters(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍{'바' * 120} {NAVER_BLOG}")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["query"] == "바" * 100
+    assert place_search.calls == [("바" * 100, BUSAN)]
