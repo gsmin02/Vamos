@@ -524,3 +524,203 @@ def test_categories_default_to_category_hint(
     assert response.status_code == 201
     [candidate] = _candidates(db_session)
     assert candidate.categories == expected == place.category_hint
+
+
+# 4. 범주와 추천 이유 검사
+
+
+@pytest.mark.parametrize(
+    ("categories", "expected"),
+    [
+        (["SHOP", "CAFE", "FOOD"], ["SHOP", "CAFE", "FOOD"]),
+        (["STAY"], ["STAY"]),
+        ([" CULTURE ", "SIGHT"], ["CULTURE", "SIGHT"]),
+    ],
+)
+def test_one_to_three_categories_are_saved_in_order(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    categories: list[str],
+    expected: list[str],
+) -> None:
+    """TC-08. 범주 1~3개는 보낸 순서대로 저장한다. 값은 앞뒤 공백을 지운 뒤 검사한다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+
+    response = _confirm(client, share_id, auth_headers, categories=categories)
+
+    assert response.status_code == 201
+    [candidate] = _candidates(db_session)
+    assert candidate.categories == expected
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        [],
+        ["FOOD", "CAFE", "SIGHT", "SHOP"],
+        ["CAFE", "CAFE"],
+        ["CAFE", " CAFE"],
+        ["BAR"],
+        ["cafe"],
+        [""],
+        [1],
+        [None],
+        [["CAFE"]],
+    ],
+)
+def test_invalid_categories_are_rejected(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    categories: list[Any],
+) -> None:
+    """TC-08. 범주 0개·4개·중복·허용값 밖은 422 INVALID_CATEGORY이고 아무것도 바꾸지 않는다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    place_search.calls.clear()
+
+    response = _confirm(client, share_id, auth_headers, categories=categories)
+
+    assert _error(response) == (422, "INVALID_CATEGORY", "categories")
+    assert place_search.calls == []
+    assert _stored(db_session, share_id).status == ShareStatus.NEEDS_CONFIRMATION
+    assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [("가" * 200, "가" * 200), (f"  {'가' * 200}  ", "가" * 200), ("   ", None), (None, None)],
+)
+def test_reason_up_to_200_characters_is_saved(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    reason: str | None,
+    expected: str | None,
+) -> None:
+    """TC-09. 이유 200자는 저장한다. 공백만 있으면 값 없음(null)이다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+
+    response = _confirm(client, share_id, auth_headers, reason=reason)
+
+    assert response.status_code == 201
+    [candidate] = _candidates(db_session)
+    assert candidate.reason == expected
+
+
+def test_place_id_of_40_and_query_of_100_characters_are_accepted(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+) -> None:
+    place_id, query = "1" * 40, "바모스커피 " + "가" * 94
+    assert len(query) == 100
+    _use_places(app, [COFFEE.model_copy(update={"provider_place_id": place_id, "name": query})])
+    share_id = _resolved_share(client, trip_id, auth_headers, text=query)
+
+    response = _confirm(client, share_id, auth_headers, provider_place_id=place_id, query=query)
+
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"reason": "가" * 201}, "reason"),
+        ({"reason": "바다\x00뷰"}, "reason"),
+        ({"categories": "CAFE"}, "categories"),
+        ({"categories": {"CAFE": True}}, "categories"),
+        ({"provider": "GOOGLE"}, "provider"),
+        ({"provider": None}, "provider"),
+        ({"provider_place_id": ""}, "provider_place_id"),
+        ({"provider_place_id": "   "}, "provider_place_id"),
+        ({"provider_place_id": "1" * 41}, "provider_place_id"),
+        ({"provider_place_id": "fake\x00-1"}, "provider_place_id"),
+        ({"provider_place_id": 1}, "provider_place_id"),
+        ({"query": ""}, "query"),
+        ({"query": "   "}, "query"),
+        ({"query": "가" * 101}, "query"),
+        ({"query": "바모스\x00커피"}, "query"),
+    ],
+)
+def test_invalid_input_is_rejected(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    fields: dict[str, Any],
+    field: str,
+) -> None:
+    """TC-09. 이유 201자를 비롯한 형식·길이 오류는 422 INVALID_INPUT이고 아무것도 바꾸지 않는다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    place_search.calls.clear()
+
+    response = _confirm(client, share_id, auth_headers, **fields)
+
+    assert _error(response) == (422, "INVALID_INPUT", field)
+    assert place_search.calls == []
+    assert _stored(db_session, share_id).status == ShareStatus.NEEDS_CONFIRMATION
+    assert _candidates(db_session) == []
+
+
+@pytest.mark.parametrize(
+    "missing", ["provider", "provider_place_id", "query"], ids=lambda field: f"no_{field}"
+)
+def test_required_field_is_needed(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    missing: str,
+) -> None:
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    body = {"provider": "KAKAO", "provider_place_id": "fake-1", "query": COFFEE_QUERY}
+    del body[missing]
+
+    response = client.post(f"/v1/shares/{share_id}/confirm", json=body, headers=auth_headers)
+
+    assert _error(response) == (422, "INVALID_INPUT", missing)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("no_token_and_invalid_category", (401, "UNAUTHORIZED", None)),
+        ("outsider_and_invalid_category", (422, "INVALID_CATEGORY", "categories")),
+        ("outsider_and_long_reason", (422, "INVALID_INPUT", "reason")),
+        ("missing_share_and_invalid_category", (422, "INVALID_CATEGORY", "categories")),
+        ("received_share_and_invalid_category", (422, "INVALID_CATEGORY", "categories")),
+    ],
+)
+def test_input_errors_come_before_share_checks(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    case: str,
+    expected: tuple[int, str, str | None],
+) -> None:
+    """인증(401) → 본문 형식(422) → 범주(422) → 항목(404) → 멤버(403) → 상태(409) 순서다(D45)."""
+    share_id = _share(client, trip_id, auth_headers, COFFEE_QUERY)  # RECEIVED
+    outsider_headers, _ = _register_device(client)
+    invalid: dict[str, Any] = {"categories": ["BAR"]}
+    requests: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = {
+        "no_token_and_invalid_category": (share_id, {}, invalid),
+        "outsider_and_invalid_category": (share_id, outsider_headers, invalid),
+        "outsider_and_long_reason": (share_id, outsider_headers, {"reason": "가" * 201}),
+        "missing_share_and_invalid_category": (str(uuid4()), auth_headers, invalid),
+        "received_share_and_invalid_category": (share_id, auth_headers, invalid),
+    }
+    target, headers, fields = requests[case]
+
+    assert _error(_confirm(client, target, headers, **fields)) == expected
+    assert place_search.calls == []

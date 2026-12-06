@@ -3,14 +3,14 @@
 from collections.abc import Callable
 from datetime import datetime
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
-from vamos.adapters.place_search import Category, PlaceSearchProvider, PlaceSuggestion
+from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
 from vamos.core.auth import CurrentUserId
 from vamos.repositories import share_repo
 from vamos.repositories.db import get_session
@@ -100,7 +100,8 @@ class ShareConfirm(BaseModel):
     provider: Annotated[Literal["KAKAO"], BeforeValidator(_strip)]
     provider_place_id: ProviderPlaceId
     query: SearchQuery
-    categories: list[Category] | None = None
+    # 값 검사는 INVALID_CATEGORY로 알리도록 서비스가 한다(D45).
+    categories: list[Any] | None = None
     reason: Reason | None = None
 
 

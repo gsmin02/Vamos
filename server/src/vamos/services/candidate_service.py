@@ -5,9 +5,10 @@
 """
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from time import sleep
+from typing import cast, get_args
 from uuid import UUID
 
 from psycopg.errors import UniqueViolation
@@ -29,6 +30,8 @@ from vamos.repositories.models import (
     Trip,
 )
 
+_MAX_CATEGORIES = 3  # 범주는 1~3개다(설계서 13.2).
+_CATEGORIES = frozenset(get_args(Category))
 _MAX_SAVE_RETRIES = 3
 
 
@@ -46,7 +49,7 @@ def confirm_share(
     *,
     provider_place_id: str,
     query: str,
-    categories: list[Category] | None,
+    categories: Sequence[object] | None,
     reason: str | None,
     place_search: PlaceSearchProvider,
 ) -> ConfirmResult:
@@ -54,14 +57,31 @@ def confirm_share(
 
     범주를 생략하거나 null로 보내면 고른 장소의 추천 범주(category_hint)다(api.md 7.15).
     """
+    chosen = None if categories is None else _validate_categories(categories)
     region = _read_region(db, share_id, user_id)
     suggestions = place_search.search(query, region)
     suggestion = next(
         place for place in suggestions if place.provider_place_id == provider_place_id
     )
-    if categories is None:
-        categories = suggestion.category_hint
-    return _save(db, share_id, user_id, suggestion, categories, reason)
+    if chosen is None:
+        chosen = suggestion.category_hint
+    return _save(db, share_id, user_id, suggestion, chosen, reason)
+
+
+def _validate_categories(categories: Sequence[object]) -> list[Category]:
+    """중복 없는 1~3개의 허용값이면 앞뒤 공백을 지운 범주를 보낸 순서대로 돌려준다.
+
+    그 밖에는 422 INVALID_CATEGORY다(api.md 7.15, TC-08).
+    """
+    values = [value.strip() if isinstance(value, str) else value for value in categories]
+    allowed = [value for value in values if isinstance(value, str) and value in _CATEGORIES]
+    if (
+        not 1 <= len(values) <= _MAX_CATEGORIES
+        or len(allowed) != len(values)
+        or len(set(allowed)) != len(allowed)
+    ):
+        raise APIError(ErrorCode.INVALID_CATEGORY, field="categories")
+    return cast(list[Category], allowed)
 
 
 def _read_region(db: Session, share_id: UUID, user_id: UUID) -> SearchRegion:
