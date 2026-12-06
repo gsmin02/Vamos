@@ -7,13 +7,16 @@ import { ApiError } from '@/api/errors';
 import type { CandidateDetail } from '@/api/types';
 import { useLatestRequest } from '@/resolve/latest-request';
 
+type SaveKind = 'candidate' | 'vote';
+/** 폼마다 따로 두는 리마운트 키. 저장에 성공한 폼만 서버 값으로 다시 초기화한다. */
+type FormKeys = Record<SaveKind, number>;
+
 type DetailState =
   | { kind: 'loading' }
   | { kind: 'failed'; message: string }
-  | { kind: 'ready'; detail: CandidateDetail; revision: number };
+  | { kind: 'ready'; detail: CandidateDetail; keys: FormKeys };
 
 type SaveOutcome = { success: true } | { success: false; error: unknown };
-type SaveKind = 'candidate' | 'vote';
 type PendingSave = { kind: SaveKind; outcome: Promise<SaveOutcome> };
 
 // 같은 후보를 다시 열어도 진행 중인 쓰기 요청은 하나만 유지한다.
@@ -25,22 +28,28 @@ export function useCandidateDetail(candidateId: string) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [voteLocked, setVoteLocked] = useState(false);
   const watchSave = useRef<((pending: PendingSave) => void) | null>(null);
-  const revision = useRef(0);
+  const formKeys = useRef<FormKeys>({ candidate: 0, vote: 0 });
   const begin = useLatestRequest();
 
-  const load = useCallback(() => {
-    const isCurrent = begin();
-    setVoteLocked(false);
-    setState({ kind: 'loading' });
-    getCandidate(candidateId).then(
-      (detail) => {
-        if (isCurrent()) setState({ kind: 'ready', detail, revision: ++revision.current });
-      },
-      (error: unknown) => {
-        if (isCurrent()) setState({ kind: 'failed', message: errorGuidance(error) });
-      },
-    );
-  }, [begin, candidateId]);
+  /** background면 지금 화면과 작성 중인 입력을 그대로 둔 채 다시 읽는다. */
+  const load = useCallback(
+    (background = false) => {
+      const isCurrent = begin();
+      if (!background) {
+        setVoteLocked(false);
+        setState({ kind: 'loading' });
+      }
+      return getCandidate(candidateId).then(
+        (detail) => {
+          if (isCurrent()) setState({ kind: 'ready', detail, keys: { ...formKeys.current } });
+        },
+        (error: unknown) => {
+          if (isCurrent()) setState({ kind: 'failed', message: errorGuidance(error) });
+        },
+      );
+    },
+    [begin, candidateId],
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -49,11 +58,17 @@ export function useCandidateDetail(candidateId: string) {
         setSaveError(null);
         void pending.outcome.then((outcome) => {
           if (watchSave.current !== watch) return;
-          setSaving(null);
           if (outcome.success) {
             // 복귀 직후 조회가 저장 전 상태를 읽었어도 이 조회로 교체한다.
-            load();
-          } else if (
+            // 저장한 폼만 새 값으로 초기화하고, 다시 읽을 때까지 저장 잠금을 유지한다.
+            formKeys.current[pending.kind] += 1;
+            void load(true).then(() => {
+              if (watchSave.current === watch) setSaving(null);
+            });
+            return;
+          }
+          setSaving(null);
+          if (
             pending.kind === 'vote' &&
             outcome.error instanceof ApiError &&
             outcome.error.status === 409 &&

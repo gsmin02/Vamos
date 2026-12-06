@@ -44,12 +44,12 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         <Text accessibilityRole="alert" style={styles.error}>
           {state.message}
         </Text>
-        <Button title="다시 시도" onPress={load} />
+        <Button title="다시 시도" onPress={() => void load()} />
       </View>
     );
   }
 
-  const { detail, revision } = state;
+  const { detail, keys } = state;
   const locked = voteLocked || detail.status === 'CONFIRMED';
 
   async function openSource(url: string) {
@@ -96,7 +96,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         )}
       </View>
       <CandidateEditor
-        key={revision}
+        key={keys.candidate}
         categories={detail.categories}
         reason={detail.reason}
         disabled={saving !== null}
@@ -104,7 +104,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         onSave={(patch) => save('candidate', () => updateCandidate(candidateId, patch))}
       />
       <VoteForm
-        key={`vote-${revision}-${locked}`}
+        key={`${keys.vote}-${locked}`}
         myVote={detail.my_vote}
         disabled={saving !== null}
         locked={locked}

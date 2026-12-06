@@ -498,3 +498,47 @@ it('저장 완료 후 조회가 포커스 복귀 직후의 느린 조회보다 �
   expect(screen.getByRole('checkbox', { name: '쇼핑' })).toBeChecked();
   expect(requestLines(requests)).toEqual([GET, PATCH, GET, GET]);
 });
+
+it('어려워요 초안을 쓰는 중 후보 정보를 저장해도 어려워요 초안이 남는다', async () => {
+  const edited = { ...candidate, reason: '노을이 예뻐요' };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, edited].map((detail) => jsonResponse(200, detail)),
+    [PATCH]: [jsonResponse(200, edited)],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '어려워요' }));
+  await fireEvent.press(screen.getByRole('radio', { name: '예산' }));
+  await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), '비싸요');
+  await fireEvent.changeText(screen.getByLabelText('추천 이유'), edited.reason);
+  await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+
+  await screen.findByRole('button', { name: '후보 정보 저장', disabled: true });
+  expect(requestLines(requests)).toEqual([GET, PATCH, GET]);
+  expect(screen.getByDisplayValue(edited.reason)).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '어려워요' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '예산' })).toBeChecked();
+  expect(screen.getByDisplayValue('비싸요')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeEnabled();
+});
+
+it('추천 이유 초안을 쓰는 중 의사 표시를 저장해도 추천 이유 초안이 남는다', async () => {
+  const wanted: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'WANT', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { want: 3, neutral: 1, hard: 0, voted: 4, not_voted: 0 },
+  };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, wanted].map((detail) => jsonResponse(200, detail)),
+    [PUT]: [jsonResponse(200, { candidate_id: ID, ...wanted.my_vote, votes: wanted.votes })],
+  });
+  await openCandidate();
+  await fireEvent.changeText(await screen.findByLabelText('추천 이유'), '주차가 편해요');
+  await fireEvent.press(screen.getByRole('radio', { name: '가고 싶어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+
+  expect(await screen.findByText('가고 싶어요 3명')).toBeOnTheScreen();
+  expect(requestLines(requests)).toEqual([GET, PUT, GET]);
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeChecked();
+  expect(screen.getByDisplayValue('주차가 편해요')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: '후보 정보 저장' })).toBeEnabled();
+});
