@@ -115,7 +115,9 @@ def resolve_share(
     if mode == "ai":
         raise APIError(ErrorCode.AI_NO_RESULT)
     budgeted_search = _BudgetedPlaceSearch(place_search, clock, deadline)
-    outcome = _resolve(share_input, budgeted_search, link_fetcher)
+    outcome = _resolve(
+        share_input, budgeted_search, link_fetcher, budget_expired=lambda: clock() >= deadline
+    )
     if clock() > deadline:
         outcome = replace(outcome, suggestions=[], fail_reason=FailReason.EXTERNAL_TIMEOUT)
     # 순위를 매긴 뒤 자른다(api.md 6.10).
@@ -232,6 +234,7 @@ def _resolve(
     share_input: _ShareInput,
     place_search: PlaceSearchProvider,
     link_fetcher: LinkMetadataFetcher,
+    budget_expired: Callable[[], bool],
 ) -> _Outcome:
     text = share_input.shared_text
     url = share_input.source_url
@@ -255,7 +258,10 @@ def _resolve(
     meta_title = None
     metadata_unavailable = False
     texts = [text] if text else []
-    if url is not None:
+    if url is not None and budget_expired():
+        # 항목을 읽는 동안 예산을 다 썼으면 링크를 조회하지 않고 텍스트의 단서만 저장한다.
+        metadata_unavailable = True
+    elif url is not None:
         try:
             metadata = link_fetcher.fetch(url)
         except LinkFetchError:

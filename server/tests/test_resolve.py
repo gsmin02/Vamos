@@ -20,6 +20,7 @@ from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvide
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchError, PlaceSuggestion, SearchRegion
 from vamos.api import shares
+from vamos.core import permissions
 from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
 from vamos.repositories.models import (
@@ -914,6 +915,32 @@ def test_resolve_does_not_search_after_metadata_used_budget(
     assert (body["status"], body["fail_reason"]) == ("NEEDS_INPUT", "EXTERNAL_TIMEOUT")
     assert body["clues"] == [{"name": "바모스커피", "branch": "해운대점", "region": None}]
     assert place_search.calls == []
+
+
+def test_resolve_does_not_fetch_link_after_reading_share_used_budget(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    clock: FakeClock,
+) -> None:
+    """DB 읽기가 예산을 다 쓰면 링크를 조회하지 않고 EXTERNAL_TIMEOUT이다."""
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM, text="📍바모스커피 해운대점")
+    require_trip_member = permissions.require_trip_member
+
+    def slow_membership_check(db: Session, trip: UUID, user: UUID) -> Any:
+        clock.now += 5.01
+        return require_trip_member(db, trip, user)
+
+    monkeypatch.setattr(resolve_service, "require_trip_member", slow_membership_check)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["fail_reason"]) == ("NEEDS_INPUT", "EXTERNAL_TIMEOUT")
+    assert body["clues"] == [{"name": "바모스커피", "branch": "해운대점", "region": None}]
+    assert (link_fetcher.calls, place_search.calls) == ([], [])
 
 
 def test_resolve_stops_waiting_for_place_search_at_budget(
