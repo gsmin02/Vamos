@@ -127,6 +127,7 @@ def test_opens_quick_tunnel_to_local_server(fake_bin: Path, tmp_path: Path) -> N
     args = json.loads(args_file.read_text(encoding="utf-8"))
     assert args == [
         "tunnel",
+        "--config=",
         "--no-autoupdate",
         "--loglevel",
         "info",
@@ -152,14 +153,17 @@ def test_shows_settings_for_new_address(fake_bin: Path) -> None:
     assert result.stdout.count(f"EXPO_PUBLIC_API_BASE_URL={TUNNEL_URL}\n") == 1
 
 
-def _request_failed(path: str) -> str:
+def _request_failed(path: str, *, quoted: bool = False) -> str:
     """원본 서버에 닿지 못한 요청의 로그. cloudflared는 info 수준에서도 요청 주소 전체를 남긴다."""
+    destination = f"{TUNNEL_URL}{path}"
+    if quoted:
+        destination = f'"{destination}"'
     return _log(
         "05:00",
         "ERR",
         'Request failed error="Unable to reach the origin service. The service may be down or it '
         "may not be responding to traffic from cloudflared: dial tcp 127.0.0.1:8000: connect: "
-        f'connection refused" connIndex=0 dest={TUNNEL_URL}{path} event=0 ip=198.41.192.7 '
+        f'connection refused" connIndex=0 dest={destination} event=0 ip=198.41.192.7 '
         "type=http",
     )
 
@@ -169,7 +173,13 @@ def _request_failed(path: str) -> str:
     [
         pytest.param("/i/test-token", "/i/***", id="invite-page"),
         pytest.param("/v1/invites/test-token/join", "/v1/invites/***/join", id="join"),
-        pytest.param("/i/test-token?from=kakao", "/i/***?from=kakao", id="invite-page-query"),
+        pytest.param("/i/test-token?from=test-query&next=room", "/i/***", id="invite-page-query"),
+        pytest.param(
+            "/v1/invites/test-token/join?next=%2Froom", "/v1/invites/***/join", id="join-query"
+        ),
+        pytest.param("/health?token=test-query", "/health", id="other-path-query"),
+        pytest.param("/health?next=it's-private", "/health", id="unquoted-apostrophe-in-query"),
+        pytest.param("/health?next=%2Fi%2Ftest-token", "/health", id="encoded-invite-in-query"),
         pytest.param(
             "/v1/trips/7c1e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90/invite",
             "/v1/trips/7c1e2a54-3f0b-4b8e-9b7a-2d4f1e6c8a90/invite",
@@ -185,6 +195,14 @@ def test_masks_invite_token_in_tunnel_log(fake_bin: Path, path: str, logged_path
     assert not result.stderr
 
 
+def test_removes_query_from_quoted_destination(fake_bin: Path) -> None:
+    log = _request_failed(r"/health?next=\"private room\"", quoted=True)
+
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=log))
+
+    assert result.stdout == _request_failed("/health", quoted=True)
+
+
 def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path) -> None:
     path = "/%69/test-token"
     result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=_request_failed(path)))
@@ -193,7 +211,7 @@ def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path) -> None:
     assert not result.stderr
 
 
-def test_local_server_omits_invite_paths_from_access_log() -> None:
+def test_local_server_omits_invite_paths_from_request_logs() -> None:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -208,6 +226,8 @@ def test_local_server_omits_invite_paths_from_access_log() -> None:
                 "--fd",
                 str(fd),
                 "--no-access-log",
+                "--ws",
+                "none",
             ],
             cwd=SCRIPT.parent.parent,
             pass_fds=(fd,),
@@ -230,6 +250,20 @@ def test_local_server_omits_invite_paths_from_access_log() -> None:
                         assert json.loads(body) == {"status": "ok"}
                     else:
                         assert 400 <= response.status < 500
+                http.request(
+                    "GET",
+                    "/i/ws-test-token?next=ws-test-query",
+                    headers={
+                        "Connection": "Upgrade",
+                        "Upgrade": "websocket",
+                        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+                        "Sec-WebSocket-Version": "13",
+                    },
+                )
+                response = http.getresponse()
+                assert 400 <= response.status < 500
+                assert response.getheader("Content-Type") == "application/json"
+                response.read()
             finally:
                 http.close()
                 server.terminate()
@@ -237,6 +271,8 @@ def test_local_server_omits_invite_paths_from_access_log() -> None:
 
     assert "Application startup complete" in logs
     assert "test-token" not in logs
+    assert "ws-test-query" not in logs
+    assert "Unsupported upgrade request." in logs
     assert "GET /health" not in logs
 
 

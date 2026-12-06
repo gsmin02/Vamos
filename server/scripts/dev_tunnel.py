@@ -1,8 +1,8 @@
-"""개발용 HTTPS 주소를 연다(D34).
+"""개발용 HTTPS 주소를 연다(D37).
 
 Cloudflare 임시 터널(Quick Tunnel)로 로컬 서버(http://127.0.0.1:8000)에 공개 HTTPS 주소를 붙인다.
-cloudflared의 로그는 초대 토큰 자리를 가려 터미널에 넘기고(D21), 새 주소가 나오면 그 주소로
-바꿀 설정을 보여 준다.
+cloudflared의 로그는 URL 쿼리를 빼고 초대 토큰 자리를 가려 터미널에 넘긴다(D21).
+새 주소가 나오면 그 주소로 바꿀 설정을 보여 준다.
 
     cd server
     uv run scripts/dev_tunnel.py
@@ -23,6 +23,10 @@ TUNNEL_URL_IN_BANNER = re.compile(r"\|\s+(https://[a-z0-9-]+\.trycloudflare\.com
 
 # 초대 토큰이 든 경로: /i/{token}, /v1/invites/{token}/join(api.md 6.3)
 INVITE_TOKEN_IN_PATH = re.compile(r"(/i/|/v1/invites/)[^/?#\s\"'\\]+")
+# cloudflared는 공백이나 따옴표가 든 필드 값을 큰따옴표로 감싼다.
+QUERY_IN_HTTP_URL = re.compile(
+    r'(="https?://[^?"\\\r\n]+)\?(?:\\.|[^"\\\r\n])*|(https?://[^?\s"\\]+)\?[^\s"\\]*'
+)
 
 
 def tunnel_command(cloudflared: str) -> list[str]:
@@ -34,6 +38,8 @@ def tunnel_command(cloudflared: str) -> list[str]:
     return [
         cloudflared,
         "tunnel",
+        # 기본 설정 파일의 ingress가 --url보다 앞서므로 빈 설정 경로를 명시한다.
+        "--config=",
         "--no-autoupdate",
         "--loglevel",
         "info",
@@ -45,6 +51,7 @@ def tunnel_command(cloudflared: str) -> list[str]:
 
 
 def mask_invite_tokens(line: str) -> str:
+    line = QUERY_IN_HTTP_URL.sub(r"\1\2", line)
     decoded = unquote(line)
     if decoded != line and INVITE_TOKEN_IN_PATH.search(decoded):
         return "[dev_tunnel] 인코딩된 초대 경로가 포함된 로그를 가렸습니다.\n"
