@@ -43,11 +43,18 @@ from vamos.main import create_app
 from vamos.repositories import db
 from vamos.repositories.models import SourceType
 from vamos.resolver.link_fetcher import LinkMetadata
-from vamos.resolver.source_parser import InvalidUrlError, normalize_url, validate_url
+from vamos.resolver.source_parser import (
+    InvalidUrlError,
+    detect_source_type,
+    normalize_url,
+    validate_url,
+)
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 Mode = Literal["fake", "live"]
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+EXPECTED_COUNTS = {"MAP_APP": 5, "BLOG": 10, "INSTAGRAM": 15}
+MATCH_RATE_TARGETS = {"MAP_APP": "90%", "BLOG": "70%", "INSTAGRAM": "50%"}
 
 
 class LinkSample(BaseModel):
@@ -80,8 +87,8 @@ class LinkSample(BaseModel):
 class Measurement:
     source: str
     matched: bool
-    save_ms: float
-    resolve_ms: float
+    save_ms: float | None
+    resolve_ms: float | None
 
 
 class MeasurementError(Exception):
@@ -137,12 +144,20 @@ def default_dataset() -> list[LinkSample]:
 
 
 def load_dataset(path: Path) -> list[LinkSample]:
+    error_message = "Cannot read --dataset as a JSON array of valid link samples"
     try:
         samples = TypeAdapter(list[LinkSample]).validate_json(path.read_bytes())
-    except (OSError, ValidationError) as exc:
-        raise MeasurementError(
-            "Cannot read --dataset as a JSON array of valid link samples"
-        ) from exc
+    except OSError as exc:
+        raise MeasurementError(error_message) from exc
+    except ValidationError as exc:
+        location = exc.errors(include_input=False)[0]["loc"]
+        if location and isinstance(location[0], int):
+            error_message += f" (item {location[0] + 1}"
+            if len(location) > 1:
+                field = location[1] if location[1] in LinkSample.model_fields else "unknown field"
+                error_message += f": {field}"
+            error_message += ")"
+        raise MeasurementError(error_message) from exc
     if not samples:
         raise MeasurementError("--dataset must contain at least one link sample")
     if len({(item.region_code, normalize_url(item.url)) for item in samples}) != len(samples):
@@ -217,7 +232,7 @@ def _post(
 
 def measure(samples: Sequence[LinkSample], mode: Mode) -> list[Measurement]:
     provider, fetcher = ("fake", "fake") if mode == "fake" else ("kakao", "http")
-    with TemporaryDirectory(prefix="measure-links-", dir=SERVER_DIR) as directory:
+    with TemporaryDirectory(prefix="measure-links-") as directory:
         url = URL.create("sqlite", database=str(Path(directory) / "measure.db")).render_as_string()
         config = Config()
         config.set_main_option("script_location", str(SERVER_DIR / "alembic"))
@@ -259,34 +274,41 @@ def _measure_samples(samples: Sequence[LinkSample], mode: Mode) -> list[Measurem
             trip_ids[region_code] = trip.trip_id
 
         for index, sample in enumerate(samples, 1):
-            if mode == "fake":
-                _install_fake_adapters(app, sample)
+            source = detect_source_type(sample.url)
+            save_ms = None
+            try:
+                if mode == "fake":
+                    _install_fake_adapters(app, sample)
 
-            saved, save_ms = _post(
-                client,
-                f"/v1/trips/{trip_ids[sample.region_code]}/shares",
-                201,
-                f"Sample {index} share",
-                headers=headers,
-                json={"client_request_id": str(uuid4()), "url": sample.url, "text": sample.text},
-            )
-            share = SavedShare.model_validate_json(saved.content)
-            resolved, resolve_ms = _post(
-                client,
-                f"/v1/shares/{share.share_id}/resolve",
-                200,
-                f"Sample {index} resolve",
-                headers=headers,
-            )
-            result = ResolveResult.model_validate_json(resolved.content)
-            results.append(
-                Measurement(
-                    source_group(result.source_type),
-                    in_top_five(sample, result.suggestions),
-                    save_ms,
-                    resolve_ms,
+                saved, save_ms = _post(
+                    client,
+                    f"/v1/trips/{trip_ids[sample.region_code]}/shares",
+                    201,
+                    f"Sample {index} share",
+                    headers=headers,
+                    json={
+                        "client_request_id": str(uuid4()),
+                        "url": sample.url,
+                        "text": sample.text,
+                    },
                 )
-            )
+                share = SavedShare.model_validate_json(saved.content)
+                source = share.source_type
+                resolved, resolve_ms = _post(
+                    client,
+                    f"/v1/shares/{share.share_id}/resolve",
+                    200,
+                    f"Sample {index} resolve",
+                    headers=headers,
+                )
+                result = ResolveResult.model_validate_json(resolved.content)
+                source = result.source_type
+                matched = in_top_five(sample, result.suggestions)
+            except Exception:
+                # TestClient가 서버 예외를 다시 던져도 이 표본만 미스로 기록한다.
+                results.append(Measurement(source_group(source), False, save_ms, None))
+            else:
+                results.append(Measurement(source_group(source), matched, save_ms, resolve_ms))
     return results
 
 
@@ -299,6 +321,8 @@ def render_report(results: Sequence[Measurement], mode: Mode) -> str:
     groups: dict[str, list[Measurement]] = {}
     for result in results:
         groups.setdefault(result.source, []).append(result)
+    successful = [result for result in results if result.resolve_ms is not None]
+    error_count = len(results) - len(successful)
     description = (
         "오프라인 파이프라인 드라이런입니다. 매칭률은 합성 응답을 기준으로 계산했으며 "
         "지연에는 외부 API와 네트워크가 포함되지 않습니다."
@@ -308,38 +332,63 @@ def render_report(results: Sequence[Measurement], mode: Mode) -> str:
     lines = [
         "# 링크 테스트 세트 측정",
         "",
-        f"실행 모드 `{mode}` · 공유 저장 및 기본 해석 {len(results)}건 완료",
+        f"실행 모드 `{mode}` · 표본 {len(results)}건 측정 · 오류 {error_count}건",
         "",
         description,
         "",
-        "| 출처 | 적중/표본 | Top-5 match rate |",
-        "| --- | ---: | ---: |",
     ]
+    if {source: len(group) for source, group in groups.items()} != EXPECTED_COUNTS:
+        lines.extend(
+            ["경고: 데이터셋 구성이 30건(지도 앱 5, 블로그 10, 인스타그램 15)과 다릅니다.", ""]
+        )
+    lines.extend(["| 출처 | 적중/표본 | Top-5 match rate | 목표 |", "| --- | ---: | ---: | ---: |"])
     for source, group in [("전체", results), *groups.items()]:
         matches = sum(result.matched for result in group)
-        lines.append(f"| {source} | {matches}/{len(group)} | {matches / len(group):.1%} |")
+        target = MATCH_RATE_TARGETS.get(source, "—")
+        lines.append(
+            f"| {source} | {matches}/{len(group)} | {matches / len(group):.1%} | {target} |"
+        )
     lines.extend(
         [
             "",
+            "오류 표본은 매칭률에 미스로 집계하며, 저장·해석 p95에서는 모두 제외합니다.",
+            "",
             "| 엔드포인트 | p95 (ms) | 목표 (ms) |",
             "| --- | ---: | ---: |",
-            f"| 공유 저장 | {p95_ms([result.save_ms for result in results]):.2f} | 2,000 |",
-            f"| 기본 해석 | {p95_ms([result.resolve_ms for result in results]):.2f} | 5,000 |",
-            "",
         ]
     )
+    for endpoint, values, target_ms in (
+        (
+            "공유 저장",
+            [result.save_ms for result in successful if result.save_ms is not None],
+            "2,000",
+        ),
+        (
+            "기본 해석",
+            [result.resolve_ms for result in successful if result.resolve_ms is not None],
+            "5,000",
+        ),
+    ):
+        latency = f"{p95_ms(values):.2f}" if values else "—"
+        lines.append(f"| {endpoint} | {latency} | {target_ms} |")
+    lines.append("")
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("fake", "live"), default="fake")
-    parser.add_argument("--dataset", type=Path, help="JSON array of link samples")
+    parser.add_argument(
+        "--dataset", type=Path, help="JSON array of link samples (required in live mode)"
+    )
     parser.add_argument("--output", type=Path, help="Markdown path (default: stdout)")
     args = parser.parse_args(argv)
 
     if args.mode == "live" and not os.environ.get("KAKAO_REST_API_KEY", "").strip():
         print("KAKAO_REST_API_KEY is required in the environment for --mode live", file=sys.stderr)
+        return 2
+    if args.mode == "live" and args.dataset is None:
+        print("--dataset is required for --mode live", file=sys.stderr)
         return 2
 
     try:

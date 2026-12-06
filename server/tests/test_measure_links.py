@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from types import ModuleType
@@ -83,12 +84,25 @@ def test_report_aggregates_matches_and_p95(measure_links: ModuleType) -> None:
         measure_links.Measurement("INSTAGRAM", True, 4.0, 40.0),
     ]
     report = measure_links.render_report(measurements, "fake")
-    assert "| 전체 | 2/4 | 50.0% |" in report
-    assert "| MAP_APP | 1/2 | 50.0% |" in report
-    assert "| BLOG | 0/1 | 0.0% |" in report
-    assert "| INSTAGRAM | 1/1 | 100.0% |" in report
+    assert "| 출처 | 적중/표본 | Top-5 match rate | 목표 |" in report
+    assert "| 전체 | 2/4 | 50.0% | — |" in report
+    assert "| MAP_APP | 1/2 | 50.0% | 90% |" in report
+    assert "| BLOG | 0/1 | 0.0% | 70% |" in report
+    assert "| INSTAGRAM | 1/1 | 100.0% | 50% |" in report
     assert "| 공유 저장 | 4.00 | 2,000 |" in report
     assert "| 기본 해석 | 40.00 | 5,000 |" in report
+    assert "경고:" in report
+
+
+def test_report_warns_about_wrong_source_counts_even_with_30_samples(
+    measure_links: ModuleType,
+) -> None:
+    measurements = [
+        measure_links.Measurement(source, True, 1.0, 1.0)
+        for source, count in [("MAP_APP", 4), ("BLOG", 11), ("INSTAGRAM", 15)]
+        for _ in range(count)
+    ]
+    assert "경고:" in measure_links.render_report(measurements, "fake")
 
 
 def test_fake_measures_all_samples_through_fastapi(
@@ -120,10 +134,80 @@ def test_fake_measures_all_samples_through_fastapi(
         assert resolved == (f"/v1/shares/{share_id}/resolve", 200, share_id)
     report = output.read_text(encoding="utf-8")
     assert "오프라인" in report
+    assert "경고:" not in report
     for group, count in [("전체", 30), ("MAP_APP", 5), ("BLOG", 10), ("INSTAGRAM", 15)]:
         assert f"| {group} | {count}/{count} | 100.0% |" in report
     assert re.search(r"\| 공유 저장 \| \d+\.\d{2} \| 2,000 \|", report)
     assert re.search(r"\| 기본 해석 \| \d+\.\d{2} \| 5,000 \|", report)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "failure"),
+    [
+        ("/shares", "status"),
+        ("/resolve", "status"),
+        ("/resolve", "exception"),
+        ("/resolve", "body"),
+    ],
+)
+def test_batch_reports_failed_sample_and_continues(
+    measure_links: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    failure: str,
+) -> None:
+    original_post = TestClient.post
+    original_post_count = 0
+
+    def fail_first_sample(client: TestClient, url: str, **kwargs: Any) -> httpx2.Response:
+        nonlocal original_post_count
+        if url.endswith(endpoint):
+            original_post_count += 1
+            if original_post_count == 1:
+                if failure == "exception":
+                    raise RuntimeError("sample response failed")
+                if failure == "body":
+                    return httpx2.Response(200, json={})
+                return httpx2.Response(500)
+        return original_post(client, url, **kwargs)
+
+    monkeypatch.setattr(TestClient, "post", fail_first_sample)
+    output = tmp_path / "report.md"
+    assert measure_links.main(["--output", str(output)]) == 0
+    assert original_post_count == 30
+    report = output.read_text(encoding="utf-8")
+    assert "오류 1건" in report
+    assert "| 전체 | 29/30 | 96.7% |" in report
+    assert "| MAP_APP | 4/5 | 80.0% |" in report
+    assert "| INSTAGRAM | 15/15 | 100.0% |" in report
+
+
+def test_report_excludes_failed_samples_from_p95(measure_links: ModuleType) -> None:
+    failed = measure_links.Measurement("MAP_APP", False, 500.0, None)
+    assert "| 공유 저장 | — | 2,000 |" in measure_links.render_report([failed], "fake")
+    succeeded = measure_links.Measurement("MAP_APP", True, 2.0, 3.0)
+    report = measure_links.render_report([failed, succeeded], "fake")
+    assert "| 공유 저장 | 2.00 | 2,000 |" in report
+    assert "| 기본 해석 | 3.00 | 5,000 |" in report
+
+
+def test_measure_uses_system_temp_directory(
+    measure_links: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    directories: list[Path] = []
+
+    def record_directory(*args: Any, **kwargs: Any) -> tempfile.TemporaryDirectory[str]:
+        directory = tempfile.TemporaryDirectory(*args, **kwargs)
+        directories.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(measure_links, "TemporaryDirectory", record_directory)
+    measure_links.measure(measure_links.default_dataset()[:1], "fake")
+    assert len(directories) == 1
+    assert directories[0].parent == tmp_path
+    assert not directories[0].exists()
 
 
 def test_cli_accepts_json_dataset_and_defaults_to_fake_stdout(
@@ -139,6 +223,34 @@ def test_cli_accepts_json_dataset_and_defaults_to_fake_stdout(
         check=True,
     )
     assert "| BLOG | 1/1 | 100.0% |" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "location"),
+    [
+        ("expected_place_id", ["private-input"], "expected_place_id"),
+        ("private-input", 1, "unknown field"),
+    ],
+)
+def test_invalid_dataset_reports_location_without_input(
+    measure_links: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    value: object,
+    location: str,
+) -> None:
+    path = tmp_path / "links.json"
+    samples = [sample.model_dump() for sample in measure_links.default_dataset()[:12]]
+    samples[-1][field] = value
+    path.write_text(json.dumps(samples), encoding="utf-8")
+
+    assert measure_links.main(["--dataset", str(path)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err.count("\n") == 1
+    assert f"item 12: {location}" in output.err
+    assert "private-input" not in output.err
 
 
 @pytest.mark.parametrize("key", [None, " "])
@@ -160,3 +272,17 @@ def test_live_cli_requires_key(
     assert not result.stdout
     assert "KAKAO_REST_API_KEY" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_live_cli_requires_dataset(
+    measure_links: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unexpected_measure(*args: object) -> None:
+        pytest.fail("live mode must exit before starting a measurement")
+
+    monkeypatch.setenv("KAKAO_REST_API_KEY", "unused-test-key")
+    monkeypatch.setattr(measure_links, "measure", unexpected_measure)
+    assert measure_links.main(["--mode", "live"]) == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == "--dataset is required for --mode live\n"
