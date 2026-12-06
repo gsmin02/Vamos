@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
@@ -406,3 +407,67 @@ def test_join_race_same_device(
     assert response.status_code == 200
     assert response.json()["my_role"] == "MEMBER"
     assert "다른이름" not in {member["nickname"] for member in response.json()["members"]}
+
+
+def _assert_page_headers(response: Any) -> None:
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_invite_page(client: TestClient, created: dict[str, Any]) -> None:
+    token = created["invite"]["token"]
+
+    response = client.get(f"/i/{token}")
+
+    assert response.status_code == 200
+    _assert_page_headers(response)
+    assert f'<a id="open-app" href="vamos://join/{token}">앱에서 열기</a>' in response.text
+    assert "앱이 없나요?" in response.text
+    assert "앱을 설치한 뒤" in response.text
+
+
+def test_invite_page_expired(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_token = created["invite"]["token"]
+    new_token = client.post(_reissue_path(created), headers=auth_headers).json()["token"]
+
+    for token in (old_token, "no-such-token"):
+        response = client.get(f"/i/{token}")
+        assert response.status_code == 410
+        _assert_page_headers(response)
+        assert "만료된 초대예요" in response.text
+        assert token not in response.text
+        assert "vamos://" not in response.text
+
+    assert client.get(f"/i/{new_token}").status_code == 200
+    created_at = datetime.fromisoformat(created["trip"]["created_at"])
+    monkeypatch.setattr(invite_service, "utc_now", lambda: created_at + timedelta(days=31))
+    assert client.get(f"/i/{new_token}").status_code == 410
+
+
+def test_invite_page_escapes_token(
+    client: TestClient, created: dict[str, Any], db_session: Session
+) -> None:
+    """토큰이 HTML이나 스크립트로 해석되지 않는다."""
+    token = "\"><img src=x onerror=alert(1)>'&"
+    trip = db_session.get(Trip, UUID(created["trip"]["trip_id"]))
+    assert trip is not None
+    trip.invite_token_hash = hash_invite_token(token)
+    db_session.commit()
+    path = f"/i/{quote(token, safe='')}"
+
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert f'href="vamos://join/{quote(token, safe="")}"' in response.text
+    assert "<img" not in response.text
+    assert "onerror=alert(1)>" not in response.text
+
+    expired = client.get(f"/i/{quote('<svg onload=alert(1)>', safe='')}")
+    assert expired.status_code == 410
+    assert "alert(1)" not in expired.text

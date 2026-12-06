@@ -36,6 +36,15 @@ def reissue_invite(db: Session, trip_id: UUID) -> tuple[str, datetime]:
     return token, expires_at
 
 
+def find_invited_trip(db: Session, token: str) -> Trip | None:
+    """유효한 초대 토큰의 여행방. 만료·재발급·없는 토큰이면 None이다."""
+    trip = trip_repo.get_trip_by_invite_hash(db, hash_invite_token(token))
+    # 재발급으로 바뀐 토큰과 없는 토큰은 해시가 맞는 여행방이 없다. 만료 시각부터는 만료다.
+    if trip is None or trip.invite_expires_at <= utc_now():
+        return None
+    return trip
+
+
 def join_trip(
     db: Session, token: str, user_id: UUID, nickname: str
 ) -> tuple[UUID, TripMember, bool]:
@@ -43,9 +52,8 @@ def join_trip(
 
     반환값은 (여행방 ID, 멤버, 새로 참여했는지)다.
     """
-    trip = trip_repo.get_trip_by_invite_hash(db, hash_invite_token(token))
-    # 재발급으로 바뀐 토큰과 없는 토큰은 해시가 맞는 여행방이 없다. 만료 시각부터는 만료다.
-    if trip is None or trip.invite_expires_at <= utc_now():
+    trip = find_invited_trip(db, token)
+    if trip is None:
         raise APIError(ErrorCode.INVITE_EXPIRED)
     trip_id = trip.id
     member = trip_repo.get_member(db, trip_id, user_id)
