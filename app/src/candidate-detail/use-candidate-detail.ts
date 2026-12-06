@@ -12,14 +12,15 @@ type DetailState =
   | { kind: 'ready'; detail: CandidateDetail };
 
 type SaveOutcome = { success: true } | { success: false; error: unknown };
-type PendingSave = Promise<SaveOutcome>;
+type SaveKind = 'candidate' | 'vote';
+type PendingSave = { kind: SaveKind; outcome: Promise<SaveOutcome> };
 
 // 같은 후보를 다시 열어도 진행 중인 쓰기 요청은 하나만 유지한다.
 const pendingSaves = new Map<string, PendingSave>();
 
 export function useCandidateDetail(candidateId: string) {
   const [state, setState] = useState<DetailState>({ kind: 'loading' });
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<SaveKind | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const watchSave = useRef<((pending: PendingSave) => void) | null>(null);
   const begin = useLatestRequest();
@@ -40,11 +41,11 @@ export function useCandidateDetail(candidateId: string) {
   useFocusEffect(
     useCallback(() => {
       function watch(pending: PendingSave) {
-        setSaving(true);
+        setSaving(pending.kind);
         setSaveError(null);
-        void pending.then((outcome) => {
+        void pending.outcome.then((outcome) => {
           if (watchSave.current !== watch) return;
-          setSaving(false);
+          setSaving(null);
           if (outcome.success) {
             // 복귀 직후 조회가 저장 전 상태를 읽었어도 이 조회로 교체한다.
             load();
@@ -58,7 +59,7 @@ export function useCandidateDetail(candidateId: string) {
       load();
       const pending = pendingSaves.get(candidateId);
       if (pending) watch(pending);
-      else setSaving(false);
+      else setSaving(null);
 
       return () => {
         watchSave.current = null;
@@ -66,16 +67,17 @@ export function useCandidateDetail(candidateId: string) {
     }, [candidateId, load]),
   );
 
-  function save(write: () => Promise<unknown>) {
+  function save(kind: SaveKind, write: () => Promise<unknown>) {
     const watch = watchSave.current;
     if (!watch || pendingSaves.has(candidateId)) return;
-    const pending = Promise.resolve()
+    const outcome = Promise.resolve()
       .then(write)
       .then<SaveOutcome, SaveOutcome>(
         () => ({ success: true }),
         (error: unknown) => ({ success: false, error }),
       )
       .finally(() => pendingSaves.delete(candidateId));
+    const pending = { kind, outcome };
     pendingSaves.set(candidateId, pending);
     watch(pending);
   }

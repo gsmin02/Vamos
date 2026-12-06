@@ -9,12 +9,13 @@ import {
   View,
 } from 'react-native';
 
-import { updateCandidate } from '@/api/endpoints';
+import { saveVote, updateCandidate } from '@/api/endpoints';
 import { SOURCE_LABELS } from '@/resolve/labels';
 
 import { CandidateEditor } from './candidate-editor';
 import { styles } from './styles';
 import { useCandidateDetail } from './use-candidate-detail';
+import { VoteForm } from './vote-form';
 import { VoteSummary } from './vote-summary';
 
 function safeSourceUrl(value: string | null): string | null {
@@ -96,8 +97,15 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
       <CandidateEditor
         categories={detail.categories}
         reason={detail.reason}
-        saving={saving}
-        onSave={(patch) => save(() => updateCandidate(candidateId, patch))}
+        disabled={saving !== null}
+        saving={saving === 'candidate'}
+        onSave={(patch) => save('candidate', () => updateCandidate(candidateId, patch))}
+      />
+      <VoteForm
+        myVote={detail.my_vote}
+        disabled={saving !== null}
+        saving={saving === 'vote'}
+        onSave={(vote) => save('vote', () => saveVote(candidateId, vote))}
       />
       <VoteSummary
         votes={detail.votes}

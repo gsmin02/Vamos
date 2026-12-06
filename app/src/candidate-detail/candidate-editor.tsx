@@ -10,11 +10,12 @@ import { styles } from './styles';
 type Props = {
   categories: Category[];
   reason: string | null;
+  disabled: boolean;
   saving: boolean;
   onSave: (patch: CandidatePatch) => void;
 };
 
-export function CandidateEditor({ categories, reason, saving, onSave }: Props) {
+export function CandidateEditor({ categories, reason, disabled, saving, onSave }: Props) {
   const [selected, setSelected] = useState(categories);
   const [reasonText, setReasonText] = useState(reason ?? '');
   const checkedReason = checkReason(reasonText);
@@ -32,7 +33,7 @@ export function CandidateEditor({ categories, reason, saving, onSave }: Props) {
   }
 
   const canSave =
-    !saving && validCategories && !('error' in checkedReason) && Object.keys(patch).length > 0;
+    !disabled && validCategories && !('error' in checkedReason) && Object.keys(patch).length > 0;
 
   function toggle(category: Category) {
     setSelected((current) =>
@@ -52,8 +53,8 @@ export function CandidateEditor({ categories, reason, saving, onSave }: Props) {
             <Pressable
               key={category}
               accessibilityRole="checkbox"
-              accessibilityState={{ checked, disabled: saving }}
-              disabled={saving}
+              accessibilityState={{ checked, disabled }}
+              disabled={disabled}
               onPress={() => toggle(category)}
               style={[styles.option, checked && styles.selected]}
             >
@@ -72,7 +73,7 @@ export function CandidateEditor({ categories, reason, saving, onSave }: Props) {
         style={styles.input}
         value={reasonText}
         onChangeText={setReasonText}
-        editable={!saving}
+        editable={!disabled}
         multiline
       />
       <Text style={styles.counter}>

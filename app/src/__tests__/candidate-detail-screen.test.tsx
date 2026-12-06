@@ -191,3 +191,44 @@ it('의사 집계, 사유별 인원과 작성자 없는 메모를 표시한다',
   }
   expect(screen.queryByText(/서윤|다른 멤버/)).toBeNull();
 });
+
+it('세 의사 중 하나를 고르고 저장된 투표를 다시 바꿀 수 있다', async () => {
+  const wanted: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'WANT', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { want: 3, neutral: 1, hard: 0, voted: 4, not_voted: 0 },
+  };
+  const neutral: CandidateDetail = {
+    ...wanted,
+    my_vote: { choice: 'NEUTRAL', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { want: 2, neutral: 2, hard: 0, voted: 4, not_voted: 0 },
+  };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, wanted, neutral].map((detail) => jsonResponse(200, detail)),
+    [`PUT ${PATH}/vote`]: [wanted, neutral].map((detail) =>
+      jsonResponse(200, {
+        candidate_id: ID,
+        votes: detail.votes,
+        ...detail.my_vote,
+      }),
+    ),
+  });
+  await openCandidate();
+
+  const hard = await screen.findByRole('radio', { name: '어려워요' });
+  expect(hard).not.toBeChecked();
+  await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('가고 싶어요 3명')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeChecked();
+
+  await fireEvent.press(screen.getByRole('radio', { name: '상관없어요' }));
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).not.toBeChecked();
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('상관없어요 2명')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '상관없어요' })).toBeChecked();
+  expect(requests.filter(({ method }) => method === 'PUT').map(({ body }) => body)).toEqual([
+    JSON.stringify({ choice: 'WANT' }),
+    JSON.stringify({ choice: 'NEUTRAL' }),
+  ]);
+});
