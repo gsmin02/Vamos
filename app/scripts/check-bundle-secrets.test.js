@@ -13,6 +13,8 @@ const FAKE = {
   anthropicKey: join('sk-', 'ant-', 'api03-', 'A1'.repeat(16)),
   googleKey: join('AI', 'za', 'B2'.repeat(17), 'C'),
   githubToken: join('gh', 'p_', 'C3'.repeat(18)),
+  // 세분화된 개인 액세스 토큰(fine-grained PAT): 접두사, 22자, 밑줄, 59자.
+  githubFineGrainedToken: join('github', '_pat_', 'E5'.repeat(11), '_', 'F6'.repeat(29), 'G'),
   awsKeyId: join('AK', 'IA', 'D4'.repeat(8)),
   kakaoHeader: join('Kakao', 'AK ', '0a'.repeat(16)),
   privateKey: join('-----BEGIN ', 'RSA PRIVATE', ' KEY-----\nMIIEow'),
@@ -66,6 +68,7 @@ describe('check-bundle-secrets', () => {
     ['Anthropic API 키', FAKE.anthropicKey],
     ['Google API 키', FAKE.googleKey],
     ['GitHub 토큰', FAKE.githubToken],
+    ['GitHub 토큰', FAKE.githubFineGrainedToken],
     ['AWS 액세스 키 ID', FAKE.awsKeyId],
     ['Kakao REST API 인증 헤더', FAKE.kakaoHeader],
     ['개인 키', FAKE.privateKey],
@@ -116,14 +119,137 @@ describe('check-bundle-secrets', () => {
     expect(result.stderr).toContain('Anthropic API 키');
   });
 
+  // Hermes는 비ASCII 문자가 든 문자열을 UTF-16LE로 저장한다. 문자열의 시작 위치는 짝수·홀수 바이트 모두 가능하다.
+  test.each([
+    ['짝수', 4],
+    ['홀수', 5],
+  ])(
+    'Hermes 바이트코드의 UTF-16LE 문자열을 %s 오프셋에서도 찾고 파일 바이트 기준 위치를 알린다',
+    (_, headerLength) => {
+      writeCleanBundle();
+      const prefix = '키: ';
+      writeBundleFile(
+        '_expo/static/js/android/entry-cdef.hbc',
+        Buffer.concat([
+          Buffer.alloc(headerLength, 0xc6),
+          Buffer.from(prefix + FAKE.anthropicKey, 'utf16le'),
+          Buffer.from([0x00, 0x00]),
+        ]),
+      );
+
+      const result = runCheck(bundleDir);
+
+      const offset = headerLength + prefix.length * 2;
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        `${path.join('_expo', 'static', 'js', 'android', 'entry-cdef.hbc')}: Anthropic API 키 (오프셋 ${offset})`,
+      );
+      expect(result.stderr).toContain('1건');
+      expect(result.stderr).not.toContain(FAKE.anthropicKey);
+    },
+  );
+
+  // 프로젝트에 설치된 Hermes 컴파일러로 실제 바이트코드를 만들어 확인한다. 지원하지 않는 OS에서는 건너뛴다.
+  const HERMESC = path.join(
+    path.dirname(require.resolve('hermes-compiler')),
+    'hermesc',
+    { darwin: 'osx-bin', linux: 'linux64-bin' }[process.platform] ?? 'unsupported',
+    'hermesc',
+  );
+  (fs.existsSync(HERMESC) ? test.each : test.skip.each)([
+    ['ASCII', 'key: '],
+    ['비ASCII(UTF-16LE)', '키: '],
+  ])('hermesc로 컴파일한 %s 문자열의 키를 찾는다', (_, prefix) => {
+    writeCleanBundle();
+    const source = path.join(bundleDir, 'source.js');
+    const output = path.join(bundleDir, '_expo', 'static', 'js', 'ios', 'entry-89ab.hbc');
+    fs.writeFileSync(source, `globalThis.k = ${JSON.stringify(prefix + FAKE.anthropicKey)};\n`);
+    try {
+      const compile = spawnSync(HERMESC, ['-emit-binary', '-out', output, source]);
+      expect(compile.status).toBe(0);
+    } finally {
+      fs.rmSync(source, { force: true });
+    }
+
+    const result = runCheck(bundleDir);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Anthropic API 키');
+    expect(result.stderr).not.toContain(FAKE.anthropicKey);
+  });
+
+  test.each([
+    ['Kakao 인증 헤더 설명', 'Authorization: KakaoAK {REST_API_KEY}'],
+    ['Kakao 헤더 조립 코드', 'headers.Authorization="KakaoAK "+key;'],
+    ['GitHub 토큰 접두사 설명', 'Use a token that starts with github_pat_ here.'],
+  ])('%s처럼 키 값이 없는 문자열은 통과한다', (_, text) => {
+    writeCleanBundle();
+    writeBundleFile('_expo/static/js/web/docs-89ab.js', `var d=${JSON.stringify(text)};`);
+
+    const result = runCheck(bundleDir);
+
+    expect(result.status).toBe(0);
+  });
+
+  describe('심볼릭 링크', () => {
+    let outsideDir;
+
+    beforeEach(() => {
+      outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vamos-outside-'));
+      fs.writeFileSync(
+        path.join(outsideDir, 'leak.js'),
+        `var k=${JSON.stringify(FAKE.anthropicKey)};`,
+      );
+    });
+
+    afterEach(() => {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    });
+
+    test('하위 항목의 심볼릭 링크는 따라가지 않아 출력 밖의 파일과 순환을 검사하지 않는다', () => {
+      writeCleanBundle();
+      fs.symlinkSync(outsideDir, path.join(bundleDir, 'linked-dir'), 'dir');
+      fs.symlinkSync(
+        path.join(outsideDir, 'leak.js'),
+        path.join(bundleDir, 'linked-file.js'),
+        'file',
+      );
+      fs.symlinkSync(bundleDir, path.join(bundleDir, '_expo', 'loop'), 'dir');
+
+      const result = runCheck(bundleDir);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('4개 파일');
+    });
+
+    test('검사할 디렉터리 자체가 심볼릭 링크이면 사용법 오류로 실패한다', () => {
+      const linkedRoot = path.join(bundleDir, 'linked-root');
+      fs.symlinkSync(outsideDir, linkedRoot, 'dir');
+
+      expect(runCheck(linkedRoot).status).toBe(2);
+    });
+  });
+
   test('검사할 디렉터리를 주지 않으면 사용법 오류로 실패한다', () => {
     const result = runCheck();
 
     expect(result.status).toBe(2);
   });
 
+  test('인자가 둘 이상이면 사용법 오류로 실패한다', () => {
+    writeCleanBundle();
+
+    expect(runCheck(bundleDir, 'extra').status).toBe(2);
+  });
+
   test('번들 출력이 없거나 비어 있으면 통과로 처리하지 않는다', () => {
     expect(runCheck(path.join(bundleDir, 'missing')).status).toBe(2);
+    expect(runCheck(bundleDir).status).toBe(2);
+  });
+
+  test('번들 파일 없이 metadata.json만 있으면 통과로 처리하지 않는다', () => {
+    writeBundleFile('metadata.json', '{"version":0,"bundler":"metro"}');
+
     expect(runCheck(bundleDir).status).toBe(2);
   });
 });
