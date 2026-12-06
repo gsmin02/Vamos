@@ -1,12 +1,22 @@
+import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Button, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Button,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
-import { resolveShare } from '@/api/endpoints';
+import { resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { PlaceSuggestion, ResolveResult } from '@/api/types';
 
 import { CATEGORY_LABELS, SOURCE_LABELS, clueText } from './labels';
 import { useLatestRequest } from './latest-request';
+import { checkQuery } from './text';
 
 type Phase =
   | { kind: 'resolving' }
@@ -15,22 +25,60 @@ type Phase =
 
 /** S6 장소 확인. 들어오면 공유 항목을 해석하고 검색 결과를 보여 준다(api.md 7.13). */
 export function PlaceResolver({ shareId }: { shareId: string }) {
+  const router = useRouter();
   const [phase, setPhase] = useState<Phase>({ kind: 'resolving' });
+  const [queryText, setQueryText] = useState('');
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
   const begin = useLatestRequest();
+
+  const showResult = useCallback((result: ResolveResult) => {
+    setPhase({ kind: 'result', result });
+    setQueryText(result.query ?? '');
+  }, []);
 
   const startResolve = useCallback(() => {
     const isCurrent = begin();
     resolveShare(shareId).then(
       (result) => {
-        if (isCurrent()) setPhase({ kind: 'result', result });
+        if (isCurrent()) showResult(result);
       },
       (error: unknown) => {
         if (isCurrent()) setPhase({ kind: 'failed', message: errorGuidance(error) });
       },
     );
-  }, [begin, shareId]);
+  }, [begin, shareId, showResult]);
 
   useEffect(startResolve, [startResolve]);
+
+  function search() {
+    const checked = checkQuery(queryText);
+    if ('error' in checked) {
+      setQueryError(checked.error);
+      return;
+    }
+    setQueryError(null);
+    setSearching(true);
+    const isCurrent = begin();
+    searchShare(shareId, { query: checked.query }).then(
+      (result) => {
+        if (!isCurrent()) return;
+        setSearching(false);
+        showResult(result);
+      },
+      (error: unknown) => {
+        if (!isCurrent()) return;
+        setSearching(false);
+        setQueryError(errorGuidance(error));
+      },
+    );
+  }
+
+  /** 나중에: 아무것도 바꾸지 않고 나간다. 항목은 확정 전 상태로 미확인 목록에 남는다(D18). */
+  function later() {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  }
 
   if (phase.kind === 'resolving') {
     return (
@@ -54,6 +102,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
             startResolve();
           }}
         />
+        <Button title="나중에" onPress={later} />
       </View>
     );
   }
@@ -65,7 +114,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         <Text style={styles.title} accessibilityRole="header">
           {SOURCE_LABELS[result.source_type]}에서 찾았어요
         </Text>
-      ) : null}
+      ) : (
+        <Text style={styles.title} accessibilityRole="header">
+          장소를 찾지 못했어요
+        </Text>
+      )}
       <Text style={styles.text}>
         {result.clues.length > 0
           ? `단서: ${result.clues.map(clueText).join(', ')}`
@@ -74,6 +127,30 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       {result.suggestions.slice(0, 5).map((suggestion) => (
         <SuggestionRow key={suggestion.provider_place_id} suggestion={suggestion} />
       ))}
+
+      <View style={styles.card}>
+        <Text style={styles.label}>검색어 고치기</Text>
+        <TextInput
+          accessibilityLabel="검색어"
+          value={queryText}
+          onChangeText={setQueryText}
+          onSubmitEditing={search}
+          editable={!searching}
+          returnKeyType="search"
+          style={styles.input}
+        />
+        {queryError ? (
+          <Text style={styles.error} accessibilityRole="alert">
+            {queryError}
+          </Text>
+        ) : null}
+        <Button
+          title={searching ? '검색하는 중' : '다시 검색'}
+          disabled={searching}
+          onPress={search}
+        />
+      </View>
+      <Button title="나중에" onPress={later} />
     </ScrollView>
   );
 }
@@ -97,6 +174,7 @@ const styles = StyleSheet.create({
   progress: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20 },
   title: { fontSize: 18, fontWeight: '700', color: '#182a40' },
   text: { fontSize: 15, color: '#475b72' },
+  label: { fontSize: 15, fontWeight: '600', color: '#182a40' },
   error: { fontSize: 15, color: '#b3261e' },
   card: {
     gap: 4,
@@ -107,4 +185,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   name: { fontSize: 16, fontWeight: '700', color: '#182a40' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#b8c6d6',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 16,
+    color: '#182a40',
+  },
 });
