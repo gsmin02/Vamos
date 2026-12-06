@@ -9,12 +9,17 @@ import {
 import { Stack } from 'expo-router';
 import { Text } from 'react-native';
 
-import { getTrip, listCandidates } from '@/api/endpoints';
+import { getTrip, listCandidates, listTrips } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
-import type { CandidateSummary, Trip } from '@/api/types';
+import type { CandidateSummary, Trip, TripSummary } from '@/api/types';
+import HomeScreen from '@/app/index';
 import CandidateListScreen from '@/app/trips/[tripId]/index';
 
-jest.mock('@/api/endpoints', () => ({ getTrip: jest.fn(), listCandidates: jest.fn() }));
+jest.mock('@/api/endpoints', () => ({
+  getTrip: jest.fn(),
+  listCandidates: jest.fn(),
+  listTrips: jest.fn(),
+}));
 
 const trip: Trip = {
   trip_id: 'trip-1',
@@ -284,6 +289,54 @@ describe('후보 목록 화면', () => {
     expect(await screen.findByText('미확인 0')).toBeOnTheScreen();
     expect(listCandidates).toHaveBeenCalledTimes(2);
     expect(getTrip).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('여행방 목록(S2)에서 들어오기', () => {
+  const summary: TripSummary = {
+    trip_id: trip.trip_id,
+    name: trip.name,
+    region_name: trip.region_name,
+    start_date: trip.start_date,
+    end_date: trip.end_date,
+    my_role: 'HOST',
+    member_count: 2,
+    candidate_count: 2,
+    unresolved_count: 3,
+    created_at: trip.created_at,
+  };
+
+  async function openHome() {
+    jest.mocked(listTrips).mockResolvedValue({ trips: [summary] });
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: HomeScreen,
+      'trips/[tripId]/index': CandidateListScreen,
+      'trips/[tripId]/unresolved': () => <Text>미확인 목록 화면</Text>,
+      'trips/[tripId]/invite': () => <Text>초대 화면</Text>,
+    });
+  }
+
+  it('여행방 카드를 누르면 그 여행방의 후보 목록을 연다', async () => {
+    await openHome();
+
+    await fireEvent.press(await screen.findByText('부산 여행'));
+    expect(screen).toHavePathname('/trips/trip-1');
+    expect(await screen.findByText('바다 카페')).toBeOnTheScreen();
+    expect(getTrip).toHaveBeenCalledWith('trip-1');
+    expect(listCandidates).toHaveBeenCalledWith('trip-1', { category: undefined, sort: 'votes' });
+  });
+
+  it.each([
+    ['미확인 3', '/trips/trip-1/unresolved', '미확인 목록 화면'],
+    ['초대 공유', '/trips/trip-1/invite', '초대 화면'],
+  ])('카드 안의 %s는 후보 목록이 아니라 %s를 연다', async (label, pathname, destination) => {
+    await openHome();
+
+    await fireEvent.press(await screen.findByText(label));
+    expect(screen).toHavePathname(pathname);
+    expect(await screen.findByText(destination)).toBeOnTheScreen();
+    expect(listCandidates).not.toHaveBeenCalled();
   });
 });
 
