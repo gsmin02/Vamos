@@ -4,6 +4,7 @@ import {
   renderRouter,
   screen,
   testRouter,
+  waitFor,
   within,
 } from 'expo-router/testing-library';
 import { Stack } from 'expo-router';
@@ -178,30 +179,46 @@ describe('후보 목록 화면', () => {
   });
 
   it('투표순과 등록순을 바꾸면 고른 범주를 유지한 채 그 순서로 다시 조회한다', async () => {
+    // 두 후보 모두 CAFE를 포함한다. 디저트가 먼저 등록됐고 바다 카페가 가고 싶어요가 많아
+    // 투표순과 등록순(api.md 9장)의 순서가 서로 반대다. 모킹 서버는 요청한 조건대로 답한다.
+    const dessert = candidate('c-3', '광안리 디저트', {
+      categories: ['CAFE', 'FOOD'],
+      votes: { want: 0, neutral: 1, hard: 0, voted: 1, not_voted: 1 },
+      created_at: '2026-12-01T10:00:00Z',
+    });
+    jest
+      .mocked(listCandidates)
+      .mockImplementation(async (_tripId, options) =>
+        options?.category === 'CAFE'
+          ? { candidates: options.sort === 'created' ? [dessert, cafe] : [cafe, dessert] }
+          : { candidates: [cafe, restaurant] },
+      );
+    const shownOrder = () =>
+      screen
+        .getAllByRole('link', { name: /바다 카페|광안리 디저트/ })
+        .map((link) => (within(link).queryByText('광안리 디저트') ? 'c-3' : 'c-1'));
+
     await openList();
     await screen.findByText('바다 카페');
     expect(screen.getByRole('button', { name: '투표순', selected: true })).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: '등록순', selected: false })).toBeOnTheScreen();
 
     await fireEvent.press(screen.getByRole('tab', { name: '카페·디저트' }));
-    jest.mocked(listCandidates).mockResolvedValueOnce({ candidates: [restaurant, cafe] });
-    await fireEvent.press(screen.getByRole('button', { name: '등록순' }));
+    expect(await screen.findByText('광안리 디저트')).toBeOnTheScreen();
+    expect(shownOrder()).toEqual(['c-1', 'c-3']);
 
+    await fireEvent.press(screen.getByRole('button', { name: '등록순' }));
     expect(await screen.findByRole('button', { name: '등록순', selected: true })).toBeOnTheScreen();
     expect(listCandidates).toHaveBeenLastCalledWith('trip-1', {
       category: 'CAFE',
       sort: 'created',
     });
-    await screen.findByText('해운대 횟집');
-    expect(screen.getAllByRole('link', { name: /바다 카페|해운대 횟집/ })).toHaveLength(2);
-    expect(
-      screen
-        .getAllByRole('link', { name: /바다 카페|해운대 횟집/ })
-        .map((link) => (within(link).queryByText('해운대 횟집') ? 'c-2' : 'c-1')),
-    ).toEqual(['c-2', 'c-1']);
+    await waitFor(() => expect(shownOrder()).toEqual(['c-3', 'c-1']));
+    expect(screen.getByRole('tab', { name: '카페·디저트', selected: true })).toBeOnTheScreen();
 
     await fireEvent.press(screen.getByRole('button', { name: '투표순' }));
     expect(listCandidates).toHaveBeenLastCalledWith('trip-1', { category: 'CAFE', sort: 'votes' });
+    await waitFor(() => expect(shownOrder()).toEqual(['c-1', 'c-3']));
   });
 
   it('후보가 하나도 없으면 공유로 담는 방법을 안내한다', async () => {
