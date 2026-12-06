@@ -171,6 +171,16 @@ describe('초대 딥링크', () => {
     },
   );
 
+  it('앱이 꺼진 상태에서 받은 초기 딥링크가 닉네임 입력 화면을 연다', async () => {
+    os.initialUrl = `vamos://join/${TOKEN}`;
+    // renderRouter는 initialUrl을 주지 않으면 '/'를 시작 경로로 고정하므로, null을 넘겨
+    // 기기처럼 getLinkingURL()이 돌려준 초기 URL로 시작 화면을 정하게 한다.
+    await renderRouter(routes, { initialUrl: null });
+
+    expect(screen).toHavePathname(`/join/${TOKEN}`);
+    expect(screen.getByLabelText('닉네임')).toBeOnTheScreen();
+  });
+
   it('서버에 연결하지 못하면 안내하고 다시 참여할 수 있게 한다', async () => {
     const requests = fakeFetch(BASE_URL, {
       [JOIN]: [new TypeError('Network request failed'), jsonResponse(201, trip)],
