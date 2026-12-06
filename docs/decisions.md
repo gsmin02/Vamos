@@ -45,6 +45,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D33 | Kakao Local 검색 결과는 화면에 일시 표시하고, Q-01의 24시간 검색 결과 캐시에서는 제외한다 | Codex |
 | D34 | 장소 단서는 규칙별 우선순위로 최대 5개 뽑고, 지도 공유 주소는 별도의 검색용 결과에 담는다 | Claude·Codex |
 | D35 | 링크 메타데이터 조회는 해석한 공인 IP로 연결하고 환경 변수로 켠다. 인코딩 판단 순서와 조회 제한을 정한다 | Claude |
+| D36 | 지역 목록은 전국 시·도와 관광 도시 6곳이며 검색 범위는 행정구역 경계의 외접 사각형이다 | Codex |
 
 ## D1. 공개 저장소 보호
 
@@ -452,6 +453,14 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 고려한 선택지: IP 고정 (a) URL의 호스트를 IP로 바꾸고 Host 헤더와 SNI를 따로 지정 (b) 네트워크 백엔드에서 연결 주소만 바꿈. 차단 대역 (a) 설계서에 적힌 대역만 막음 (b) 공인 주소만 허용. 인코딩 (a) 헤더 charset만 (b) 추정 라이브러리(chardet 등) (c) HTML Standard의 판단 순서에 한국어 기본값. 시간 제한 (a) 네트워크 작업별 타임아웃 (b) 조회 전체에 하나의 마감 시각
 - 이유: IP 고정의 (b)는 URL, Host 헤더, 인증서 확인을 그대로 두고 TCP 연결 주소만 바꾼다. 상대 주소 리다이렉트도 원래 주소 기준으로 풀린다. 차단 대역의 (a)는 0.0.0.0(리눅스에서 연결하면 자기 자신), 통신사 공유 대역(100.64.0.0/10) 같은 내부 주소를 놓친다. 이 방식은 [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)의 Case 2(어떤 외부 주소든 조회해야 하는 경우)를 따른다. 도메인의 A·AAAA 주소를 모두 검사하고, 검사한 IP로 연결하면서 Host·SNI·인증서 확인은 원래 호스트 이름으로 한다. 그 문서는 리다이렉트를 끄라고 권하지만 설계서(NFR-006, 10.2)는 단축 링크를 읽으려고 리다이렉트를 따라가므로, 단계마다 같은 검사를 한다. 실제 링크 조회는 전환 변수로 명시해 켠다. 선택 함수는 R-02 모듈에 두어 R-04, X-01, X-02가 고치는 공용 설정 파일에는 손대지 않는다(plan.md 3.3). 운영체제의 DNS 호출에 취소를 전달할 수 없으므로 [Python Future의 대기 제한](https://docs.python.org/3.12/library/concurrent.futures.html#concurrent.futures.Future.result)과 동시 실행 상한을 적용한다. [RFC 9110의 Accept-Encoding](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)으로 압축 없는 본문을 요청하면 크기 제한을 한 번만 검사하고 압축 해제 비용을 피할 수 있다. 한국어 사이트가 선언한 EUC-KR은 실제로는 확장인 CP949인 경우가 많아, [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/)도 EUC-KR 이름을 windows-949로 읽는다. 선언 없는 페이지는 브라우저가 지역 설정으로 기본값을 고르는 것처럼([HTML Standard](https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding)) 한국어 기본값을 둔다. 추정 라이브러리는 의존성을 늘리고 결과가 확률적이다. 같은 절은 BOM을 HTTP 헤더보다 먼저 보고, meta 선언은 [사전 검사](https://html.spec.whatwg.org/multipage/parsing.html#prescan-a-byte-stream-to-determine-its-encoding)로 찾게 한다. 처음 구현은 정규식으로 `charset=`을 찾아서 다른 meta의 설명이나 주석에 든 글자를 선언으로 읽었고, 그러면 한글 제목이 깨졌다. BOM을 보지 않아 UTF-16 페이지의 제목도 놓쳤다(Codex 리뷰). 제목은 S-06이 `Share.meta_title`에 저장하는데, [PostgreSQL 문자열](https://www.postgresql.org/docs/17/datatype-character.html)은 NUL을 담지 못하고 짝 없는 서로게이트는 UTF-8로 바꿀 수 없다. 두 글자는 지우지 않고 U+FFFD로 바꾼다. HTML 파서도 제목과 속성 값의 NUL을 [U+FFFD로 바꾼다](https://html.spec.whatwg.org/multipage/parsing.html#rcdata-state)(Codex 리뷰).
 - 날짜: 2026-12-04 (2026-12-05 리뷰 반영)
+
+## D36. 국내 지역 목록과 장소 검색 범위
+
+- 결정: 시·도 17곳을 먼저 표시하고 관광 도시(강릉, 경주, 속초, 여수, 전주, 통영)를 뒤에 표시한다. 서버는 [통계청 2018 시·도 경계](https://github.com/southkorea/southkorea-maps/blob/master/kostat/2018/json/skorea-provinces-2018-geo.json)와 [geoBoundaries의 대한민국 ADM2](https://www.geoboundaries.org/api/current/gbOpen/KOR/ADM2/)(geoBoundaries·citypopulation.de, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/))의 관광 도시·군위군 경계에서 WGS84 경도·위도 최솟값과 최댓값을 구하고, 0.01도 단위로 바깥쪽에 맞춘 사각형을 저장한다. 대구 검색 범위에는 군위군을 포함한다. 목록 API는 코드와 이름을 제공한다.
+- 배경: 설계서는 목록에 주요 시·도와 관광 도시를 두고 각 지역에 검색용 사각 범위를 지정한다. 목록의 도시와 좌표 출처는 정하지 않았다.
+- 고려한 선택지: (a) 서버의 고정 목록과 경계 기반 사각형 (b) 지역 목록과 경계를 제공하는 외부 API를 호출.
+- 이유: (a)는 외부 연결과 키 없이 재현할 수 있다. 사각형은 장소 검색의 범위를 좁히므로 행정구역이 겹치는 곳의 결과는 사용자가 목록에서 확인한다. 다른 지역은 직접 입력할 수 있다.
+- 날짜: 2026-12-05
 
 ## 미결 항목
 
