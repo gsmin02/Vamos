@@ -157,3 +157,37 @@ it('범주 0개와 4개, 추천 이유 201 코드 포인트를 막고 공백을 
     JSON.stringify({ categories: edited.categories, reason }),
   );
 });
+
+it('의사 집계, 사유별 인원과 작성자 없는 메모를 표시한다', async () => {
+  fakeFetch(BASE_URL, {
+    [GET]: [
+      jsonResponse(200, {
+        ...candidate,
+        votes: { want: 2, neutral: 1, hard: 3, voted: 6, not_voted: 4 },
+        hard_reasons: [
+          { reason: 'DIET', count: 2 },
+          { reason: 'BUDGET', count: 1 },
+        ],
+        hard_memos: [
+          { reason: 'DIET', memo: '회는 못 먹어요', author: member },
+          { reason: 'BUDGET', memo: '예산을 넘어요', author: { nickname: '다른 멤버' } },
+        ],
+      }),
+    ],
+  });
+  await openCandidate();
+
+  expect(await screen.findByText('가고 싶어요 2명')).toBeOnTheScreen();
+  for (const text of [
+    '상관없어요 1명',
+    '어려워요 3명',
+    '미투표 4명',
+    '식단 2명',
+    '예산 1명',
+    '식단 · 회는 못 먹어요',
+    '예산 · 예산을 넘어요',
+  ]) {
+    expect(screen.getByText(text)).toBeOnTheScreen();
+  }
+  expect(screen.queryByText(/서윤|다른 멤버/)).toBeNull();
+});

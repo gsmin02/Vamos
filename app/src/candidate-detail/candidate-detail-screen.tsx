@@ -15,6 +15,7 @@ import { SOURCE_LABELS } from '@/resolve/labels';
 import { CandidateEditor } from './candidate-editor';
 import { styles } from './styles';
 import { useCandidateDetail } from './use-candidate-detail';
+import { VoteSummary } from './vote-summary';
 
 function safeSourceUrl(value: string | null): string | null {
   if (!value || /[\p{White_Space}\p{Cc}\\]/u.test(value)) return null;
@@ -97,6 +98,11 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         reason={detail.reason}
         saving={saving}
         onSave={(patch) => save(() => updateCandidate(candidateId, patch))}
+      />
+      <VoteSummary
+        votes={detail.votes}
+        hard_reasons={detail.hard_reasons}
+        hard_memos={detail.hard_memos}
       />
       {saveError && (
         <Text accessibilityRole="alert" style={styles.error}>
