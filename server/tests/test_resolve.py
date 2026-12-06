@@ -394,6 +394,9 @@ def test_kakao_map_share_puts_place_with_same_id_first(
         "https://place.map.kakao.com/33333333",
         "https://m.place.map.kakao.com/33333333?service=search",
         "https://map.kakao.com/?itemId=33333333",
+        "https://place.map.kakao.com/m/33333333",
+        "https://place.map.kakao.com/?itemId=33333333",
+        "https://map.kakao.com/link/map/33333333",
     ],
 )
 def test_kakao_map_link_puts_place_with_same_id_first(

@@ -50,7 +50,8 @@ _SEARCH_POOL = ThreadPoolExecutor(max_workers=_SEARCH_WORKERS)
 _SEARCH_SLOTS = threading.BoundedSemaphore(_SEARCH_WORKERS)
 
 _PLACE_ID = re.compile("[0-9]+")
-_PLACE_PATH = re.compile("/([0-9]+)/?")
+_PLACE_PATH = re.compile("/(?:m/)?([0-9]+)/?")  # place.map.kakao.com/{id}, /m/{id}
+_LINK_MAP_PATH = re.compile("/link/map/([0-9]+)/?")  # map.kakao.com/link/map/{id}
 
 
 @dataclass(frozen=True)
@@ -260,15 +261,16 @@ def _resolve(
 
 
 def _kakao_place_id(url: str) -> str | None:
-    """카카오맵 링크의 장소 ID. 장소 페이지 경로나 itemId 파라미터에서 읽는다.
+    """카카오맵 링크의 장소 ID. 장소 페이지 경로, 지도 링크 경로나 itemId 파라미터에서 읽는다.
 
     단축 링크(kko.to)는 리다이렉트를 따라가야 ID가 보이므로 읽지 않는다(D42).
     """
     parts = urlsplit(url)
     host = (parts.hostname or "").removesuffix(".")
-    if host == "place.map.kakao.com" or host.endswith(".place.map.kakao.com"):
-        match = _PLACE_PATH.fullmatch(parts.path)
-        return match.group(1) if match else None
+    is_place_page = host == "place.map.kakao.com" or host.endswith(".place.map.kakao.com")
+    match = (_PLACE_PATH if is_place_page else _LINK_MAP_PATH).fullmatch(parts.path)
+    if match:
+        return match.group(1)
     item_ids = parse_qs(parts.query).get("itemId", [])
     return item_ids[0] if item_ids and _PLACE_ID.fullmatch(item_ids[0]) else None
 
