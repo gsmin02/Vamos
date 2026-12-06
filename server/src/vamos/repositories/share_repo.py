@@ -1,5 +1,7 @@
 """공유 항목 저장·조회."""
 
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,3 +19,12 @@ def get_sharer_nickname(db: Session, share: SharedItem) -> str:
         TripMember.trip_id == share.trip_id, TripMember.user_id == share.shared_by
     )
     return db.execute(statement).scalar_one()
+
+
+def find_by_client_request_id(
+    db: Session, trip_id: UUID, client_request_id: UUID
+) -> SharedItem | None:
+    statement = select(SharedItem).where(
+        SharedItem.trip_id == trip_id, SharedItem.client_request_id == client_request_id
+    )
+    return db.scalars(statement).one_or_none()

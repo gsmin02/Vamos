@@ -278,3 +278,53 @@ def test_share_requires_client_request_id(
 
     assert _error(response) == (422, "INVALID_INPUT", "client_request_id")
     assert padded.status_code == 201
+
+
+def test_resent_share_returns_first_item(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    request_id = str(uuid4())
+    first = _share(client, trip_id, auth_headers, client_request_id=request_id, text="○○커피")
+    resent = _share(client, trip_id, auth_headers, client_request_id=request_id, text="○○커피")
+    # MVP는 같은 요청 ID의 다른 본문을 거부하지 않고 처음 항목을 돌려준다(D22).
+    changed = _share(
+        client, trip_id, auth_headers, client_request_id=request_id, url=INSTAGRAM, text=None
+    )
+
+    assert first.status_code == 201
+    assert resent.status_code == 200
+    assert resent.json() == first.json()
+    assert changed.status_code == 200
+    assert changed.json() == first.json()
+    assert _share_count(db_session) == 1
+
+
+def test_same_place_name_with_new_request_id_is_new_item(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    first = _share(client, trip_id, auth_headers, text="○○커피 해운대점")
+    second = _share(client, trip_id, auth_headers, text="○○커피 해운대점")
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert first.json()["share_id"] != second.json()["share_id"]
+    assert second.json()["duplicate"] is False
+    assert _share_count(db_session) == 2
+
+
+def test_same_request_id_in_another_trip_is_new_item(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    trip_payload: dict[str, str],
+) -> None:
+    other = client.post("/v1/trips", json=trip_payload, headers=auth_headers)
+    other_trip_id = other.json()["trip"]["trip_id"]
+    request_id = str(uuid4())
+
+    first = _share(client, trip_id, auth_headers, client_request_id=request_id, text="○○커피")
+    second = _share(
+        client, other_trip_id, auth_headers, client_request_id=request_id, text="○○커피"
+    )
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert second.json()["trip_id"] == other_trip_id

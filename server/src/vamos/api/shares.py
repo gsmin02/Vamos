@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
@@ -87,8 +87,10 @@ def create_share(
     request: ShareCreate,
     user_id: CurrentUserId,
     db: Annotated[Session, Depends(get_session)],
+    response: Response,
 ) -> SavedShare:
-    share = share_service.create_share(
+    """새 항목이면 201, 재전송이나 같은 링크의 기존 항목이면 200이다(api.md 7.10)."""
+    result = share_service.create_share(
         db,
         trip_id,
         user_id,
@@ -96,5 +98,8 @@ def create_share(
         url=request.url,
         text=request.text,
     )
-    nickname = share_repo.get_sharer_nickname(db, share)
-    return SavedShare(**share_fields(share, nickname).model_dump(), duplicate=False)
+    if not result.created:
+        response.status_code = status.HTTP_200_OK
+    nickname = share_repo.get_sharer_nickname(db, result.share)
+    share = share_fields(result.share, nickname)
+    return SavedShare(**share.model_dump(), duplicate=result.duplicate)
