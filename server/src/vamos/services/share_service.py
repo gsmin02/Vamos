@@ -1,5 +1,6 @@
 """공유 항목 저장. 외부 호출 없이 DB에만 저장한다(api.md 7.10, NFR-002)."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.repositories import share_repo
-from vamos.repositories.models import SharedItem, SourceType, utc_now
+from vamos.repositories.models import SharedItem, ShareStatus, SourceType, utc_now
 from vamos.resolver import source_parser
 
 
@@ -86,6 +87,16 @@ def _find_existing(
     if same_link is not None:
         return SaveResult(same_link, created=False, duplicate=True)
     return None
+
+
+def list_shares(
+    db: Session, trip_id: UUID, user_id: UUID, statuses: Collection[ShareStatus] | None
+) -> list[tuple[SharedItem, str]]:
+    """상태 필터가 없으면 버린 항목을 뺀 전체다(api.md 7.11)."""
+    require_trip_member(db, trip_id, user_id)
+    if not statuses:
+        statuses = [status for status in ShareStatus if status != ShareStatus.DISCARDED]
+    return share_repo.list_shares(db, trip_id, statuses)
 
 
 def _validate_url(url: str | None) -> str | None:

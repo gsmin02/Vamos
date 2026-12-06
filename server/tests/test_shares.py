@@ -2,7 +2,7 @@ import os
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,7 +51,9 @@ def _share(
 
 def _share_count(db_session: Session) -> int:
     db_session.expire_all()
-    return db_session.scalar(select(func.count()).select_from(SharedItem)) or 0
+    count = db_session.scalar(select(func.count()).select_from(SharedItem)) or 0
+    db_session.rollback()
+    return count
 
 
 class _ForbiddenPlaceSearch:
@@ -374,8 +376,11 @@ def _add_candidate(db_session: Session, trip_id: str) -> UUID:
         trip_id=trip.id, place_id=place.id, added_by=trip.host_user_id, categories=["CAFE"]
     )
     db_session.add(candidate)
+    db_session.flush()
+    candidate_id = candidate.id
+    # 커밋 뒤에 속성을 읽으면 새 트랜잭션이 열려 SQLite의 다른 연결이 쓰기를 기다린다.
     db_session.commit()
-    return candidate.id
+    return candidate_id
 
 
 @pytest.mark.parametrize(
@@ -552,3 +557,114 @@ def test_concurrent_first_saves_keep_one_item(
     saved_again = next(response for response in responses if response.status_code == 200)
     assert saved_again.json()["duplicate"] is duplicate
     assert _share_count(db_session) == 1
+
+
+@pytest.fixture
+def shares_by_status(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> dict[ShareStatus, str]:
+    """상태마다 공유 항목을 하나씩 만든다. 앞의 상태일수록 먼저 만든 항목이다."""
+    candidate_id = _add_candidate(db_session, trip_id)
+    member_headers = _add_member(client, db_session, trip_id)
+    share_ids = {}
+    for index, status in enumerate(ShareStatus):
+        headers = member_headers if index % 2 else auth_headers
+        share_id = _share(client, trip_id, headers, text=f"장소 {index}").json()["share_id"]
+        confirmed = status == ShareStatus.CONFIRMED
+        _set_status(db_session, share_id, status, candidate_id if confirmed else None)
+        share = db_session.get(SharedItem, UUID(share_id))
+        assert share is not None
+        share.created_at = datetime(2026, 12, 1, 10, index, tzinfo=UTC)
+        db_session.commit()
+        share_ids[status] = share_id
+    return share_ids
+
+
+def _listed(response: httpx2.Response) -> list[str]:
+    assert response.status_code == 200
+    return [share["share_id"] for share in response.json()["shares"]]
+
+
+def test_list_shares_without_filter_hides_discarded(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    shares_by_status: dict[ShareStatus, str],
+) -> None:
+    response = client.get(f"/v1/trips/{trip_id}/shares", headers=auth_headers)
+
+    expected = [shares_by_status[status] for status in reversed(ShareStatus)]
+    assert _listed(response) == [
+        share_id for share_id in expected if share_id != shares_by_status[ShareStatus.DISCARDED]
+    ]
+    shares = response.json()["shares"]
+    assert [share["shared_by"]["nickname"] for share in shares] == ["일행", "서윤", "일행", "서윤"]
+    assert shares[0]["status"] == "CONFIRMED"
+    assert shares[0]["candidate_id"] is not None
+    assert "duplicate" not in shares[0]
+
+
+@pytest.mark.parametrize(
+    "statuses",
+    [
+        [ShareStatus.RECEIVED, ShareStatus.NEEDS_CONFIRMATION, ShareStatus.NEEDS_INPUT],
+        [ShareStatus.DISCARDED],
+        [ShareStatus.CONFIRMED, ShareStatus.DISCARDED],
+        [ShareStatus.NEEDS_INPUT, ShareStatus.NEEDS_INPUT],
+    ],
+)
+def test_list_shares_filters_by_statuses(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    shares_by_status: dict[ShareStatus, str],
+    statuses: list[ShareStatus],
+) -> None:
+    response = client.get(
+        f"/v1/trips/{trip_id}/shares", params={"status": statuses}, headers=auth_headers
+    )
+
+    expected = [shares_by_status[status] for status in reversed(ShareStatus) if status in statuses]
+    assert _listed(response) == expected
+    assert {share["status"] for share in response.json()["shares"]} == set(statuses)
+
+
+@pytest.mark.parametrize("value", ["UNKNOWN", "received", ""])
+def test_list_shares_rejects_unknown_status(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, value: str
+) -> None:
+    response = client.get(
+        f"/v1/trips/{trip_id}/shares",
+        params={"status": ["RECEIVED", value]},
+        headers=auth_headers,
+    )
+
+    assert _error(response) == (422, "INVALID_INPUT", "status")
+
+
+def test_list_shares_of_trip_only(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    trip_payload: dict[str, str],
+) -> None:
+    other = client.post("/v1/trips", json=trip_payload, headers=auth_headers)
+    other_trip_id = other.json()["trip"]["trip_id"]
+    share_id = _share(client, trip_id, auth_headers, text="○○커피").json()["share_id"]
+
+    assert _listed(client.get(f"/v1/trips/{trip_id}/shares", headers=auth_headers)) == [share_id]
+    assert _listed(client.get(f"/v1/trips/{other_trip_id}/shares", headers=auth_headers)) == []
+
+
+def test_list_shares_requires_membership(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    outsider_headers, _ = _register_device(client)
+
+    outsider = client.get(f"/v1/trips/{trip_id}/shares", headers=outsider_headers)
+    missing = client.get(f"/v1/trips/{uuid4()}/shares", headers=auth_headers)
+    anonymous = client.get(f"/v1/trips/{trip_id}/shares")
+
+    assert _error(outsider) == (403, "NOT_A_MEMBER", None)
+    assert _error(missing) == (404, "NOT_FOUND", None)
+    assert _error(anonymous) == (401, "UNAUTHORIZED", None)

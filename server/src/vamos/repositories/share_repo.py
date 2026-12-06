@@ -1,6 +1,7 @@
 """공유 항목 저장·조회."""
 
 import hashlib
+from collections.abc import Collection
 from uuid import UUID
 
 from sqlalchemy import select
@@ -40,3 +41,20 @@ def find_kept_by_link(db: Session, trip_id: UUID, normalized_url: str) -> Shared
         SharedItem.status != ShareStatus.DISCARDED,
     )
     return db.scalars(statement).one_or_none()
+
+
+def list_shares(
+    db: Session, trip_id: UUID, statuses: Collection[ShareStatus]
+) -> list[tuple[SharedItem, str]]:
+    """여행방의 공유 항목과 공유한 사람의 닉네임. 최근 생성순이다."""
+    statement = (
+        select(SharedItem, TripMember.nickname)
+        .join(
+            TripMember,
+            (TripMember.trip_id == SharedItem.trip_id)
+            & (TripMember.user_id == SharedItem.shared_by),
+        )
+        .where(SharedItem.trip_id == trip_id, SharedItem.status.in_(statuses))
+        .order_by(SharedItem.created_at.desc(), SharedItem.id.desc())
+    )
+    return [(share, nickname) for share, nickname in db.execute(statement)]

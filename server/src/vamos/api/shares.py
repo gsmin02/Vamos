@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
@@ -63,6 +63,10 @@ class SavedShare(Share):
     duplicate: bool
 
 
+class ShareList(BaseModel):
+    shares: list[Share]
+
+
 def share_fields(share: SharedItem, nickname: str) -> Share:
     return Share(
         share_id=share.id,
@@ -103,3 +107,15 @@ def create_share(
     nickname = share_repo.get_sharer_nickname(db, result.share)
     share = share_fields(result.share, nickname)
     return SavedShare(**share.model_dump(), duplicate=result.duplicate)
+
+
+@router.get("/trips/{trip_id}/shares")
+def list_shares(
+    trip_id: UUID,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+    statuses: Annotated[list[ShareStatus] | None, Query(alias="status")] = None,
+) -> ShareList:
+    """status는 여러 번 줄 수 있다. 없으면 DISCARDED를 뺀 전체다(api.md 7.11)."""
+    shares = share_service.list_shares(db, trip_id, user_id, statuses)
+    return ShareList(shares=[share_fields(share, nickname) for share, nickname in shares])
