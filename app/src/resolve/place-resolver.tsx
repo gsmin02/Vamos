@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,10 +11,11 @@ import {
   View,
 } from 'react-native';
 
-import { resolveShare, searchShare } from '@/api/endpoints';
+import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
-import type { PlaceSuggestion, ResolveResult } from '@/api/types';
+import type { Category, ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 
+import { ConfirmForm } from './confirm-form';
 import { CATEGORY_LABELS, SOURCE_LABELS, clueText } from './labels';
 import { useLatestRequest } from './latest-request';
 import { checkQuery } from './text';
@@ -21,7 +23,8 @@ import { checkQuery } from './text';
 type Phase =
   | { kind: 'resolving' }
   | { kind: 'failed'; message: string }
-  | { kind: 'result'; result: ResolveResult };
+  | { kind: 'result'; result: ResolveResult }
+  | { kind: 'confirmed'; confirmed: ConfirmShareResult };
 
 /** S6 장소 확인. 들어오면 공유 항목을 해석하고 검색 결과를 보여 준다(api.md 7.13). */
 export function PlaceResolver({ shareId }: { shareId: string }) {
@@ -30,11 +33,16 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [queryText, setQueryText] = useState('');
   const [queryError, setQueryError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const begin = useLatestRequest();
 
   const showResult = useCallback((result: ResolveResult) => {
     setPhase({ kind: 'result', result });
     setQueryText(result.query ?? '');
+    setSelectedId(null);
+    setSaveError(null);
   }, []);
 
   const startResolve = useCallback(() => {
@@ -74,6 +82,36 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }
 
+  /** 고른 장소를 확정한다. 검색어는 이 결과를 찾은 ResolveResult의 query다(api.md 7.15). */
+  function confirm(
+    place: PlaceSuggestion,
+    query: string,
+    categories: Category[],
+    reason: string | null,
+  ) {
+    setSaving(true);
+    setSaveError(null);
+    const isCurrent = begin();
+    confirmShare(shareId, {
+      provider: place.provider,
+      provider_place_id: place.provider_place_id,
+      query,
+      categories,
+      reason,
+    }).then(
+      (confirmed) => {
+        if (!isCurrent()) return;
+        setSaving(false);
+        setPhase({ kind: 'confirmed', confirmed });
+      },
+      (error: unknown) => {
+        if (!isCurrent()) return;
+        setSaving(false);
+        setSaveError(errorGuidance(error));
+      },
+    );
+  }
+
   /** 나중에: 아무것도 바꾸지 않고 나간다. 항목은 확정 전 상태로 미확인 목록에 남는다(D18). */
   function later() {
     if (router.canGoBack()) router.back();
@@ -107,7 +145,31 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }
 
+  if (phase.kind === 'confirmed') {
+    const { confirmed } = phase;
+    return (
+      <View style={styles.content}>
+        <Text style={styles.title} accessibilityRole="header" accessibilityLiveRegion="polite">
+          {confirmed.merged ? '이미 후보에 있어요. 출처를 추가했어요' : '후보에 저장했어요'}
+        </Text>
+        <Text style={styles.text}>출처 {confirmed.source_count}개</Text>
+        <Button
+          title="후보 보기"
+          onPress={() =>
+            router.push({
+              pathname: '/candidates/[candidateId]',
+              params: { candidateId: confirmed.candidate_id },
+            })
+          }
+        />
+      </View>
+    );
+  }
+
   const { result } = phase;
+  const busy = searching || saving;
+  const selected = result.suggestions.find((place) => place.provider_place_id === selectedId);
+  const foundQuery = result.query;
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {result.suggestions.length > 0 ? (
@@ -124,9 +186,29 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
           ? `단서: ${result.clues.map(clueText).join(', ')}`
           : '찾은 단서가 없어요.'}
       </Text>
-      {result.suggestions.slice(0, 5).map((suggestion) => (
-        <SuggestionRow key={suggestion.provider_place_id} suggestion={suggestion} />
-      ))}
+      <View accessibilityRole="radiogroup" style={styles.list}>
+        {result.suggestions.slice(0, 5).map((suggestion) => (
+          <SuggestionRow
+            key={suggestion.provider_place_id}
+            suggestion={suggestion}
+            checked={suggestion.provider_place_id === selectedId}
+            disabled={busy}
+            onPress={() => {
+              setSelectedId(suggestion.provider_place_id);
+              setSaveError(null);
+            }}
+          />
+        ))}
+      </View>
+      {selected && foundQuery !== null ? (
+        <ConfirmForm
+          key={selected.provider_place_id}
+          categoryHint={selected.category_hint}
+          saving={saving}
+          error={saveError}
+          onSubmit={(categories, reason) => confirm(selected, foundQuery, categories, reason)}
+        />
+      ) : null}
 
       <View style={styles.card}>
         <Text style={styles.label}>검색어 고치기</Text>
@@ -135,7 +217,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
           value={queryText}
           onChangeText={setQueryText}
           onSubmitEditing={search}
-          editable={!searching}
+          editable={!busy}
           returnKeyType="search"
           style={styles.input}
         />
@@ -144,27 +226,37 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
             {queryError}
           </Text>
         ) : null}
-        <Button
-          title={searching ? '검색하는 중' : '다시 검색'}
-          disabled={searching}
-          onPress={search}
-        />
+        <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
       </View>
       <Button title="나중에" onPress={later} />
     </ScrollView>
   );
 }
 
-function SuggestionRow({ suggestion }: { suggestion: PlaceSuggestion }) {
+type SuggestionRowProps = {
+  suggestion: PlaceSuggestion;
+  checked: boolean;
+  disabled: boolean;
+  onPress: () => void;
+};
+
+function SuggestionRow({ suggestion, checked, disabled, onPress }: SuggestionRowProps) {
   const address = suggestion.road_address ?? suggestion.address;
   return (
-    <View style={styles.card}>
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={suggestion.name}
+      accessibilityState={{ checked, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[styles.card, checked && styles.cardChecked]}
+    >
       <Text style={styles.name}>{suggestion.name}</Text>
       <Text style={styles.text}>
         {suggestion.category_hint.map((category) => CATEGORY_LABELS[category]).join(', ')}
       </Text>
       {address ? <Text style={styles.text}>{address}</Text> : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -184,6 +276,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: '#fff',
   },
+  cardChecked: { borderColor: '#1456ad', borderWidth: 2 },
+  list: { gap: 12 },
   name: { fontSize: 16, fontWeight: '700', color: '#182a40' },
   input: {
     borderWidth: 1,

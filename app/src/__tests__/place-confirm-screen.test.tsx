@@ -1,12 +1,13 @@
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
-import { resolveShare, searchShare } from '@/api/endpoints';
+import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
-import type { PlaceSuggestion, ResolveResult } from '@/api/types';
+import type { ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 import PlaceConfirmScreen from '@/app/shares/[shareId]';
 
 jest.mock('@/api/endpoints', () => ({
+  confirmShare: jest.fn(),
   resolveShare: jest.fn(),
   searchShare: jest.fn(),
 }));
@@ -40,9 +41,15 @@ function resolved(overrides: Partial<ResolveResult> = {}): ResolveResult {
   };
 }
 
+const created: ConfirmShareResult = { candidate_id: 'candidate-1', merged: false, source_count: 1 };
+
 async function openPlaceConfirm(shareId = 'share-1') {
   await renderRouter(
-    { index: () => <Text>목록</Text>, 'shares/[shareId]': PlaceConfirmScreen },
+    {
+      index: () => <Text>목록</Text>,
+      'shares/[shareId]': PlaceConfirmScreen,
+      'candidates/[candidateId]': () => <Text>후보 상세</Text>,
+    },
     { initialUrl: '/' },
   );
   await testRouter.push(`/shares/${shareId}`);
@@ -51,7 +58,16 @@ async function openPlaceConfirm(shareId = 'share-1') {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(resolveShare).mockResolvedValue(resolved());
+  jest.mocked(confirmShare).mockResolvedValue(created);
 });
+
+async function choosePlace(name: string) {
+  await fireEvent.press(await screen.findByRole('radio', { name }));
+}
+
+function category(name: string) {
+  return screen.getByRole('checkbox', { name });
+}
 
 describe('S6 장소 확인: 해석 결과', () => {
   it('해석하는 동안 진행을 표시하고 단서와 검색 결과를 보여 준다', async () => {
@@ -174,5 +190,140 @@ describe('S6 장소 확인: 검색어 고치기와 나중에', () => {
 
     expect(screen).toHavePathname('/');
     expect(screen.getByText('목록')).toBeOnTheScreen();
+  });
+});
+
+describe('S6 장소 확인: 장소 선택과 저장', () => {
+  it('장소를 고르면 추천 범주를 기본값으로 저장하고 해석 결과의 검색어를 보낸다', async () => {
+    await openPlaceConfirm();
+    await choosePlace('○○커피 2점');
+
+    expect(screen.getByRole('radio', { name: '○○커피 2점' })).toBeChecked();
+    expect(category('카페·디저트')).toBeChecked();
+    expect(category('맛집')).not.toBeChecked();
+    // 검색하지 않고 고친 검색어는 확정 요청에 쓰지 않는다.
+    await fireEvent.changeText(screen.getByLabelText('검색어'), '다른 검색어');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(confirmShare).toHaveBeenCalledWith('share-1', {
+      provider: 'KAKAO',
+      provider_place_id: '2',
+      query: '○○커피 해운대점',
+      categories: ['CAFE'],
+      reason: null,
+    });
+    expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
+    expect(screen.getByText('출처 1개')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: '후보 보기' }));
+    expect(screen).toHavePathname('/candidates/candidate-1');
+  });
+
+  it('범주는 고른 순서대로 1~3개이고, 추천 이유는 앞뒤 공백을 지워 보낸다', async () => {
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+
+    await fireEvent.press(category('카페·디저트'));
+    expect(screen.getByText('범주는 1~3개를 골라 주세요.')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '이 장소로 저장' })).toBeDisabled();
+
+    await fireEvent.press(category('쇼핑'));
+    await fireEvent.press(category('맛집'));
+    await fireEvent.press(category('관광·산책'));
+    expect(category('숙소')).toBeDisabled();
+    await fireEvent.press(category('숙소'));
+
+    await fireEvent.changeText(screen.getByLabelText('추천 이유'), '  바다 보이는 루프탑\n');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(confirmShare).toHaveBeenCalledWith(
+      'share-1',
+      expect.objectContaining({
+        categories: ['SHOP', 'FOOD', 'SIGHT'],
+        reason: '바다 보이는 루프탑',
+      }),
+    );
+  });
+
+  it('추천 범주가 3개를 넘거나 비어 있으면 앞의 3개 또는 기타를 기본값으로 쓴다', async () => {
+    jest.mocked(resolveShare).mockResolvedValueOnce(
+      resolved({
+        suggestions: [
+          suggestion('1', { category_hint: ['FOOD', 'CAFE', 'FOOD', 'SHOP', 'STAY'] }),
+          suggestion('2', { category_hint: [] }),
+        ],
+      }),
+    );
+    await openPlaceConfirm();
+
+    await choosePlace('○○커피 1점');
+    expect(
+      ['맛집', '카페·디저트', '쇼핑'].map((name) => category(name).props.accessibilityState),
+    ).toEqual(Array(3).fill(expect.objectContaining({ checked: true })));
+    expect(category('숙소')).not.toBeChecked();
+
+    await choosePlace('○○커피 2점');
+    expect(category('기타')).toBeChecked();
+    expect(category('맛집')).not.toBeChecked();
+  });
+
+  it('추천 이유는 코드 포인트 200자까지 저장하고 201자면 막는다', async () => {
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    const reason = screen.getByLabelText('추천 이유');
+    const save = screen.getByRole('button', { name: '이 장소로 저장' });
+
+    await fireEvent.changeText(reason, '😀'.repeat(201));
+    expect(screen.getByText('201/200')).toBeOnTheScreen();
+    expect(screen.getByText('추천 이유는 200자 이하로 입력해 주세요.')).toBeOnTheScreen();
+    expect(save).toBeDisabled();
+
+    await fireEvent.changeText(reason, ` ${'😀'.repeat(200)} `);
+    expect(screen.getByText('200/200')).toBeOnTheScreen();
+    await fireEvent.press(save);
+    expect(confirmShare).toHaveBeenCalledWith(
+      'share-1',
+      expect.objectContaining({ reason: '😀'.repeat(200) }),
+    );
+  });
+
+  it('같은 장소의 후보가 있어 병합되면 출처를 추가했다고 알린다', async () => {
+    jest
+      .mocked(confirmShare)
+      .mockResolvedValueOnce({ candidate_id: 'candidate-7', merged: true, source_count: 2 });
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(await screen.findByText('이미 후보에 있어요. 출처를 추가했어요')).toBeOnTheScreen();
+    expect(screen.getByText('출처 2개')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: '후보 보기' }));
+    expect(screen).toHavePathname('/candidates/candidate-7');
+  });
+
+  it('저장하는 동안 다시 누르거나 장소·검색어를 바꿀 수 없다', async () => {
+    const response = Promise.withResolvers<ConfirmShareResult>();
+    jest.mocked(confirmShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(screen.getByRole('button', { name: '저장하는 중' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: '○○커피 2점' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeDisabled();
+    await fireEvent.press(screen.getByRole('button', { name: '저장하는 중' }));
+    expect(confirmShare).toHaveBeenCalledTimes(1);
+
+    await act(() => response.resolve(created));
+    expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
+  });
+
+  it('다시 검색하면 고른 장소를 지운다', async () => {
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved({ suggestions: [suggestion('1')] }));
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).not.toBeChecked();
+    expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
   });
 });
