@@ -14,6 +14,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dev_tunnel.py"
 
@@ -211,7 +212,8 @@ def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path) -> None:
     assert not result.stderr
 
 
-def test_local_server_omits_invite_paths_from_request_logs() -> None:
+def test_local_server_omits_invite_paths_from_request_logs(db_url: str, db_engine: Engine) -> None:
+    # 초대 경로(S-04)는 DB를 조회하므로 마이그레이션한 테스트 DB에 연결한다.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -230,6 +232,7 @@ def test_local_server_omits_invite_paths_from_request_logs() -> None:
                 "none",
             ],
             cwd=SCRIPT.parent.parent,
+            env={**os.environ, "DATABASE_URL": db_url},
             pass_fds=(fd,),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -262,7 +265,9 @@ def test_local_server_omits_invite_paths_from_request_logs() -> None:
                 )
                 response = http.getresponse()
                 assert 400 <= response.status < 500
-                assert response.getheader("Content-Type") == "application/json"
+                # 앱이 HTTP 요청으로 처리해 만료 초대 안내 페이지(410)를 준다.
+                assert response.status == 410
+                assert response.getheader("Content-Type") == "text/html; charset=utf-8"
                 response.read()
             finally:
                 http.close()
