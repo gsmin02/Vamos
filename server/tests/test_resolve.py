@@ -29,6 +29,7 @@ from vamos.repositories.models import (
     Role,
     SharedItem,
     ShareStatus,
+    SourceType,
     Trip,
     TripMember,
 )
@@ -741,6 +742,36 @@ def test_place_search_failure_needs_input_and_keeps_share(
     }
     share = _stored(db_session, share_id)
     assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_INPUT, "EXTERNAL_TIMEOUT")
+
+
+def test_resolve_screenshot_searches_stored_clues(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """X-02가 단서만 남긴 스크린샷은 저장된 단서로 검색하고 단서를 지우지 않는다(D27)."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    clue = {"name": "바모스커피", "branch": "해운대점", "region": None}
+    share = _stored(db_session, share_id)
+    share.source_type = SourceType.SCREENSHOT
+    share.shared_text = None
+    share.status = ShareStatus.NEEDS_INPUT
+    share.clues = [clue]
+    db_session.commit()
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"], body["clues"]) == (
+        "NEEDS_CONFIRMATION",
+        "바모스커피 해운대점",
+        [clue],
+    )
+    assert place_search.calls == [("바모스커피 해운대점", BUSAN)]
+    assert link_fetcher.calls == []
+    assert _stored(db_session, share_id).clues == [clue]
 
 
 def test_resolve_again_replaces_previous_result(

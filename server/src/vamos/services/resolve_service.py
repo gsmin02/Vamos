@@ -75,6 +75,7 @@ class _ShareInput:
     source_url: str | None
     shared_text: str | None
     region: SearchRegion
+    stored_clues: list[Clue]
 
     @property
     def place_id(self) -> str | None:
@@ -202,9 +203,15 @@ def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
         source_url=share.source_url,
         shared_text=share.shared_text,
         region=_search_region(trip),
+        stored_clues=[_stored_clue(clue) for clue in share.clues or []],
     )
     db.rollback()
     return share_input
+
+
+def _stored_clue(clue: dict[str, str | None]) -> Clue:
+    """저장된 단서(api.md 6.8 Clue). 상호는 항상 있다."""
+    return Clue(str(clue["name"]), clue.get("branch"), clue.get("region"))
 
 
 def _require_unresolved(share: SharedItem) -> None:
@@ -226,6 +233,10 @@ def _resolve(
 ) -> _Outcome:
     text = share_input.shared_text
     url = share_input.source_url
+    is_screenshot = share_input.source_type == SourceType.SCREENSHOT
+    if is_screenshot and not url and not text and share_input.stored_clues:
+        # 글자 인식(X-02)이 남긴 단서는 원본 이미지 없이 다시 만들 수 없어 그대로 쓴다(D27).
+        return _search_clues(share_input.stored_clues, share_input.region, place_search)
     if url is None and text is not None and len(text) <= MAX_QUERY_LENGTH:
         # 직접 입력한 장소명은 그대로 검색어다(FR-002, D23).
         return _search([text], [], share_input.region, place_search)
