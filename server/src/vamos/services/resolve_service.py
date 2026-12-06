@@ -50,7 +50,7 @@ class Resolution:
     status: ShareStatus
     source_type: SourceType
     query: str | None
-    clues: list[Clue]
+    clues: list[dict[str, str | None]]  # 저장한 단서(api.md 6.8 Clue)
     suggestions: list[PlaceSuggestion]
     fail_reason: FailReason | None
 
@@ -64,11 +64,18 @@ class _ShareInput:
     shared_text: str | None
     region: SearchRegion
 
+    @property
+    def place_id(self) -> str | None:
+        """카카오맵 링크의 장소 ID. 다른 출처는 None이다."""
+        if self.source_url is None or self.source_type != SourceType.KAKAO_MAP:
+            return None
+        return _kakao_place_id(self.source_url)
+
 
 @dataclass(frozen=True)
 class _Outcome:
     query: str | None
-    clues: list[Clue]
+    clues: list[Clue] | None  # None이면 저장된 단서를 그대로 둔다(재검색).
     suggestions: list[PlaceSuggestion]
     meta_title: str | None = None
     fail_reason: FailReason | None = None
@@ -98,6 +105,26 @@ def resolve_share(
     outcome = _resolve(share_input, budgeted_search, link_fetcher)
     if clock() > deadline:
         outcome = replace(outcome, suggestions=[], fail_reason=FailReason.EXTERNAL_TIMEOUT)
+    return _save(db, share_id, share_input.source_type, outcome)
+
+
+def search_share(
+    db: Session,
+    share_id: UUID,
+    user_id: UUID,
+    query: str,
+    *,
+    place_search: PlaceSearchProvider,
+) -> Resolution:
+    """고친 검색어로 여행 지역을 다시 검색한다. 저장된 단서는 바꾸지 않는다(api.md 7.14)."""
+    share_input = _read_share(db, share_id, user_id)
+    suggestions = place_search.search(query, share_input.region)[:MAX_RESULTS]
+    outcome = _Outcome(
+        query,
+        None,
+        _rank(suggestions, place_id=share_input.place_id),
+        fail_reason=None if suggestions else FailReason.NO_RESULT,
+    )
     return _save(db, share_id, share_input.source_type, outcome)
 
 
@@ -164,9 +191,7 @@ def _resolve(
         # 직접 입력한 장소명은 그대로 검색어다(FR-002, D23).
         return _search([text], [], share_input.region, place_search)
 
-    place_id = None
-    if url is not None and share_input.source_type == SourceType.KAKAO_MAP:
-        place_id = _kakao_place_id(url)
+    place_id = share_input.place_id
     map_share = extract_map_share(text) if text and url else None
     if map_share is not None:
         # 지도 앱 공유는 장소명으로 찾고, 공유한 주소와 같은 결과를 앞에 둔다(설계서 10.2, D34).
@@ -274,16 +299,18 @@ def _save(db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcom
     status = ShareStatus.NEEDS_CONFIRMATION if outcome.suggestions else ShareStatus.NEEDS_INPUT
     share.status = status
     share.fail_reason = outcome.fail_reason
-    share.clues = [asdict(clue) for clue in outcome.clues]
+    if outcome.clues is not None:
+        share.clues = [asdict(clue) for clue in outcome.clues]
     if outcome.meta_title is not None:
         share.meta_title = outcome.meta_title
+    clues = list(share.clues or [])
     db.commit()
     return Resolution(
         share_id=share_id,
         status=status,
         source_type=source_type,
         query=outcome.query,
-        clues=outcome.clues,
+        clues=clues,
         suggestions=outcome.suggestions,
         fail_reason=outcome.fail_reason,
     )

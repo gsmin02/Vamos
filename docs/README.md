@@ -139,7 +139,7 @@
 - [x] 예외: 단서·결과 없음, 메타데이터 실패에 텍스트 단서도 없음, 외부 시간 초과는 오류가 아니라 NEEDS_INPUT과 `fail_reason`으로 응답 (FR-006, NFR-002, TC-12, TC-13, TC-18)
 - [x] 해석 시간 예산 5초, 넘으면 NEEDS_INPUT (NFR-001)
 - [x] 예외: LLM이 없을 때 `mode=ai`는 공유 항목을 바꾸지 않고 422 `AI_NO_RESULT` (FR-007)
-- [ ] 검색어를 고쳐 다시 검색 — `POST /v1/shares/{share_id}/search` (FR-005)
+- [x] 검색어를 고쳐 다시 검색 — `POST /v1/shares/{share_id}/search` (FR-005)
 - [ ] 예외: 재검색 중 외부 장애 503 `EXTERNAL_UNAVAILABLE`, 확정·버린 항목은 409 `INVALID_STATE` (12.4, 10.4)
 
 ### S-07 장소 확정과 중복 통합 `server`

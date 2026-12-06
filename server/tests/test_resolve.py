@@ -933,3 +933,166 @@ def test_resolve_rejects_unknown_mode(
 
     assert _error(response) == (422, "INVALID_INPUT", "mode")
     assert place_search.calls == []
+
+
+# 8. 재검색
+
+
+def _search(
+    client: TestClient, share_id: str, headers: dict[str, str], body: Any
+) -> httpx2.Response:
+    return client.post(f"/v1/shares/{share_id}/search", json=body, headers=headers)
+
+
+def test_search_with_edited_query(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍없는가게 본점 {NAVER_BLOG}")
+    resolved = _resolve(client, share_id, auth_headers).json()
+    assert resolved["fail_reason"] == "NO_RESULT"
+    place_search.calls.clear()
+    link_fetcher.calls.clear()
+
+    response = _search(client, share_id, auth_headers, {"query": " 바모스국밥 "})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "share_id": share_id,
+        "status": "NEEDS_CONFIRMATION",
+        "source_type": "NAVER_BLOG",
+        "query": "바모스국밥",
+        "clues": resolved["clues"],
+        "suggestions": [_suggestion(FAKE_PLACES[1])],
+        "fail_reason": None,
+    }
+    assert place_search.calls == [("바모스국밥", BUSAN)]
+    assert link_fetcher.calls == []
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason, share.clues) == (
+        ShareStatus.NEEDS_CONFIRMATION,
+        None,
+        resolved["clues"],
+    )
+
+
+def test_search_without_result_needs_input(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    assert _resolve(client, share_id, auth_headers).json()["status"] == "NEEDS_CONFIRMATION"
+
+    body = _search(client, share_id, auth_headers, {"query": "없는가게"}).json()
+
+    assert body == {
+        "share_id": share_id,
+        "status": "NEEDS_INPUT",
+        "source_type": "OTHER",
+        "query": "없는가게",
+        "clues": [],
+        "suggestions": [],
+        "fail_reason": "NO_RESULT",
+    }
+    share = _stored(db_session, share_id)
+    assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_INPUT, "NO_RESULT")
+
+
+def test_search_received_share_before_resolve(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    body = _search(client, share_id, auth_headers, {"query": "바모스 전망대"}).json()
+
+    assert (body["status"], body["clues"]) == ("NEEDS_CONFIRMATION", [])
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[2])]
+
+
+def test_search_puts_place_of_kakao_map_link_first(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    _use_places(app, KAKAO_PLACES)
+    share_id = _share(client, trip_id, auth_headers, url="https://place.map.kakao.com/33333333")
+
+    body = _search(client, share_id, auth_headers, {"query": "바모스커피"}).json()
+
+    assert body["suggestions"][0]["provider_place_id"] == "33333333"
+
+
+@pytest.mark.parametrize("query", ["가", "가" * 100])
+def test_search_accepts_query_of_1_to_100_characters(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    query: str,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+
+    response = _search(client, share_id, auth_headers, {"query": query})
+
+    assert response.status_code == 200
+    assert place_search.calls == [(query, BUSAN)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"query": None}, {"query": ""}, {"query": "   "}, {"query": "가" * 101}, {"query": 1}],
+)
+def test_search_rejects_invalid_query(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    body: dict[str, Any],
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+
+    response = _search(client, share_id, auth_headers, body)
+
+    assert _error(response) == (422, "INVALID_INPUT", "query")
+    assert place_search.calls == []
+    assert _stored(db_session, share_id).status == ShareStatus.RECEIVED
+
+
+def test_search_requires_membership(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+    outsider_headers, _ = _register_device(client)
+    body = {"query": "바모스커피"}
+
+    assert _error(_search(client, share_id, outsider_headers, body)) == (
+        403,
+        "NOT_A_MEMBER",
+        None,
+    )
+    assert _error(_search(client, str(uuid4()), auth_headers, body)) == (404, "NOT_FOUND", None)
+    assert _error(_search(client, share_id, {}, body)) == (401, "UNAUTHORIZED", None)
+    assert place_search.calls == []
+    assert _stored(db_session, share_id).status == ShareStatus.RECEIVED

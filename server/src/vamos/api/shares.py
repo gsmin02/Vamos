@@ -1,7 +1,6 @@
 """공유 항목 API."""
 
 from collections.abc import Callable
-from dataclasses import asdict
 from datetime import datetime
 from time import monotonic
 from typing import Annotated
@@ -18,6 +17,7 @@ from vamos.repositories.db import get_session
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType
 from vamos.resolver.link_fetcher import LinkMetadataFetcher, build_link_metadata_fetcher
 from vamos.services import resolve_service, share_service
+from vamos.services.resolve_service import MAX_QUERY_LENGTH
 
 router = APIRouter(prefix="/v1", tags=["shares"])
 
@@ -72,6 +72,12 @@ class ShareList(BaseModel):
     shares: list[Share]
 
 
+class ShareSearch(BaseModel):
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_LENGTH)
+    ]
+
+
 class ResolveResult(BaseModel):
     share_id: UUID
     status: ShareStatus
@@ -104,7 +110,7 @@ def resolve_result(resolution: resolve_service.Resolution) -> ResolveResult:
         status=resolution.status,
         source_type=resolution.source_type,
         query=resolution.query,
-        clues=[Clue(**asdict(clue)) for clue in resolution.clues],
+        clues=[Clue.model_validate(clue) for clue in resolution.clues],
         suggestions=resolution.suggestions,
         fail_reason=resolution.fail_reason,
     )
@@ -191,5 +197,20 @@ def resolve_share(
         link_fetcher=link_fetcher,
         mode=mode,
         clock=clock,
+    )
+    return resolve_result(resolution)
+
+
+@router.post("/shares/{share_id}/search")
+def search_share(
+    share_id: UUID,
+    request: ShareSearch,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+) -> ResolveResult:
+    """검색어를 고쳐 다시 검색한다. 결과가 없으면 NEEDS_INPUT(NO_RESULT)이다(api.md 7.14)."""
+    resolution = resolve_service.search_share(
+        db, share_id, user_id, request.query, place_search=place_search
     )
     return resolve_result(resolution)
