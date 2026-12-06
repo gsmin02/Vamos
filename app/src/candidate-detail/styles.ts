@@ -1,0 +1,47 @@
+import { StyleSheet } from 'react-native';
+
+export const styles = StyleSheet.create({
+  loading: { flex: 1 },
+  content: { padding: 16, gap: 12 },
+  card: {
+    gap: 8,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#dce4ee',
+    borderRadius: 12,
+    backgroundColor: '#fff',
+  },
+  title: { fontSize: 22, fontWeight: '700', color: '#182a40' },
+  heading: { fontSize: 16, fontWeight: '600', color: '#182a40' },
+  text: { fontSize: 15, color: '#182a40' },
+  link: {
+    fontSize: 15,
+    color: '#1456ad',
+    textDecorationLine: 'underline',
+    minHeight: 44,
+    textAlignVertical: 'center',
+  },
+  options: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  option: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#b8c6d6',
+    borderRadius: 22,
+  },
+  selected: { backgroundColor: '#1456ad', borderColor: '#1456ad' },
+  selectedLabel: { fontSize: 15, color: '#fff', fontWeight: '600' },
+  input: {
+    minHeight: 80,
+    borderWidth: 1,
+    borderColor: '#b8c6d6',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 16,
+    color: '#182a40',
+    textAlignVertical: 'top',
+  },
+  counter: { alignSelf: 'flex-end', fontSize: 13, color: '#52647a' },
+  error: { fontSize: 14, color: '#b3261e' },
+});
