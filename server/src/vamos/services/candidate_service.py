@@ -15,6 +15,7 @@ from psycopg.errors import UniqueViolation
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import (
     Category,
     PlaceSearchError,
@@ -84,7 +85,9 @@ def confirm_share(
         raise APIError(ErrorCode.PLACE_NOT_FOUND)
     if chosen is None:
         chosen = suggestion.category_hint
-    return _save(db, share_id, user_id, suggestion, chosen, reason)
+    # Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다(D33, D45).
+    may_add_place = not isinstance(place_search, KakaoLocalPlaceSearchProvider)
+    return _save(db, share_id, user_id, suggestion, chosen, reason, may_add_place)
 
 
 def _validate_categories(categories: Sequence[object]) -> list[Category]:
@@ -134,12 +137,13 @@ def _save(
     suggestion: PlaceSuggestion,
     categories: list[Category],
     reason: str | None,
+    may_add_place: bool,
 ) -> ConfirmResult:
     """결과를 저장한다. SQLite가 잠겨 있으면 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
     retries = 0
     while True:
         try:
-            return _save_once(db, share_id, user_id, suggestion, categories, reason)
+            return _save_once(db, share_id, user_id, suggestion, categories, reason, may_add_place)
         except OperationalError as error:
             # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
             db.rollback()
@@ -162,6 +166,7 @@ def _save_once(
     suggestion: PlaceSuggestion,
     categories: list[Category],
     reason: str | None,
+    may_add_place: bool,
 ) -> ConfirmResult:
     """공유 항목 행을 잠근 뒤 Place와 후보를 찾거나 만들고 공유 항목을 확정한다.
 
@@ -174,7 +179,7 @@ def _save_once(
     require_trip_member(db, share.trip_id, user_id)
     _require_needs_confirmation(share)
     trip_id = share.trip_id
-    place = _find_or_add_place(db, suggestion)
+    place = _find_or_add_place(db, suggestion, may_add_place)
     place_id = place.id
     # 이 여행방에 같은 장소의 후보가 있으면 출처만 더하고 범주와 이유는 그대로 둔다.
     existing = candidate_repo.find_candidate(db, trip_id, place_id)
@@ -205,13 +210,18 @@ def _save_once(
     return ConfirmResult(candidate_id, merged=merged, source_count=source_count)
 
 
-def _find_or_add_place(db: Session, suggestion: PlaceSuggestion) -> Place:
-    """같은 장소의 Place가 있으면 그 행을 쓴다(D45)."""
+def _find_or_add_place(db: Session, suggestion: PlaceSuggestion, may_add_place: bool) -> Place:
+    """같은 장소의 Place가 있으면 그 행을 쓴다(D45).
+
+    새 Place를 저장할 수 없는 검색 결과면 503 EXTERNAL_UNAVAILABLE이고 아무것도 저장하지 않는다.
+    """
     provider = Provider(suggestion.provider)
     place_id = suggestion.provider_place_id
     place = candidate_repo.find_place(db, provider, place_id)
     if place is not None:
         return place
+    if not may_add_place:
+        raise APIError(ErrorCode.EXTERNAL_UNAVAILABLE)
     new_place = Place(
         provider=provider,
         provider_place_id=place_id,

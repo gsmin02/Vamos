@@ -607,7 +607,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | 항목 | 처리 |
 |---|---|
 | Place 식별·연결 필드 | `provider`, `provider_place_id`, `place_url`은 카카오맵 연결 목적으로 영구 보관한다 |
-| Place 표시·위치·분류 필드 | `name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`는 운영 환경에서 이용 권한을 확보한 범위(Q-04에서 카카오 계약·승인 확인) 또는 독립 데이터 출처에서 가져온 값만 영구 저장한다. 그 전까지 저장 경로는 fake 장소 검색 데이터로만 검증한다. 같은 장소의 Place가 이미 있으면 그 행을 그대로 쓴다 |
+| Place 표시·위치·분류 필드 | `name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`는 운영 환경에서 이용 권한을 확보한 범위(Q-04에서 카카오 계약·승인 확인) 또는 독립 데이터 출처에서 가져온 값만 영구 저장한다. 그 전까지 저장 경로는 fake 장소 검색 데이터로만 검증한다. 서버도 이를 강제한다. 검색 구현이 Kakao Local(`KakaoLocalPlaceSearchProvider`)이면 그 응답으로 새 Place를 만들지 않고 503 `EXTERNAL_UNAVAILABLE`을 반환하며, 공유 항목은 NEEDS_CONFIRMATION으로 남는다. 같은 장소의 Place가 이미 있으면 Kakao 응답의 필드를 저장하지 않고 그 행을 그대로 쓴다 |
 | 입력 | `provider`는 `KAKAO`만 받는다. `provider_place_id`(1~40자)와 `query`(1~100자)는 앞뒤 공백을 지운 뒤 검사한다. `reason`은 앞뒤 공백을 지운 뒤 빈 문자열이면 `null`이다. 길이를 넘거나 NUL 문자(U+0000)가 있으면 422 `INVALID_INPUT`이다. `categories`가 배열이 아니면 422 `INVALID_INPUT`이고, 0개·4개 이상·중복·허용값 밖이면 422 `INVALID_CATEGORY`(`field`는 `categories`)다. 지정한 범주는 보낸 순서대로 저장한다 |
 | 검사 순서 | 기기 인증(401) → 본문 형식(422 `INVALID_INPUT`) → 범주(422 `INVALID_CATEGORY`) → 공유 항목(404) → 여행방 멤버(403) → 상태(409 `INVALID_STATE`) → 장소 확인(503 `EXTERNAL_UNAVAILABLE`, 422 `PLACE_NOT_FOUND`) 순서다 |
 | 장소 확인 | 멤버십과 NEEDS_CONFIRMATION 상태를 읽은 뒤 읽기 트랜잭션을 끝내고, `query`와 여행 지역으로 장소를 검색한다(D43). 재검색처럼 시간 예산을 따로 두지 않고 Kakao Local의 단계별 1초 제한과 1회 재시도를 따른다(D33). 검색이 실패하면 503, 결과에 같은 `provider`와 `provider_place_id`가 없으면 422 `PLACE_NOT_FOUND`다. 두 경우 모두 공유 항목을 바꾸지 않는다 |

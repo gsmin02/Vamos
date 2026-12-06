@@ -802,6 +802,58 @@ def test_place_search_failure_is_unavailable_and_keeps_share(
     assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
 
 
+@pytest.mark.parametrize("place_saved", [False, True], ids=["new_place", "existing_place"])
+def test_kakao_response_is_not_saved_as_new_place(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    place_saved: bool,
+) -> None:
+    """D45. Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다.
+
+    새 Place가 필요하면 503 EXTERNAL_UNAVAILABLE이고 항목은 NEEDS_CONFIRMATION으로 남는다.
+    이미 저장된 Place를 고르면 Kakao 응답의 필드를 저장하지 않으므로 확정한다.
+    """
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    if place_saved:
+        fields = COFFEE.model_dump(exclude={"provider", "category_hint"})
+        db_session.add(Place(provider=Provider.KAKAO, **fields))
+        db_session.commit()
+    before = _snapshot(db_session, share_id)
+    db_session.rollback()  # 읽기 트랜잭션을 끝내 SQLite에서 앱이 쓸 수 있게 한다.
+    document = {
+        "id": COFFEE.provider_place_id,
+        "place_name": "카카오 응답의 장소명",
+        "address_name": "카카오 응답의 주소",
+        "road_address_name": "카카오 응답의 도로명 주소",
+        "x": "129.1",
+        "y": "35.1",
+        "category_group_code": "CE7",
+        "place_url": COFFEE.place_url,
+    }
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"documents": [document]}, request=request)
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as kakao_client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
+        app.dependency_overrides[shares.get_place_search] = lambda: provider
+        response = _confirm(client, share_id, auth_headers, categories=["CAFE"])
+
+    if not place_saved:
+        assert _error(response) == (503, "EXTERNAL_UNAVAILABLE", None)
+        assert _snapshot(db_session, share_id) == before
+        assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
+        return
+    assert response.status_code == 201
+    [place] = db_session.scalars(select(Place))
+    assert place.name == COFFEE.name
+    assert _stored(db_session, share_id).status == ShareStatus.CONFIRMED
+
+
 def _share_in_status(
     client: TestClient, trip_id: str, headers: dict[str, str], status: ShareStatus
 ) -> str:
