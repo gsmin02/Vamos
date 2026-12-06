@@ -700,6 +700,11 @@ Candidate 1 ── N  Comment (Should)
 | category_group_code | VARCHAR(5) | X | CE7 | 카카오 그룹 코드 |
 | place_url | TEXT | X | 카카오맵 상세 주소 | — |
 
+Place 필드는 출처 조건에 따라 두 묶음으로 나눈다.
+
+- 식별·연결 필드(`provider`, `provider_place_id`, `place_url`): 카카오맵 연결 목적으로 영구 보관한다.
+- 표시·위치·분류 필드(`name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`): 운영 환경에서는 이용 권한을 확보한 범위(Q-04에서 카카오 계약·승인 확인) 또는 독립 데이터 출처에서 가져온 값만 영구 저장한다. 그 전까지 저장 경로는 fake 장소 검색 데이터로만 검증한다.
+
 **Candidate — 여행 후보**
 
 | 필드 | 자료형 | 필수 | 예시 | 검증 규칙 |
