@@ -193,13 +193,12 @@ class _BudgetedPlaceSearch:
 
 def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
     """권한을 확인하고 해석에 쓸 값을 읽는다. 행은 잠그지 않고 읽기 트랜잭션을 끝낸다."""
-    trip_id = share_repo.get_share_trip_id(db, share_id)
-    if trip_id is None:
-        raise APIError(ErrorCode.NOT_FOUND)
-    require_trip_member(db, trip_id, user_id)
     share = db.get(SharedItem, share_id)
-    trip = db.get(Trip, trip_id)
-    if share is None or trip is None:
+    if share is None:
+        raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, share.trip_id, user_id)
+    trip = db.get(Trip, share.trip_id)
+    if trip is None:
         raise APIError(ErrorCode.NOT_FOUND)
     _require_unresolved(share)
     share_input = _ShareInput(
