@@ -618,6 +618,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 고려한 선택지: Place 필드 (a) 식별·연결 필드만 저장하고 표시 필드는 볼 때마다 검색 (b) 모든 필드를 저장하되 운영 저장은 이용 권한·독립 출처를 확보한 범위로 한정하고 그 전까지 fake 데이터로 검증 (c) Kakao 응답을 제한 없이 저장. 동시 확정 (a) 여행방 단위 잠금 (b) DB별 `INSERT … ON CONFLICT` (c) savepoint 안에서 저장하고 유니크 충돌이면 다시 조회
 - 이유: Place의 (a)는 후보를 볼 때마다 장소 검색이 필요하다. Kakao Local에는 장소 ID 조회 API가 없어(D14) 같은 장소를 다시 찾는다는 보장도 없고, S-01 스키마도 바꿔야 한다. (c)는 D33의 운영 정책 근거와 어긋난다. (b)는 스키마를 그대로 쓰고 실제 권한 확인을 Q-04에 남긴다. 동시 확정의 (c)는 D41과 같게 유니크 제약을 그대로 쓴다. savepoint를 쓰면 이미 잠근 공유 항목을 놓지 않고 충돌한 삽입만 되돌린다([SQLAlchemy: Using SAVEPOINT](https://docs.sqlalchemy.org/en/20/orm/session_transaction.html#using-savepoint)). PostgreSQL에서는 뒤에 온 삽입이 앞선 트랜잭션의 커밋을 기다린 뒤 충돌을 알리므로, 다시 조회하면 커밋된 행이 보인다([PostgreSQL: Index Uniqueness Checks](https://www.postgresql.org/docs/17/index-unique-checks.html)). (a)는 모든 확정을 줄 세우고, (b)는 DB마다 구문이 다르다.
 - 다시 볼 조건: Q-04에서 Kakao 데이터의 저장 권한을 확보하지 못하면 표시·위치·분류 필드의 출처를 독립 데이터로 바꾸거나 Place 필드의 (a)로 전환한다.
+- 검증: `server/tests/test_confirm.py`가 fake 장소 검색으로 TC-03, TC-08, TC-09, `PLACE_NOT_FOUND`, 503, 409(RECEIVED·NEEDS_INPUT·CONFIRMED·DISCARDED), 링크 없는 100자 장소명의 저장 → 해석 → 확정(D23)을 확인한다. 실제 스레드 두 개로 같은 장소의 서로 다른 공유 항목을 동시에 확정하면 201·200, 후보 1개, 출처 2개다. 같은 공유 항목을 동시에 확정하면 201·409다. 느린 검색 중에 다른 멤버가 같은 항목을 버리거나 먼저 확정하면 409이고 앞선 결과가 남는다. 이 경합 테스트를 SQLite와 PostgreSQL 17에서 각각 25회 반복해 모두 통과했다. PostgreSQL에서는 savepoint의 유니크 충돌 경로를 지나고, 쓰기를 직렬화하는 SQLite에서는 같은 경합이 `SQLITE_BUSY` 재시도로 처리된다. 실제 Kakao 키로 확정하는 확인과 데이터 이용 권한 확인은 Q-04에 남긴다.
 - 날짜: 2026-12-07
 
 ## 미결 항목
