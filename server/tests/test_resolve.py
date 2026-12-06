@@ -544,6 +544,23 @@ def test_query_from_long_clue_is_cut_to_100_characters(
     assert place_search.calls == [("바" * 100, BUSAN)]
 
 
+def test_query_cut_at_space_does_not_end_with_space(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """99자 상호와 지점을 이으면 100번째 글자가 공백이다. 재검색 규칙처럼 끝 공백을 지운다."""
+    share_id = _share(client, trip_id, auth_headers, text=f"📍{'바' * 99} 해운대점 {NAVER_BLOG}")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["clues"] == [{"name": "바" * 99, "branch": "해운대점", "region": None}]
+    assert body["query"] == "바" * 99
+    assert place_search.calls == [("바" * 99, BUSAN)]
+
+
 # 4. 메타데이터 없이 이어 가기
 
 

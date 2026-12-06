@@ -316,7 +316,7 @@ def _search(
 def _clue_query(clue: Clue) -> str:
     """상호와 지점을 이은 검색어. 지역은 검색어와 따로 적용한다(D23)."""
     query = f"{clue.name} {clue.branch}" if clue.branch else clue.name
-    return query[:MAX_QUERY_LENGTH]
+    return query[:MAX_QUERY_LENGTH].rstrip()
 
 
 def _rank(
