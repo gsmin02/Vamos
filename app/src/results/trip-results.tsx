@@ -1,8 +1,9 @@
 import { Link, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Button,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,12 @@ import type { HardMemo, ResultItem, Results, Role } from '@/api/types';
 import { CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
 
+import {
+  onDecisionSettled,
+  sendDecision,
+  usePendingDecisions,
+  type DecisionAction,
+} from './decision-requests';
 import { HARD_REASON_LABELS, RESULT_GROUPS, hardReasonText } from './labels';
 
 type Loaded = {
@@ -46,9 +53,18 @@ async function loadResults(tripId: string): Promise<Loaded> {
   return { role: trip.my_role, results, memos };
 }
 
+/** 어려워요나 미투표자가 있으면 확정 전에 확인을 받는다(설계서 10.3, TC-21). */
+function needsConfirmation(item: ResultItem): boolean {
+  return item.hard > 0 || item.not_voted > 0;
+}
+
 export function TripResults({ tripId }: { tripId: string }) {
   const [state, setState] = useState<ScreenState>({ kind: 'loading' });
   const [lowInterestOpen, setLowInterestOpen] = useState(false);
+  const [confirming, setConfirming] = useState<ResultItem | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const focused = useRef(false);
+  const pending = usePendingDecisions();
   const begin = useLatestRequest();
 
   const load = useCallback(() => {
@@ -66,9 +82,34 @@ export function TripResults({ tripId }: { tripId: string }) {
 
   useFocusEffect(
     useCallback(() => {
+      focused.current = true;
+      setActionError(null);
       load();
+      return () => {
+        focused.current = false;
+        setConfirming(null);
+      };
     }, [load]),
   );
+
+  // 확정·확정 취소가 끝나면(이 화면이 보낸 요청이 아니어도) 최신 결과를 다시 불러온다.
+  useEffect(
+    () =>
+      onDecisionSettled((settledTripId) => {
+        if (settledTripId === tripId && focused.current) load();
+      }),
+    [load, tripId],
+  );
+
+  function decide(item: ResultItem, action: DecisionAction) {
+    setConfirming(null);
+    setActionError(null);
+    sendDecision(tripId, item.candidate_id, action)?.catch((error: unknown) => {
+      setActionError(errorGuidance(error));
+    });
+  }
+
+  const isHost = state.kind === 'ready' && state.data.role === 'HOST';
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -77,6 +118,11 @@ export function TripResults({ tripId }: { tripId: string }) {
           <Text style={styles.link}>확정 목록 보기</Text>
         </Pressable>
       </Link>
+      {actionError ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {actionError}
+        </Text>
+      ) : null}
       {state.kind === 'loading' ? (
         <ActivityIndicator accessibilityLabel="결과 불러오는 중" />
       ) : state.kind === 'failed' ? (
@@ -117,13 +163,32 @@ export function TripResults({ tripId }: { tripId: string }) {
                       memos={
                         key === 'needs_discussion' ? state.data.memos[item.candidate_id] : undefined
                       }
-                    />
+                    >
+                      {isHost ? (
+                        <DecisionButton
+                          item={item}
+                          pending={pending.has(item.candidate_id)}
+                          onConfirm={() =>
+                            needsConfirmation(item) ? setConfirming(item) : decide(item, 'confirm')
+                          }
+                          onUnconfirm={() => decide(item, 'unconfirm')}
+                        />
+                      ) : null}
+                    </ResultCard>
                   ))
                 : null}
             </View>
           );
         })
       )}
+      {confirming ? (
+        <ConfirmDialog
+          item={confirming}
+          pending={pending.has(confirming.candidate_id)}
+          onConfirm={() => decide(confirming, 'confirm')}
+          onCancel={() => setConfirming(null)}
+        />
+      ) : null}
     </ScrollView>
   );
 }
@@ -132,15 +197,21 @@ function isEmpty(results: Results): boolean {
   return RESULT_GROUPS.every(({ key }) => results[key].length === 0);
 }
 
+function hardText(item: ResultItem): string {
+  return `어려워요 ${item.hard}명: ${hardReasonText(item.hard_reasons)}`;
+}
+
 function ResultCard({
   item,
   memberCount,
   memos,
+  children,
 }: {
   item: ResultItem;
   memberCount: number;
   /** 조율 필요 묶음에서만 준다. null은 메모를 불러오지 못했다는 뜻이다. */
   memos?: HardMemo[] | null;
+  children?: ReactNode;
 }) {
   return (
     <View style={styles.card}>
@@ -162,18 +233,79 @@ function ResultCard({
       <Text style={styles.details}>
         {`의사 표시 ${item.voted}/${memberCount}명 · 미투표 ${item.not_voted}명`}
       </Text>
-      {item.hard > 0 ? (
-        <Text style={styles.hard}>
-          {`어려워요 ${item.hard}명: ${hardReasonText(item.hard_reasons)}`}
-        </Text>
-      ) : null}
+      {item.hard > 0 ? <Text style={styles.hard}>{hardText(item)}</Text> : null}
       {memos === null ? <Text style={styles.details}>메모를 불러오지 못했어요.</Text> : null}
       {memos?.map((memo, index) => (
         <Text key={index} style={styles.memo}>
           {`${HARD_REASON_LABELS[memo.reason]}: ${memo.memo}`}
         </Text>
       ))}
+      {children}
     </View>
+  );
+}
+
+/** 방장에게만 보이는 확정·확정 취소 버튼. 같은 후보의 요청이 끝날 때까지 잠근다. */
+function DecisionButton({
+  item,
+  pending,
+  onConfirm,
+  onUnconfirm,
+}: {
+  item: ResultItem;
+  pending: boolean;
+  onConfirm: () => void;
+  onUnconfirm: () => void;
+}) {
+  return item.status === 'CONFIRMED' ? (
+    <Button
+      title={pending ? '처리하는 중' : '확정 취소'}
+      accessibilityLabel={`${item.name} 확정 취소`}
+      color="#b3261e"
+      disabled={pending}
+      onPress={onUnconfirm}
+    />
+  ) : (
+    <Button
+      title={pending ? '처리하는 중' : '확정'}
+      accessibilityLabel={`${item.name} 확정`}
+      disabled={pending}
+      onPress={onConfirm}
+    />
+  );
+}
+
+/** 조율 필요 후보는 어려워요 사유를, 미투표자가 있는 후보는 미투표 인원을 다시 보여 준다. */
+function ConfirmDialog({
+  item,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  item: ResultItem;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={styles.backdrop}>
+        <View style={styles.dialog} accessibilityViewIsModal>
+          <Text style={styles.heading} accessibilityRole="header">
+            이 후보를 확정할까요?
+          </Text>
+          <Text style={styles.title}>{item.name}</Text>
+          {item.hard > 0 ? <Text style={styles.hard}>{hardText(item)}</Text> : null}
+          {item.not_voted > 0 ? (
+            <Text style={styles.details}>
+              {`아직 의사를 표시하지 않은 사람이 ${item.not_voted}명 있어요.`}
+            </Text>
+          ) : null}
+          <Button title="그래도 확정" disabled={pending} onPress={onConfirm} />
+          <Button title="취소" onPress={onCancel} />
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -197,4 +329,11 @@ const styles = StyleSheet.create({
   hard: { fontSize: 14, fontWeight: '600', color: '#8a4b00' },
   memo: { fontSize: 14, color: '#475b72', paddingLeft: 8 },
   error: { fontSize: 14, color: '#b3261e' },
+  backdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 24,
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
+  },
+  dialog: { gap: 10, padding: 20, borderRadius: 12, backgroundColor: '#fff' },
 });

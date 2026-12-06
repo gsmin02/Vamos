@@ -2,9 +2,15 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
-import { getCandidate, getResults, getTrip } from '@/api/endpoints';
+import {
+  confirmCandidate,
+  getCandidate,
+  getResults,
+  getTrip,
+  unconfirmCandidate,
+} from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
-import type { CandidateDetail, ResultItem, Results, Trip } from '@/api/types';
+import type { CandidateDetail, CandidateSummary, ResultItem, Results, Trip } from '@/api/types';
 import ResultsScreen from '@/app/trips/[tripId]/results';
 
 jest.mock('@/api/endpoints', () => ({
@@ -245,4 +251,162 @@ it('같은 라우트에서 tripId가 바뀌면 이전 여행방의 응답을 무
   expect(screen).toHavePathname('/trips/trip-2/results');
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText('○○횟집')).toBeNull();
+});
+
+describe('방장 확정', () => {
+  const host: Trip = { ...trip, my_role: 'HOST' };
+  const settled = { candidate_id: 'cafe' } as CandidateSummary;
+  const allVoted: ResultItem = { ...cafe, want: 4, voted: 4, not_voted: 0 };
+
+  beforeEach(() => {
+    jest.mocked(getTrip).mockResolvedValue(host);
+  });
+
+  it('일행에게는 확정·확정 취소 버튼을 숨긴다', async () => {
+    jest.mocked(getTrip).mockResolvedValue(trip);
+    jest
+      .mocked(getResults)
+      .mockResolvedValue({ ...results, agreeable: [{ ...cafe, status: 'CONFIRMED' }] });
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+
+    expect(await screen.findByText('○○횟집')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: /확정/ })).toBeNull();
+  });
+
+  it('어려워요와 미투표자가 없는 후보는 바로 확정하고 결과를 다시 불러온다', async () => {
+    jest
+      .mocked(getResults)
+      .mockResolvedValueOnce({ ...results, agreeable: [allVoted] })
+      .mockResolvedValueOnce({ ...results, agreeable: [{ ...allVoted, status: 'CONFIRMED' }] });
+    jest.mocked(confirmCandidate).mockResolvedValueOnce(settled);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정' }));
+
+    expect(confirmCandidate).toHaveBeenCalledWith('cafe');
+    expect(
+      await screen.findByRole('button', { name: '○○커피 해운대점 확정 취소' }),
+    ).toBeOnTheScreen();
+    expect(screen.getByText(/확정됨/)).toBeOnTheScreen();
+    expect(getResults).toHaveBeenCalledTimes(2);
+  });
+
+  it('미투표자가 있는 합의 가능 후보는 확인 대화상자에서 확인해야 확정한다(TC-21)', async () => {
+    jest.mocked(confirmCandidate).mockResolvedValueOnce(settled);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정' }));
+
+    expect(screen.getByText('아직 의사를 표시하지 않은 사람이 3명 있어요.')).toBeOnTheScreen();
+    expect(confirmCandidate).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByRole('button', { name: '취소' }));
+    expect(screen.queryByText('아직 의사를 표시하지 않은 사람이 3명 있어요.')).toBeNull();
+    expect(confirmCandidate).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByRole('button', { name: '○○커피 해운대점 확정' }));
+    await fireEvent.press(screen.getByRole('button', { name: '그래도 확정' }));
+    expect(confirmCandidate).toHaveBeenCalledWith('cafe');
+    expect(confirmCandidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('조율 필요 후보를 확정하면 어려워요 사유를 다시 보여 주고 확인을 받는다', async () => {
+    jest.mocked(confirmCandidate).mockResolvedValueOnce(settled);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○횟집 확정' }));
+
+    expect(screen.getByText('이 후보를 확정할까요?')).toBeOnTheScreen();
+    expect(screen.getAllByText('어려워요 2명: 식단 1 · 예산 1')).toHaveLength(2);
+    expect(screen.queryByText(/아직 의사를 표시하지 않은 사람이/)).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '그래도 확정' }));
+    expect(confirmCandidate).toHaveBeenCalledWith('sashimi');
+  });
+
+  it('확정된 후보는 확정 취소를 확인 없이 보낸다', async () => {
+    jest
+      .mocked(getResults)
+      .mockResolvedValueOnce({ ...results, agreeable: [{ ...cafe, status: 'CONFIRMED' }] })
+      .mockResolvedValueOnce(results);
+    jest.mocked(unconfirmCandidate).mockResolvedValueOnce(settled);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정 취소' }));
+
+    expect(unconfirmCandidate).toHaveBeenCalledWith('cafe');
+    expect(await screen.findByRole('button', { name: '○○커피 해운대점 확정' })).toBeOnTheScreen();
+    expect(confirmCandidate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new ApiError('HOST_ONLY', 'no', 403), /방장만 할 수 있어요/],
+    [new ApiError('INVALID_STATE', 'no', 409), /이미 처리된 항목이에요/],
+  ])('확정에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)', async (error, message) => {
+    jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [allVoted] });
+    jest.mocked(confirmCandidate).mockRejectedValueOnce(error);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(getResults).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: '○○커피 해운대점 확정' })).toBeEnabled();
+  });
+
+  it('요청 중에 포커스를 잃었다 돌아와도 같은 후보를 다시 보내지 않고 완료 뒤 최신 결과를 보여 준다', async () => {
+    const response = Promise.withResolvers<CandidateSummary>();
+    jest.mocked(confirmCandidate).mockReturnValueOnce(response.promise);
+    jest
+      .mocked(getResults)
+      .mockResolvedValueOnce({ ...results, agreeable: [allVoted] })
+      .mockResolvedValueOnce({ ...results, agreeable: [allVoted] })
+      .mockResolvedValueOnce({ ...results, agreeable: [{ ...allVoted, status: 'CONFIRMED' }] });
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정' }));
+    await testRouter.push('/other');
+    await testRouter.back('/trips/trip-1/results');
+
+    const button = await screen.findByRole('button', { name: '○○커피 해운대점 확정' });
+    expect(getResults).toHaveBeenCalledTimes(2);
+    expect(button).toBeDisabled();
+    await fireEvent.press(button);
+    expect(confirmCandidate).toHaveBeenCalledTimes(1);
+
+    await act(() => response.resolve(settled));
+    expect(await screen.findByRole('button', { name: '○○커피 해운대점 확정 취소' })).toBeEnabled();
+    expect(getResults).toHaveBeenCalledTimes(3);
+  });
+
+  it('화면을 닫았다 다시 열어도 진행 중인 요청이 끝날 때까지 같은 후보를 잠근다', async () => {
+    const response = Promise.withResolvers<CandidateSummary>();
+    jest.mocked(unconfirmCandidate).mockReturnValueOnce(response.promise);
+    jest
+      .mocked(getResults)
+      .mockResolvedValueOnce({ ...results, agreeable: [{ ...cafe, status: 'CONFIRMED' }] })
+      .mockResolvedValueOnce({ ...results, agreeable: [{ ...cafe, status: 'CONFIRMED' }] })
+      .mockResolvedValueOnce(results);
+    await renderRouter(routes, { initialUrl: '/other' });
+    await testRouter.push('/trips/trip-1/results');
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정 취소' }));
+    await testRouter.back('/other');
+    await testRouter.push('/trips/trip-1/results');
+
+    const button = await screen.findByRole('button', { name: '○○커피 해운대점 확정 취소' });
+    expect(button).toBeDisabled();
+    await fireEvent.press(button);
+    expect(unconfirmCandidate).toHaveBeenCalledTimes(1);
+
+    await act(() => response.resolve(settled));
+    expect(await screen.findByRole('button', { name: '○○커피 해운대점 확정' })).toBeEnabled();
+    expect(getResults).toHaveBeenCalledTimes(3);
+  });
+
+  it('포커스를 잃은 뒤 도착한 확정 실패는 돌아온 화면에 오류를 남기지 않는다', async () => {
+    const response = Promise.withResolvers<CandidateSummary>();
+    jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [allVoted] });
+    jest.mocked(confirmCandidate).mockReturnValueOnce(response.promise);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: '○○커피 해운대점 확정' }));
+    await testRouter.push('/other');
+
+    await act(() => response.reject(new ApiError('HOST_ONLY', 'no', 403)));
+    expect(getResults).toHaveBeenCalledTimes(1);
+    await testRouter.back('/trips/trip-1/results');
+    expect(await screen.findByRole('button', { name: '○○커피 해운대점 확정' })).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
