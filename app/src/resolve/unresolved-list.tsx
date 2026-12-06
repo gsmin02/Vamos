@@ -1,5 +1,5 @@
 import { Link, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -27,14 +27,17 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
   const [discardId, setDiscardId] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [discardError, setDiscardError] = useState<string | null>(null);
+  const discardPending = useRef(false);
+  const focused = useRef(false);
   const begin = useLatestRequest();
 
   const load = useCallback(() => {
     const isCurrent = begin();
     setState({ kind: 'loading' });
-    setDiscardId(null);
-    setDiscarding(false);
-    setDiscardError(null);
+    if (!discardPending.current) {
+      setDiscardId(null);
+      setDiscardError(null);
+    }
     listShares(tripId, STATUSES).then(
       ({ shares }) => {
         if (isCurrent()) setState({ kind: 'ready', shares });
@@ -45,15 +48,32 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
     );
   }, [begin, tripId]);
 
-  useFocusEffect(load);
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      load();
+      return () => {
+        focused.current = false;
+      };
+    }, [load]),
+  );
 
   function discard(shareId: string) {
+    if (discardPending.current) return;
+    discardPending.current = true;
     const isCurrent = begin();
     setDiscarding(true);
     setDiscardError(null);
     discardShare(shareId).then(
       () => {
-        if (!isCurrent()) return;
+        discardPending.current = false;
+        setDiscarding(false);
+        if (!focused.current) return;
+        if (!isCurrent()) {
+          // 복귀하며 시작한 조회가 버리기 전 목록을 받았을 수 있다.
+          load();
+          return;
+        }
         setState((current) =>
           current.kind === 'ready'
             ? {
@@ -62,13 +82,12 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
               }
             : current,
         );
-        setDiscarding(false);
         setDiscardId(null);
       },
       (error: unknown) => {
-        if (!isCurrent()) return;
+        discardPending.current = false;
         setDiscarding(false);
-        setDiscardError(errorGuidance(error));
+        if (focused.current) setDiscardError(errorGuidance(error));
       },
     );
   }
@@ -101,28 +120,40 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
           SOURCE_LABELS[share.source_type];
         const status = STATUSES.find((value) => value === share.status);
         const confirming = discardId === share.share_id;
+        const locked = confirming && discarding;
+        const row = (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityHint="장소 확인 화면에서 다시 시도"
+            disabled={locked}
+          >
+            <Text numberOfLines={2} style={styles.title}>
+              {title}
+            </Text>
+            {share.source_url && share.source_url !== title ? (
+              <Text numberOfLines={1} style={styles.details}>
+                {share.source_url}
+              </Text>
+            ) : null}
+            <Text style={styles.details}>
+              {SOURCE_LABELS[share.source_type]}
+              {status ? ` · ${UNRESOLVED_STATUS_LABELS[status]}` : ''}
+            </Text>
+          </Pressable>
+        );
 
         return (
           <View style={styles.card}>
-            <Link
-              href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
-              asChild
-            >
-              <Pressable accessibilityRole="link" accessibilityHint="장소 확인 화면에서 다시 시도">
-                <Text numberOfLines={2} style={styles.title}>
-                  {title}
-                </Text>
-                {share.source_url && share.source_url !== title ? (
-                  <Text numberOfLines={1} style={styles.details}>
-                    {share.source_url}
-                  </Text>
-                ) : null}
-                <Text style={styles.details}>
-                  {SOURCE_LABELS[share.source_type]}
-                  {status ? ` · ${UNRESOLVED_STATUS_LABELS[status]}` : ''}
-                </Text>
-              </Pressable>
-            </Link>
+            {locked ? (
+              row
+            ) : (
+              <Link
+                href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
+                asChild
+              >
+                {row}
+              </Link>
+            )}
             {confirming ? (
               <>
                 <Text style={styles.details}>이 공유 항목을 버릴까요?</Text>

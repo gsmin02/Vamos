@@ -167,6 +167,40 @@ it('미확인 목록이 가려진 동안 버리기 응답을 반영하지 않고
   expect(listShares).toHaveBeenCalledTimes(2);
 });
 
+it('버리기 응답 전에 목록 조회가 끝나면 해당 행을 잠그고 완료 후 갱신한다', async () => {
+  const response = Promise.withResolvers<Share>();
+  const refetch = Promise.withResolvers<{ shares: Share[] }>();
+  jest.mocked(discardShare).mockReturnValueOnce(response.promise);
+  jest
+    .mocked(listShares)
+    .mockResolvedValueOnce({ shares: [received] })
+    .mockReturnValueOnce(refetch.promise)
+    .mockResolvedValueOnce({ shares: [] });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/unresolved' });
+  await fireEvent.press(await screen.findByRole('button', { name: '해운대 카페 버리기' }));
+  await fireEvent.press(screen.getByRole('button', { name: '항목 버리기' }));
+  await testRouter.push('/other');
+  await testRouter.back('/trips/trip-1/unresolved');
+  expect(screen.getByLabelText('미확인 항목 불러오는 중')).toBeOnTheScreen();
+  await act(() => refetch.resolve({ shares: [received] }));
+
+  const row = await screen.findByRole('link', { name: /해운대 카페/ });
+  const discard = screen.getByRole('button', { name: '버리는 중' });
+  expect(listShares).toHaveBeenCalledTimes(2);
+  expect(row).toBeDisabled();
+  expect(discard).toBeDisabled();
+  await fireEvent.press(row);
+  await fireEvent.press(discard);
+  expect(resolveShare).not.toHaveBeenCalled();
+  expect(discardShare).toHaveBeenCalledTimes(1);
+  expect(screen).toHavePathname('/trips/trip-1/unresolved');
+
+  await act(() => response.resolve({ ...received, status: 'DISCARDED' }));
+  expect(await screen.findByText('미확인 항목이 없어요.')).toBeOnTheScreen();
+  expect(listShares).toHaveBeenCalledTimes(3);
+  expect(screen.queryByText('해운대 카페')).toBeNull();
+});
+
 it('같은 라우트에서 tripId가 바뀌면 이전 목록 오류를 무시한다', async () => {
   const response = Promise.withResolvers<{ shares: Share[] }>();
   jest
