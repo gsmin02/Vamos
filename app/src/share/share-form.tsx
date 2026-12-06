@@ -2,6 +2,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Button,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreatedShare, TripSummary } from '@/api/types';
 
+import { takeIncomingShare, type IncomingShare } from './incoming';
 import {
   addToOutbox,
   readOutbox,
@@ -36,17 +38,35 @@ type Draft = {
   tripId: string | null;
   mode: Mode;
   input: string;
+  /** 공유 메뉴로 링크와 함께 받은 글. 링크 저장 때 단서로 같이 보낸다. */
+  sharedText?: string | null;
   editing?: OutboxItem;
   awaiting?: string;
 };
 
+// 공백이 든 입력은 링크 하나가 아니다. 그 안에 링크가 있으면 서버가 글에서 찾는다(api.md 7.10).
+function isTextWithLink(value: string): boolean {
+  return /\s/.test(value) && /https?:\/\//i.test(value);
+}
+
 function editDraft(item: OutboxItem): Draft {
+  const invalidUrl = item.rejection === 'INVALID_URL';
   return {
     tripId: item.trip_id,
-    mode: item.rejection === 'INVALID_URL' || item.url === null ? 'place' : 'link',
-    input: item.url ?? item.text ?? '',
+    mode: invalidUrl || item.url === null ? 'place' : 'link',
+    input: (invalidUrl ? (item.text ?? item.url) : (item.url ?? item.text)) ?? '',
     editing: item,
   };
+}
+
+function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Draft {
+  if (url !== null) return { tripId, mode: 'link', input: url, sharedText: text };
+  return { tripId, mode: 'link', input: text ?? '' };
+}
+
+function shareRequest(mode: Mode, value: string, sharedText?: string | null) {
+  if (mode === 'place' || isTextWithLink(value)) return { text: value };
+  return { url: value, text: sharedText ?? null };
 }
 
 function rejectionGuidance(item: OutboxItem): string {
@@ -104,6 +124,15 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   useFocusEffect(
     useCallback(() => {
       setOutbox(readOutbox());
+      // 공유 메뉴로 받은 값은 새 입력이다. 작성 중이던 입력과 기다리던 응답 대신 받은 값을 채운다.
+      const receive = () => {
+        const incoming = takeIncomingShare();
+        if (incoming) setDraft((current) => incomingDraft(incoming, current.tripId));
+      };
+      receive();
+      const appState = AppState.addEventListener('change', (state) => {
+        if (state === 'active') receive();
+      });
       const subscription = startOutboxSync(showResult, (failed) => {
         setOutbox(readOutbox());
         setStorageFailed(failed);
@@ -111,13 +140,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       sync.current = subscription;
       return () => {
         sync.current = null;
+        appState.remove();
         subscription.stop();
         setDraft((current) => ({ ...current, awaiting: undefined }));
       };
     }, [showResult]),
   );
 
-  const { tripId, mode, input, editing } = draft;
+  const { tripId, mode, input, sharedText, editing } = draft;
   const value = input.trim();
   const canSave = tripId !== null && value.length > 0;
   const pending = outbox.items.filter((item) => item.rejection === undefined);
@@ -138,7 +168,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     try {
       const item = addToOutbox(
         tripId,
-        mode === 'link' ? { url: value } : { text: value },
+        shareRequest(mode, value, sharedText),
         editing?.client_request_id,
       );
       setDraft({ tripId, mode, input: '', awaiting: item.client_request_id });
@@ -218,6 +248,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         onChangeText={(text) => changeDraft({ input: text })}
         autoCapitalize="none"
         autoCorrect={false}
+        multiline
         keyboardType={mode === 'link' ? 'url' : 'default'}
         style={styles.input}
       />

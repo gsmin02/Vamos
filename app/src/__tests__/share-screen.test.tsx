@@ -16,6 +16,8 @@ import {
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
+// 공유 메뉴로 받은 값은 없다. 공유 메뉴 수신은 share-menu-screen.test.tsx에서 확인한다.
+jest.mock('expo-sharing', () => ({ getSharedPayloads: () => [], clearSharedPayloads() {} }));
 
 // 기기의 네트워크 연결 변화를 테스트가 직접 알린다.
 const mockNetworkListeners = new Set<(event: { isConnected?: boolean }) => void>();
