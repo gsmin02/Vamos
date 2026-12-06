@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
 import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { joinTrip } from '@/api/endpoints';
@@ -25,6 +25,21 @@ export function JoinForm({
   const [expired, setExpired] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
+  /** 화면을 떠날 때마다 1씩 올린다. 요청을 보낼 때의 값과 다르면 그 요청의 응답은 버린다. */
+  const leaveCount = useRef(0);
+
+  // 화면을 떠나면(뒤로 가기, 다른 초대 열기) 진행 중인 참여 요청의 응답을 버린다.
+  // 늦게 온 응답이 지금 보이는 화면을 여행방으로 바꾸지 않게 하고, 돌아오면 다시 참여할 수 있게 한다.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        leaveCount.current += 1;
+        submitLock.current = false;
+        setSubmitting(false);
+      },
+      [],
+    ),
+  );
 
   async function submit() {
     if (submitLock.current) return;
@@ -36,15 +51,18 @@ export function JoinForm({
 
     submitLock.current = true;
     setSubmitting(true);
+    const sentAt = leaveCount.current;
     let trip: Trip;
     try {
       trip = await joinTrip(token, input);
     } catch (error) {
+      if (sentAt !== leaveCount.current) return;
       showError(error);
       submitLock.current = false;
       setSubmitting(false);
       return;
     }
+    if (sentAt !== leaveCount.current) return;
     onJoined(trip);
   }
 

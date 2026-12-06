@@ -10,7 +10,9 @@ export default function JoinScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: true, title: '여행방 참여' }} />
+      {/* 초대 토큰이 바뀌면 입력과 진행 중인 요청을 이전 초대와 섞지 않도록 폼을 새로 만든다. */}
       <JoinForm
+        key={token}
         token={token}
         onJoined={(trip) => {
           // 참여하면 여행방 화면(S7)으로 간다(설계서 14.3). 뒤로 가기로 참여 화면에 돌아오지 않게 바꾼다.

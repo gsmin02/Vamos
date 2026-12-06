@@ -46,19 +46,39 @@ const routes = {
 type UrlListener = (event: { url: string }) => void;
 
 /**
- * 앱이 열려 있을 때 OS가 딥링크를 넘기는 것처럼 expo-linking의 'url' 이벤트를 보낸다.
- * Expo Router 테스트 도구는 expo-linking을 모킹해 두므로 그 모킹의 구독 함수를 가로챈다.
+ * OS가 앱에 넘기는 딥링크를 흉내 낸다. initialUrl은 앱이 꺼져 있을 때 딥링크로 켜진 경우의 초기 URL이고,
+ * listeners는 앱이 열려 있을 때 받는 'url' 이벤트의 구독자다.
+ * Expo Router는 expo-linking을 처음 쓸 때 함수들을 복사해 두므로 테스트마다 spyOn으로 바꾸면
+ * 두 번째 테스트부터 반영되지 않는다. 그래서 테스트 도구의 expo-linking 모킹을 파일을 불러올 때 한 번 바꿔 둔다.
  */
+const os = { initialUrl: null as string | null, listeners: new Set<UrlListener>() };
+Object.assign(jest.requireMock<typeof import('expo-linking')>('expo-linking'), {
+  getLinkingURL: () => os.initialUrl,
+  addEventListener: (_type: 'url', listener: UrlListener) => {
+    os.listeners.add(listener);
+    return { remove: () => os.listeners.delete(listener) };
+  },
+});
+
+/** 앱이 열려 있을 때 OS가 딥링크를 넘긴다. */
+async function sendDeepLink(url: string) {
+  expect(os.listeners.size).toBeGreaterThan(0);
+  await act(async () => os.listeners.forEach((listener) => listener({ url })));
+}
+
+/** 앱이 열려 있을 때 딥링크를 받는다. */
 async function openDeepLink(url: string) {
-  const listeners: UrlListener[] = [];
-  const expoLinking = jest.requireMock<typeof import('expo-linking')>('expo-linking');
-  jest.spyOn(expoLinking, 'addEventListener').mockImplementation((_type, listener) => {
-    listeners.push(listener);
-    return { remove: () => undefined };
-  });
   await renderRouter(routes);
-  expect(listeners).not.toHaveLength(0);
-  await act(async () => listeners.forEach((listener) => listener({ url })));
+  await sendDeepLink(url);
+}
+
+/** 테스트가 정한 때에 응답을 돌려준다. 늦게 도착하는 응답을 재현한다. */
+function lateResponse() {
+  let respond!: (response: Response) => void;
+  const promise = new Promise<Response>((resolve) => {
+    respond = resolve;
+  });
+  return { promise, arrive: (response: Response) => act(async () => respond(response)) };
 }
 
 /** 초대 화면 경로를 바로 연다. */
@@ -71,7 +91,19 @@ async function submitNickname(nickname: string) {
   await fireEvent.press(screen.getByRole('button', { name: '참여하기' }));
 }
 
+/**
+ * 응답을 기다리지 않고 참여를 누른다. fireEvent는 핸들러가 돌려준 Promise(참여 요청)가 끝날 때까지 기다리므로
+ * 응답이 늦게 오는 시나리오에서는 누른 결과의 화면 갱신만 반영하고 넘어간다.
+ */
+async function startJoin(nickname: string) {
+  await fireEvent.changeText(screen.getByLabelText('닉네임'), nickname);
+  await act(async () => {
+    void fireEvent.press(screen.getByRole('button', { name: '참여하기' }));
+  });
+}
+
 afterEach(() => {
+  os.initialUrl = null;
   jest.restoreAllMocks();
 });
 
@@ -251,5 +283,55 @@ describe('참여 후 이동', () => {
     await act(async () => router.back());
 
     expect(screen).toHavePathname('/');
+  });
+
+  it('참여 요청 중 뒤로 가면 늦게 온 201이 이전 화면을 여행방으로 바꾸지 않는다', async () => {
+    const late = lateResponse();
+    fakeFetch(BASE_URL, { [JOIN]: [late.promise] });
+    await openInvite('/');
+    await act(async () => router.push(`/join/${TOKEN}`));
+
+    await startJoin('지우');
+    await act(async () => router.back());
+    expect(screen).toHavePathname('/');
+    await late.arrive(jsonResponse(201, trip));
+
+    expect(screen).toHavePathname('/');
+    expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
+  });
+
+  it('참여 요청 중 초대 B를 열면 초대 A의 늦은 201이 B 화면을 바꾸지 않는다', async () => {
+    const late = lateResponse();
+    const requests = fakeFetch(BASE_URL, {
+      [JOIN]: [late.promise],
+      'POST /v1/invites/invite-b/join': [jsonResponse(201, { ...trip, trip_id: 'trip-b' })],
+    });
+    await openInvite();
+
+    await startJoin('지우');
+    await sendDeepLink('vamos://join/invite-b');
+    expect(screen).toHavePathname('/join/invite-b');
+    await late.arrive(jsonResponse(201, trip));
+
+    expect(screen).toHavePathname('/join/invite-b');
+    // 초대 A 화면은 B 아래에 남아 있다. 보이는 B 화면의 입력란과 버튼으로 참여한다.
+    await fireEvent.changeText(screen.getAllByLabelText('닉네임').at(-1)!, '서윤');
+    await fireEvent.press(screen.getAllByRole('button', { name: '참여하기' }).at(-1)!);
+    expect(requestLines(requests)).toEqual([JOIN, 'POST /v1/invites/invite-b/join']);
+    expect(screen).toHavePathname('/trips/trip-b');
+  });
+
+  it('참여 요청 중 같은 화면의 초대 토큰이 바뀌면 이전 토큰의 늦은 응답을 버린다', async () => {
+    const late = lateResponse();
+    fakeFetch(BASE_URL, { [JOIN]: [late.promise] });
+    await openInvite();
+
+    await startJoin('지우');
+    await act(async () => router.setParams({ token: 'invite-b' }));
+    await late.arrive(jsonResponse(201, trip));
+
+    expect(screen).toHavePathname('/join/invite-b');
+    expect(screen.getByLabelText('닉네임')).toHaveDisplayValue('');
+    expect(screen.getByRole('button', { name: '참여하기' })).toBeEnabled();
   });
 });

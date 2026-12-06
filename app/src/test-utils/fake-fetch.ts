@@ -1,5 +1,6 @@
 // 테스트에서 fetch를 가짜 서버로 바꾼다. 받은 요청을 기록하고, "메서드 경로"마다 준비한 응답을 차례로 돌려준다.
 // 준비하지 않은 요청에는 599를 돌려준다. 테스트는 기록한 요청 목록으로 어떤 요청이 갔는지 확인한다.
+// 응답 자리에 Promise를 넣으면 테스트가 그 Promise를 풀 때 응답이 도착한다(늦게 오는 응답 재현).
 
 export type RecordedRequest = {
   method: string;
@@ -23,7 +24,7 @@ export function jsonResponse(
 
 export function fakeFetch(
   baseUrl: string,
-  routes: Record<string, (Response | Error)[]> = {},
+  routes: Record<string, (Response | Promise<Response> | Error)[]> = {},
 ): RecordedRequest[] {
   const requests: RecordedRequest[] = [];
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
