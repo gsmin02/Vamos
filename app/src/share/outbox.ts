@@ -92,14 +92,17 @@ async function send(item: OutboxItem): Promise<SendResult> {
   }
 }
 
-/** 포커스가 끝나면 연결 감시와 새 전송을 중지한다. 진행 중인 응답은 보관함에 반영한다. */
+/** 포커스와 활성 상태에서만 전송을 시작한다. 진행 중인 응답은 보관함에 반영한다(D42). */
 export function startOutboxSync(
   onResult: (result: SendResult) => void,
   onSettled: (storageFailed: boolean) => void,
+  isForeground = () => true,
 ) {
   let active = true;
+  const canStart = () => active && isForeground();
   const flush = () => {
-    void flushOutbox(onResult, () => active).then(
+    if (!canStart()) return;
+    void flushOutbox(onResult, canStart).then(
       () => {
         if (active) onSettled(false);
       },
