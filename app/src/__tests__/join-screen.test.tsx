@@ -1,3 +1,4 @@
+import { router, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
@@ -30,6 +31,18 @@ const trip: Trip = {
   created_at: '2026-12-01T10:00:00Z',
 };
 
+/** 여행방 화면(S7, A-08)이 아직 없으므로 받은 tripId만 보여 주는 화면으로 대신한다. */
+function TripScreen() {
+  const { tripId } = useLocalSearchParams<{ tripId: string }>();
+  return <Text>여행방 {tripId}</Text>;
+}
+
+const routes = {
+  index: () => <Text>여행방 목록</Text>,
+  'join/[token]': JoinScreen,
+  'trips/[tripId]/index': TripScreen,
+};
+
 type UrlListener = (event: { url: string }) => void;
 
 /**
@@ -43,17 +56,14 @@ async function openDeepLink(url: string) {
     listeners.push(listener);
     return { remove: () => undefined };
   });
-  await renderRouter({ index: () => <Text>여행방 목록</Text>, 'join/[token]': JoinScreen });
+  await renderRouter(routes);
   expect(listeners).not.toHaveLength(0);
   await act(async () => listeners.forEach((listener) => listener({ url })));
 }
 
 /** 초대 화면 경로를 바로 연다. */
 async function openInvite(path = `/join/${TOKEN}`) {
-  await renderRouter(
-    { index: () => <Text>여행방 목록</Text>, 'join/[token]': JoinScreen },
-    { initialUrl: path },
-  );
+  await renderRouter(routes, { initialUrl: path });
 }
 
 async function submitNickname(nickname: string) {
@@ -214,5 +224,32 @@ describe('참여 예외', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('입력값을 확인해 주세요.');
     expect(screen.queryByText('닉네임을 2~12자로 입력해 주세요.')).toBeNull();
+  });
+});
+
+describe('참여 후 이동', () => {
+  it.each([
+    ['새로 참여(201)', 201],
+    ['이미 멤버(200)', 200],
+  ])('%s하면 여행방 화면(/trips/{tripId})으로 이동한다', async (_case, status) => {
+    fakeFetch(BASE_URL, { [JOIN]: [jsonResponse(status, trip)] });
+    await openInvite();
+
+    await submitNickname('지우');
+
+    expect(screen).toHavePathname('/trips/trip-1');
+    expect(screen.getByText('여행방 trip-1')).toBeOnTheScreen();
+  });
+
+  it('참여한 뒤 뒤로 가면 참여 화면이 아니라 이전 화면으로 간다', async () => {
+    fakeFetch(BASE_URL, { [JOIN]: [jsonResponse(201, trip)] });
+    await openInvite('/');
+    await act(async () => router.push(`/join/${TOKEN}`));
+
+    await submitNickname('지우');
+    expect(screen).toHavePathname('/trips/trip-1');
+    await act(async () => router.back());
+
+    expect(screen).toHavePathname('/');
   });
 });

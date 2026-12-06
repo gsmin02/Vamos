@@ -5,11 +5,19 @@ import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 import { joinTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
+import type { Trip } from '@/api/types';
 
 import { NICKNAME_RULE, validateNickname } from './nickname';
 
 /** S1 닉네임 입력. 초대 토큰으로 여행방에 참여한다(FR-014, US-03). */
-export function JoinForm({ token }: { token: string }) {
+export function JoinForm({
+  token,
+  onJoined,
+}: {
+  token: string;
+  /** 새로 참여했거나(201) 이미 멤버여서(200) 여행방을 받으면 부른다. */
+  onJoined: (trip: Trip) => void;
+}) {
   const router = useRouter();
   const [nickname, setNickname] = useState('');
   const [nicknameError, setNicknameError] = useState<string | null>(null);
@@ -28,13 +36,16 @@ export function JoinForm({ token }: { token: string }) {
 
     submitLock.current = true;
     setSubmitting(true);
+    let trip: Trip;
     try {
-      await joinTrip(token, input);
+      trip = await joinTrip(token, input);
     } catch (error) {
       showError(error);
       submitLock.current = false;
       setSubmitting(false);
+      return;
     }
+    onJoined(trip);
   }
 
   function showError(error: unknown) {
