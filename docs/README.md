@@ -56,13 +56,13 @@
 
 ### S-04 초대와 참여 `server`
 
-- [ ] 초대 링크 재발급, 이전 링크 무효, 링크 주소는 `PUBLIC_BASE_URL` 뒤에 `/i/{token}` — `POST /v1/trips/{trip_id}/invite` (FR-014)
-- [ ] 예외: 방장이 아니면 403 `HOST_ONLY` (NFR-005)
-- [ ] 닉네임으로 참여, 이미 멤버면 그대로 응답 — `POST /v1/invites/{invite_token}/join` (FR-014, US-03)
-- [ ] 예외: 만료·재발급·없는 토큰 410 `INVITE_EXPIRED` (FR-014, TC-20)
-- [ ] 예외: 닉네임 1자·13자 422 `INVALID_INPUT`, 여행방 안 중복 409 `NICKNAME_TAKEN` (FR-014, TC-10)
-- [ ] 초대 안내 페이지: 앱 열기(`vamos://join/{token}`)와 설치 안내 — `GET /i/{invite_token}` (FR-014)
-- [ ] 예외: 초대 토큰이 든 경로는 접근 로그에서 토큰 자리를 가림, 성공·만료 요청 모두 (16.1 로그)
+- [x] 초대 링크 재발급, 이전 링크 무효, 링크 주소는 `PUBLIC_BASE_URL` 뒤에 `/i/{token}` — `POST /v1/trips/{trip_id}/invite` (FR-014)
+- [x] 예외: 방장이 아니면 403 `HOST_ONLY` (NFR-005)
+- [x] 닉네임으로 참여, 이미 멤버면 그대로 응답 — `POST /v1/invites/{invite_token}/join` (FR-014, US-03)
+- [x] 예외: 만료·재발급·없는 토큰 410 `INVITE_EXPIRED` (FR-014, TC-20)
+- [x] 예외: 닉네임 1자·13자 422 `INVALID_INPUT`, 여행방 안 중복 409 `NICKNAME_TAKEN` (FR-014, TC-10)
+- [x] 초대 안내 페이지: 앱 열기(`vamos://join/{token}`)와 설치 안내 — `GET /i/{invite_token}` (FR-014)
+- [x] 예외: 초대 토큰이 든 경로는 접근 로그에서 토큰 자리를 가림, 성공·만료 요청 모두 (16.1 로그)
 
 ### A-01 앱 기반 `app`
 
@@ -81,9 +81,9 @@
 
 ### A-03 초대 참여 `app`
 
-- [ ] 초대 딥링크 `vamos://join/{token}` 처리와 S1 닉네임 입력 (FR-014, US-03)
-- [ ] 예외: 만료 초대 "만료된 초대예요", 닉네임 길이·중복 안내 (TC-10, TC-20)
-- [ ] 참여 후 여행방 화면으로 이동 (14.3 초대 흐름)
+- [x] 초대 딥링크 `vamos://join/{token}` 처리와 S1 닉네임 입력 (FR-014, US-03)
+- [x] 예외: 만료 초대 "만료된 초대예요", 닉네임 길이·중복 안내 (TC-10, TC-20)
+- [x] 참여 후 여행방 화면으로 이동 (14.3 초대 흐름)
 
 ### O-01 개발용 HTTPS 주소 `server`
 
@@ -122,13 +122,13 @@
 
 ### S-05 공유 항목 저장 `server`
 
-- [ ] 공유 항목 저장: 외부 호출 없이 RECEIVED로 저장 — `POST /v1/trips/{trip_id}/shares` (FR-001, FR-002, NFR-001, NFR-002)
-- [ ] 예외: `url`이 링크가 아니면 400 `INVALID_URL`, 빈 공유·텍스트 2000자 초과는 422 `INVALID_INPUT` (TC-11)
-- [ ] 재전송: 같은 `client_request_id`면 처음 만든 항목을 돌려줌 (NFR-002)
-- [ ] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
-- [ ] 공유 항목 목록과 상태 필터 — `GET /v1/trips/{trip_id}/shares` (FR-006)
-- [ ] 공유 항목 버리기 — `POST /v1/shares/{share_id}/discard` (FR-006)
-- [ ] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)
+- [x] 공유 항목 저장: 외부 호출 없이 RECEIVED로 저장 — `POST /v1/trips/{trip_id}/shares` (FR-001, FR-002, NFR-001, NFR-002)
+- [x] 예외: `url`이 링크가 아니면 400 `INVALID_URL`, 빈 공유·텍스트 2000자 초과는 422 `INVALID_INPUT` (TC-11)
+- [x] 재전송: 같은 `client_request_id`면 처음 만든 항목을 돌려줌 (NFR-002)
+- [x] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
+- [x] 공유 항목 목록과 상태 필터 — `GET /v1/trips/{trip_id}/shares` (FR-006)
+- [x] 공유 항목 버리기 — `POST /v1/shares/{share_id}/discard` (FR-006)
+- [x] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)
 
 ### S-06 기본 해석과 재검색 `server`
 
@@ -159,11 +159,11 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 ### A-05 붙여넣기 등록과 임시 보관함 `app`
 
-- [ ] 링크 붙여넣기·장소명 입력으로 공유 항목 저장 (FR-002)
-- [ ] 예외: 링크가 아니면 장소명 검색 안내 (TC-11, US-01)
-- [ ] 임시 보관함: 서버 저장이 끝날 때까지 기기에 보관하고 연결되면 같은 `client_request_id`로 다시 보냄 (NFR-002)
-- [ ] 저장 완료 표시 (US-01)
-- [ ] 예외: 이미 후보가 된 링크는 "이미 후보에 있어요"와 후보 상세로 안내 (15 데이터 오류)
+- [x] 링크 붙여넣기·장소명 입력으로 공유 항목 저장 (FR-002)
+- [x] 예외: 링크가 아니면 장소명 검색 안내 (TC-11, US-01)
+- [x] 임시 보관함: 서버 저장이 끝날 때까지 기기에 보관하고 연결되면 같은 `client_request_id`로 다시 보냄 (NFR-002)
+- [x] 저장 완료 표시 (US-01)
+- [x] 예외: 이미 후보가 된 링크는 "이미 후보에 있어요"와 후보 상세로 안내 (15 데이터 오류)
 
 ### A-06 공유 메뉴 수신 `app`
 

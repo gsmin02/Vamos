@@ -46,11 +46,18 @@ export function TripList() {
       style={styles.screen}
       contentContainerStyle={styles.content}
       ListHeaderComponent={
-        <Link href="/trips/new" asChild>
-          <Pressable style={styles.createButton}>
-            <Text style={styles.createLabel}>새 여행방</Text>
-          </Pressable>
-        </Link>
+        <View style={styles.actions}>
+          <Link href="/trips/new" asChild>
+            <Pressable style={styles.createButton}>
+              <Text style={styles.createLabel}>새 여행방</Text>
+            </Pressable>
+          </Link>
+          <Link href="/share" asChild>
+            <Pressable style={styles.createButton}>
+              <Text style={styles.createLabel}>공유 추가</Text>
+            </Pressable>
+          </Link>
+        </View>
       }
       ListEmptyComponent={
         state === null ? (
@@ -107,6 +114,7 @@ export function TripList() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f3f6fa' },
   content: { gap: 12, padding: 20 },
+  actions: { gap: 8 },
   createButton: {
     alignItems: 'center',
     backgroundColor: '#1456ad',
