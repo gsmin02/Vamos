@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -374,6 +374,58 @@ def test_unique_conflict_on_save_merges_into_saved_row(
     assert _place_count(db_session) == 1
     share = _stored(db_session, second)
     assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, UUID(candidate_id))
+
+
+@pytest.mark.parametrize("violation", ["primary_key", "other_unique_index"])
+def test_other_unique_violation_is_not_merged(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    violation: str,
+) -> None:
+    """병합은 UNIQUE(provider, provider_place_id)와 UNIQUE(trip_id, place_id) 충돌만 한다(D45).
+
+    다시 조회하면 같은 장소의 Place가 보여도, 다른 유니크 제약(PostgreSQL의 pk_places, SQLite의
+    별도 유니크 인덱스 등)에 걸린 저장은 500이고 모두 되돌린다.
+    """
+    first = _resolved_share(client, trip_id, auth_headers)
+    second = _resolved_share(client, trip_id, auth_headers)
+    assert _confirm(client, first, auth_headers).status_code == 201
+    [saved] = db_session.scalars(select(Place))
+    saved_id = saved.id
+    if violation == "other_unique_index":
+        db_session.execute(text("CREATE UNIQUE INDEX uq_test_places_name ON places (name)"))
+    db_session.commit()
+    before = _snapshot(db_session, second)
+    db_session.rollback()  # 읽기 트랜잭션을 끝내 SQLite에서 앱이 쓸 수 있게 한다.
+    find_place = candidate_repo.find_place
+    add_place = candidate_repo.add_place
+    calls = 0
+
+    def miss_first_lookup(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else find_place(*args)
+
+    def add_conflicting_place(db: Session, place: Place) -> None:
+        # 대상 유니크 키는 겹치지 않게 하고 다른 유니크 제약에만 걸리게 한다.
+        place.provider_place_id = "other-place"
+        if violation == "primary_key":
+            place.id = saved_id
+        add_place(db, place)
+
+    monkeypatch.setattr(candidate_repo, "find_place", miss_first_lookup)
+    monkeypatch.setattr(candidate_repo, "add_place", add_conflicting_place)
+
+    response = _confirm(client, second, auth_headers)
+
+    assert _error(response) == (500, "INTERNAL_ERROR", None)
+    assert calls == 1
+    assert _snapshot(db_session, second) == before
+    assert (len(_candidates(db_session)), _place_count(db_session)) == (1, 1)
 
 
 class BarrierPlaceSearch(RecordingPlaceSearch):

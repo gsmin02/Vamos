@@ -11,7 +11,7 @@ from time import sleep
 from typing import cast, get_args
 from uuid import UUID
 
-from psycopg.errors import UniqueViolation
+import psycopg
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -40,6 +40,23 @@ from vamos.repositories.models import (
 _MAX_CATEGORIES = 3  # 범주는 1~3개다(설계서 13.2).
 _CATEGORIES = frozenset(get_args(Category))
 _MAX_SAVE_RETRIES = 3
+_PG_UNIQUE_VIOLATION = "23505"
+
+
+@dataclass(frozen=True)
+class _UniqueKey:
+    """병합 대상 유니크 제약. 마이그레이션의 제약 이름과 SQLite 오류 메시지의 충돌 열이다."""
+
+    constraint: str
+    columns: str
+
+
+_PLACE_KEY = _UniqueKey(
+    "uq_places_provider_provider_place_id", "places.provider, places.provider_place_id"
+)
+_CANDIDATE_KEY = _UniqueKey(
+    "uq_candidates_trip_id_place_id", "candidates.trip_id, candidates.place_id"
+)
 
 
 @dataclass(frozen=True)
@@ -202,6 +219,7 @@ def _save_once(
             new_candidate,
             candidate_repo.add_candidate,
             lambda: candidate_repo.find_candidate(db, trip_id, place_id),
+            _CANDIDATE_KEY,
         )
         merged = not created
     candidate_id = candidate.id
@@ -241,23 +259,29 @@ def _find_or_add_place(db: Session, suggestion: PlaceSuggestion, may_add_place: 
         new_place,
         candidate_repo.add_place,
         lambda: candidate_repo.find_place(db, provider, place_id),
+        _PLACE_KEY,
     )
     return saved
 
 
 def _add_or_find[Row](
-    db: Session, row: Row, add: Callable[[Session, Row], None], find: Callable[[], Row | None]
+    db: Session,
+    row: Row,
+    add: Callable[[Session, Row], None],
+    find: Callable[[], Row | None],
+    key: _UniqueKey,
 ) -> tuple[Row, bool]:
     """savepoint 안에서 행을 저장한다. 저장했으면 (row, True)다.
 
-    다른 요청이 같은 키의 행을 먼저 저장해 유니크 제약에 걸리면 savepoint만 되돌린다. 잠근 공유
-    항목은 그대로 두고, 먼저 저장된 행을 다시 찾아 (그 행, False)를 돌려준다(D45).
+    다른 요청이 같은 키의 행을 먼저 저장해 key 유니크 제약에 걸리면 savepoint만 되돌린다. 잠근 공유
+    항목은 그대로 두고, 먼저 저장된 행을 다시 찾아 (그 행, False)를 돌려준다(D45). 다른 제약에
+    걸리면 그대로 다시 발생시킨다.
     """
     try:
         with db.begin_nested():
             add(db, row)
     except IntegrityError as error:
-        if not _is_unique_violation(error):
+        if not _violates(error, key):
             raise
         saved = find()
         if saved is None:
@@ -266,8 +290,20 @@ def _add_or_find[Row](
     return row, True
 
 
-def _is_unique_violation(error: IntegrityError) -> bool:
+def _violates(error: IntegrityError, key: _UniqueKey) -> bool:
+    """key 유니크 제약 위반인지 본다.
+
+    PostgreSQL은 SQLSTATE와 제약 이름, SQLite는 확장 오류 코드와 메시지의 충돌 열로 구분한다.
+    """
     original = error.orig
-    return isinstance(original, UniqueViolation) or (
-        getattr(original, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
-    )
+    if isinstance(original, psycopg.Error):
+        return (
+            original.sqlstate == _PG_UNIQUE_VIOLATION
+            and original.diag.constraint_name == key.constraint
+        )
+    if isinstance(original, sqlite3.IntegrityError):
+        return (
+            original.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            and str(original) == f"UNIQUE constraint failed: {key.columns}"
+        )
+    return False
