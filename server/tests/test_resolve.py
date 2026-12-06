@@ -1,5 +1,6 @@
 """기본 해석과 재검색(S-06) 테스트. 외부 호출은 fake 장소 검색과 가짜 링크 조회로 바꾼다."""
 
+import sqlite3
 import threading
 from collections.abc import Callable, Sequence
 from time import monotonic
@@ -11,15 +12,26 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from sqlalchemy import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
-from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
+from vamos.adapters.place_search import PlaceSearchError, PlaceSuggestion, SearchRegion
 from vamos.api import shares
 from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
-from vamos.repositories.models import Role, SharedItem, ShareStatus, TripMember
+from vamos.repositories.models import (
+    Candidate,
+    Place,
+    Provider,
+    Role,
+    SharedItem,
+    ShareStatus,
+    Trip,
+    TripMember,
+)
 from vamos.resolver.link_fetcher import (
     FetchFailure,
     LinkFetchError,
@@ -1096,3 +1108,233 @@ def test_search_requires_membership(
     assert _error(_search(client, share_id, {}, body)) == (401, "UNAUTHORIZED", None)
     assert place_search.calls == []
     assert _stored(db_session, share_id).status == ShareStatus.RECEIVED
+
+
+# 9. 재검색 외부 장애, 확정·버린 항목, 동시 요청
+
+
+def _confirm(db_session: Session, trip_id: str, share_id: str) -> UUID:
+    """S-07의 확정을 흉내 낸다. 후보를 만들고 공유 항목을 CONFIRMED로 바꾼다."""
+    trip = db_session.get(Trip, UUID(trip_id))
+    assert trip is not None
+    place = Place(
+        provider=Provider.KAKAO, provider_place_id="fake-1", name="바모스커피", lat=35.1, lng=129.1
+    )
+    db_session.add(place)
+    db_session.flush()
+    candidate = Candidate(
+        trip_id=trip.id, place_id=place.id, added_by=trip.host_user_id, categories=["CAFE"]
+    )
+    db_session.add(candidate)
+    db_session.flush()
+    candidate_id = candidate.id
+    share = db_session.get(SharedItem, UUID(share_id))
+    assert share is not None
+    share.status = ShareStatus.CONFIRMED
+    share.candidate_id = candidate_id
+    db_session.commit()
+    return candidate_id
+
+
+def _discard(client: TestClient, share_id: str, headers: dict[str, str]) -> None:
+    response = client.post(f"/v1/shares/{share_id}/discard", headers=headers)
+    assert response.status_code == 200
+
+
+def _call(
+    endpoint: str, client: TestClient, share_id: str, headers: dict[str, str]
+) -> httpx2.Response:
+    if endpoint == "resolve":
+        return _resolve(client, share_id, headers)
+    if endpoint == "resolve_ai":
+        return _resolve(client, share_id, headers, mode="ai")
+    return _search(client, share_id, headers, {"query": "바모스커피"})
+
+
+@pytest.mark.parametrize("endpoint", ["resolve", "resolve_ai", "search"])
+@pytest.mark.parametrize("status", [ShareStatus.CONFIRMED, ShareStatus.DISCARDED])
+def test_confirmed_or_discarded_share_is_invalid_state(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+    status: ShareStatus,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    if status == ShareStatus.CONFIRMED:
+        _confirm(db_session, trip_id, share_id)
+    else:
+        _discard(client, share_id, auth_headers)
+    before = _snapshot(db_session, share_id)
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    assert _snapshot(db_session, share_id) == before
+    assert (place_search.calls, link_fetcher.calls) == ([], [])
+
+
+@pytest.mark.parametrize("failure", ["error", "429"])
+def test_search_failure_is_unavailable_and_keeps_share(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    link_fetcher: StubLinkFetcher,
+    place_search: RecordingPlaceSearch,
+    failure: str,
+) -> None:
+    """12.4. 재검색의 외부 장애는 503이고 상태·단서·fail_reason을 바꾸지 않는다."""
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 해운대점 {NAVER_BLOG}")
+    assert _resolve(client, share_id, auth_headers).json()["status"] == "NEEDS_CONFIRMATION"
+    before = _snapshot(db_session, share_id)
+
+    class FailingPlaceSearch:
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            raise PlaceSearchError("Kakao Local request failed")
+
+    with httpx2.Client(transport=httpx2.MockTransport(_kakao_failure("429"))) as kakao_client:
+        provider = (
+            FailingPlaceSearch()
+            if failure == "error"
+            else KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
+        )
+        app.dependency_overrides[shares.get_place_search] = lambda: provider
+        response = _search(client, share_id, auth_headers, {"query": "바모스국밥"})
+
+    assert _error(response) == (503, "EXTERNAL_UNAVAILABLE", None)
+    assert _snapshot(db_session, share_id) == before
+
+
+class DuringSearch(RecordingPlaceSearch):
+    """검색하는 동안 다른 요청이 같은 항목을 처리하게 한다."""
+
+    def __init__(self, action: Callable[[], None]) -> None:
+        super().__init__()
+        self._action = action
+
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        self._action()
+        return super().search(query, region)
+
+
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_share_discarded_during_external_call_is_not_overwritten(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+) -> None:
+    """외부 호출 중에는 행을 잠그지 않아 버리기가 기다리지 않고, 저장 전 상태를 다시 본다."""
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    member_headers = _add_member(client, db_session, trip_id)
+    provider = DuringSearch(lambda: _discard(client, share_id, member_headers))
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    share = _stored(db_session, share_id)
+    assert (share.status, share.clues, share.fail_reason) == (ShareStatus.DISCARDED, None, None)
+
+
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_share_confirmed_during_external_call_is_not_overwritten(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    db_engine: Engine,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    candidate_ids: list[UUID] = []
+
+    def confirm_in_other_session() -> None:
+        with Session(db_engine) as other:
+            candidate_ids.append(_confirm(other, trip_id, share_id))
+
+    provider = DuringSearch(confirm_in_other_session)
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    share = _stored(db_session, share_id)
+    assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate_ids[0])
+
+
+def test_search_checks_membership_before_locking_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+    outsider_headers, _ = _register_device(client)
+    locked: list[UUID] = []
+    get_share_for_update = share_repo.get_share_for_update
+
+    def record_lock(db: Session, locked_id: UUID) -> SharedItem | None:
+        locked.append(locked_id)
+        return get_share_for_update(db, locked_id)
+
+    monkeypatch.setattr(share_repo, "get_share_for_update", record_lock)
+    body = {"query": "바모스커피"}
+
+    assert _error(_search(client, share_id, outsider_headers, body))[1] == "NOT_A_MEMBER"
+    assert locked == []
+    assert _search(client, share_id, auth_headers, body).status_code == 200
+    assert locked == [UUID(share_id)]
+
+
+def _sqlite_busy() -> OperationalError:
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    return OperationalError("SELECT", {}, error)
+
+
+@pytest.mark.parametrize(("busy_count", "status_code"), [(3, 200), (4, 500)])
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_save_retries_when_sqlite_is_busy(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+    busy_count: int,
+    status_code: int,
+) -> None:
+    """D41과 같게 SQLITE_BUSY는 되돌린 뒤 최대 3회 다시 시도한다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    get_share_for_update = share_repo.get_share_for_update
+    attempts = 0
+
+    def busy_then_lock(db: Session, locked_id: UUID) -> SharedItem | None:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= busy_count:
+            raise _sqlite_busy()
+        return get_share_for_update(db, locked_id)
+
+    monkeypatch.setattr(share_repo, "get_share_for_update", busy_then_lock)
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert response.status_code == status_code
+    assert attempts == 4
+    expected = ShareStatus.NEEDS_CONFIRMATION if status_code == 200 else ShareStatus.RECEIVED
+    assert _stored(db_session, share_id).status == expected

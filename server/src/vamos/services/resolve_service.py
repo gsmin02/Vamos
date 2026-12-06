@@ -5,14 +5,16 @@
 """
 
 import re
+import sqlite3
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
-from time import monotonic
+from time import monotonic, sleep
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import (
@@ -34,6 +36,11 @@ MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
 RESOLVE_BUDGET_SECONDS = 5.0  # 기본 해석의 시간 예산(NFR-001)
 
 ResolveMode = Literal["rule", "ai"]
+
+_RESOLVABLE = frozenset(
+    {ShareStatus.RECEIVED, ShareStatus.NEEDS_INPUT, ShareStatus.NEEDS_CONFIRMATION}
+)
+_MAX_SAVE_RETRIES = 3
 
 # 장소 검색을 기다리는 시간을 예산으로 끊기 위한 스레드. 링크 조회의 동시 실행 상한과 같다.
 _SEARCH_POOL = ThreadPoolExecutor(max_workers=16)
@@ -118,7 +125,11 @@ def search_share(
 ) -> Resolution:
     """고친 검색어로 여행 지역을 다시 검색한다. 저장된 단서는 바꾸지 않는다(api.md 7.14)."""
     share_input = _read_share(db, share_id, user_id)
-    suggestions = place_search.search(query, share_input.region)[:MAX_RESULTS]
+    try:
+        suggestions = place_search.search(query, share_input.region)[:MAX_RESULTS]
+    except PlaceSearchError:
+        # 재검색의 외부 장애는 항목을 바꾸지 않고 503으로 알린다(api.md 8.1).
+        raise APIError(ErrorCode.EXTERNAL_UNAVAILABLE) from None
     outcome = _Outcome(
         query,
         None,
@@ -164,6 +175,7 @@ def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
     trip = db.get(Trip, trip_id)
     if share is None or trip is None:
         raise APIError(ErrorCode.NOT_FOUND)
+    _require_unresolved(share)
     share_input = _ShareInput(
         source_type=share.source_type,
         source_url=share.source_url,
@@ -172,6 +184,12 @@ def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
     )
     db.rollback()
     return share_input
+
+
+def _require_unresolved(share: SharedItem) -> None:
+    """확정·버린 항목은 해석·재검색할 수 없다(api.md 8.1)."""
+    if share.status not in _RESOLVABLE:
+        raise APIError(ErrorCode.INVALID_STATE)
 
 
 def _search_region(trip: Trip) -> SearchRegion:
@@ -293,9 +311,34 @@ def _compact(address: str | None) -> str:
 
 
 def _save(db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcome) -> Resolution:
+    """결과를 저장한다. SQLite가 잠겨 있으면 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
+    retries = 0
+    while True:
+        try:
+            return _save_once(db, share_id, source_type, outcome)
+        except OperationalError as error:
+            # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
+            db.rollback()
+            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
+                raise
+            sleep(0.01 * 2**retries)
+            retries += 1
+
+
+def _is_sqlite_busy(error: OperationalError) -> bool:
+    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
+    code = getattr(error.orig, "sqlite_errorcode", 0)
+    return (code & 0xFF) == sqlite3.SQLITE_BUSY
+
+
+def _save_once(
+    db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcome
+) -> Resolution:
+    """행을 잠근 뒤 최신 상태를 다시 본다. 외부 호출 중 확정·버린 항목은 덮어쓰지 않는다."""
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
+    _require_unresolved(share)
     status = ShareStatus.NEEDS_CONFIRMATION if outcome.suggestions else ShareStatus.NEEDS_INPUT
     share.status = status
     share.fail_reason = outcome.fail_reason
