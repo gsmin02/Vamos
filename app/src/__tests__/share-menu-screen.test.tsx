@@ -242,7 +242,7 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
   });
 });
 
-describe('S5 공유 받기: 임시 보관함 재전송 범위 (D41)', () => {
+describe('S5 공유 받기: 임시 보관함 재전송 범위 (D42)', () => {
   it('S5가 보이는 동안 앱이 다시 활성화되면 남은 요청을 보낸다', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],

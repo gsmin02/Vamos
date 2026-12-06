@@ -50,7 +50,8 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D38 | 여행방은 목록에 없는 지역도 이름으로 만들고, 방장은 초대 화면에서 새 링크 발급을 직접 시작한다 | Codex |
 | D39 | 공유 요청은 마지막 정상본을 보존하는 기기 보관함에 저장한다. 거절된 요청은 수정 대기로 두고, 자동 전송은 S5 포커스에서 시작한다 | Claude·Codex |
 | D40 | 초대 참여는 토큰 → 기존 멤버 → 닉네임 순으로 판정하고, 안내 페이지와 접근 로그는 토큰을 퍼뜨리지 않게 처리한다 | Claude |
-| D41 | 공유 메뉴로 받은 값은 S5가 한 번만 꺼내 입력으로 채우고, 공유 임시 보관함은 S5 밖에서 자동으로 보내지 않는다 | Claude |
+| D41 | 공유 저장은 공백뿐인 값을 '값 없음'으로 보고 입력을 권한보다 먼저 검사한다. 동시 저장의 유니크 충돌은 되돌린 뒤 기존 항목을 다시 찾아 돌려주고, 링크 충돌 뒤 활성 항목이 사라졌거나 SQLite가 잠겨 있으면 최대 3회 다시 시도한다 | Claude |
+| D42 | 공유 메뉴로 받은 값은 S5가 한 번만 꺼내 입력으로 채우고, 공유 임시 보관함은 S5 밖에서 자동으로 보내지 않는다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -516,7 +517,27 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 이유: 토큰을 먼저 보면 만료 링크는 누가 열어도 같은 결과(410)라서 테스트와 안내가 단순하다. 멤버는 여행방 목록에서 바로 들어갈 수 있다. 메신저 안의 브라우저는 사용자 동작 없는 스킴 이동을 막을 수 있어 버튼을 같이 둔다. Starlette는 디코딩한 경로로 라우팅하므로 `/i%2F{token}`도 초대 경로이고, 원문만 검사하면 토큰이 남는다. 디코딩한 줄바꿈이 로그에 그대로 들어가지 않도록 다시 인코딩한다. 토큰이 든 주소를 Referer로 넘기지 않는 방식은 [OWASP의 URL 속 민감 정보 노출 항목](https://owasp.org/www-community/vulnerabilities/Information_exposure_through_query_strings_in_url)과 [W3C Referrer Policy](https://www.w3.org/TR/referrer-policy/#referrer-policy-no-referrer)를 따른다.
 - 날짜: 2026-12-06
 
-## D41. 공유 메뉴 수신과 S5 밖 재전송
+## D41. 공유 저장의 입력 검사와 동시 저장 처리
+
+- 결정: 공유 저장(api.md 7.10)과 버리기(7.12)의 세부 처리는 아래 표와 같다.
+
+| 항목 | 처리 |
+|---|---|
+| 빈 값 | 앞뒤 공백을 지운 `url`과 `text`가 빈 문자열이면 생략과 같은 '값 없음'이다. 둘 다 없으면 422 `INVALID_INPUT`이고 `field`는 `text`다 |
+| 검사 순서 | 기기 인증(401) → 본문 형식(422) → `url` 링크 검사(400 `INVALID_URL`, `field`는 `url`) → 빈 공유(422) → 여행방 권한(404·403) → 기존 항목 조회 순서다 |
+| 텍스트 | 2000자(코드 포인트)를 넘거나 NUL 문자(U+0000)가 있으면 422 `INVALID_INPUT`이다 |
+| `client_request_id` | 앞뒤 공백을 지운 뒤 UUID로 읽는다. 없거나 `null`이거나 UUID가 아니면 422다 |
+| 동시 저장 | 같은 요청 ID나 링크의 유니크 제약에 걸리면 롤백하고 D22 순서로 다시 찾아 200으로 돌려준다. PostgreSQL에서 링크 부분 유니크 인덱스 충돌 뒤 활성 항목이 사라졌거나 SQLite에서 `SQLITE_BUSY`가 발생하면 여행방 권한 확인부터 최대 3회 다시 시도한다. 그 밖의 DB 오류나 재시도 한도에 도달한 오류는 500으로 처리한다 |
+| 버리기 | 공유 항목의 여행방 ID를 읽어 멤버십을 확인한 뒤 행을 잠근다(`SELECT … FOR UPDATE`). 잠금을 얻은 뒤 최신 상태를 읽고 전이 여부를 판단한다 |
+
+- 배경: api.md는 "`url`과 `text`가 모두 비면 422"라고만 적어 빈 문자열과 공백의 처리, 빈 공유의 `field`, 오류가 겹칠 때의 순서가 정해지지 않았다. 같은 링크를 동시에 처음 저장해도 항목은 하나여야 하고 두 응답의 `share_id`가 같아야 한다(plan.md S-05). 버리기는 확정(S-07)과 같은 항목의 상태를 바꾼다.
+- 고려한 선택지: 동시 저장 (a) 저장 전에 여행방 단위로 잠금 (b) DB별 `INSERT … ON CONFLICT DO NOTHING` (c) 저장하고 유니크 충돌이면 다시 조회. 빈 공유의 `field` (a) `null` (b) `text`
+- 이유: (c)는 유니크 제약(D22, D29)을 그대로 써서 활성 항목을 하나만 남긴다. (a)는 모든 저장을 줄 세우고, (b)는 부분 인덱스의 조건을 DB별 구문으로 다시 적어야 한다. PostgreSQL에서는 앞선 트랜잭션이 커밋한 뒤 충돌을 알리지만 재조회 전에 그 항목이 버려질 수 있다. 이때는 `23505`와 인덱스 이름을 확인한 뒤 다시 저장할 수 있다([PostgreSQL: Index Uniqueness Checks](https://www.postgresql.org/docs/17/index-unique-checks.html)). SQLite에서는 읽기 트랜잭션을 쓰기로 전환할 때 `SQLITE_BUSY`가 날 수 있다. 해당 오류는 롤백으로 읽기 잠금을 풀고 짧게 대기한 뒤 다시 시도한다([SQLite: Transactions](https://www.sqlite.org/lang_transaction.html#read_transactions_versus_write_transactions)).
+- 입력·버리기: 앱의 직접 입력 화면은 장소명 입력란 하나라서 `text`로 그 입력란을 표시한다. 여행방 권한과 무관하게 입력 오류의 응답을 동일하게 유지한다. PostgreSQL `text`는 NUL 문자를 저장하지 못한다([PostgreSQL: Character Types](https://www.postgresql.org/docs/17/datatype-character.html)). 멤버십을 먼저 확인하면 비멤버는 행 잠금을 기다리지 않는다. 멤버는 잠금을 얻은 뒤 최신 상태를 확인하므로 확정(S-07)과 경합해도 바뀐 상태로 판단한다([PostgreSQL: Row-Level Locks](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)).
+- 검증: SQLite와 PostgreSQL에서 같은 요청 ID와 같은 링크의 두 요청이 모두 조회를 마친 뒤 저장하도록 해 `201/200`, 동일 `share_id`, 한 행을 확인한다. PostgreSQL(`TEST_DATABASE_URL`)에서는 링크 충돌을 낸 항목을 재조회 전에 버리고 후발 요청이 새 항목을 `201`로 저장하는지 확인한다. 입력 오류가 겹칠 때의 응답 순서와 비멤버 요청의 행 잠금 여부도 시험한다.
+- 날짜: 2026-12-06
+
+## D42. 공유 메뉴 수신과 S5 밖 재전송
 
 - 결정: 공유 메뉴가 연 `vamos://expo-sharing`은 `+native-intent.ts`가 S5(`/share`)로 보낸다. S5는 포커스될 때와 포커스 동안 앱이 다시 활성화될 때 `getSharedPayloads()`로 받은 값을 읽고 곧바로 `clearSharedPayloads()`로 지운다. 받은 값은 작성 중인 입력을 대신하고, 고른 여행방은 유지한다. 앞서 저장한 요청을 기다리던 상태도 지워서 늦게 온 거절이 새 입력을 바꾸지 않는다.
 - 받은 값과 저장 요청

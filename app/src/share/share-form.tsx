@@ -164,7 +164,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         setStorageFailed(failed);
       });
       sync.current = subscription;
-      // 보관함은 S5가 보이는 동안에만 보낸다. 앱으로 돌아오면 남은 요청도 다시 보낸다(D41).
+      // 보관함은 S5가 보이는 동안에만 보낸다. 앱으로 돌아오면 남은 요청도 다시 보낸다(D42).
       const appState = AppState.addEventListener('change', (state) => {
         if (state !== 'active') return;
         receive();
