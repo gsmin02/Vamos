@@ -128,6 +128,22 @@ describe('초대 딥링크', () => {
     expect(JSON.parse(String(requests[0].body))).toEqual({ nickname: '지우' });
   });
 
+  it.each([
+    ['U+0085·U+3000·U+00A0·U+2029는 지운다', '\u0085\u3000지우\u00a0\u2029', '지우'],
+    ['U+FEFF는 지우지 않는다', '\ufeff지\ufeff', '\ufeff지\ufeff'],
+  ])(
+    '닉네임 앞뒤 공백은 서버와 같은 유니코드 White_Space만 지운다(D38): %s',
+    async (_case, nickname, sent) => {
+      const requests = fakeFetch(BASE_URL, { [JOIN]: [jsonResponse(201, trip)] });
+      await openInvite();
+
+      await submitNickname(nickname);
+
+      expect(requestLines(requests)).toEqual([JOIN]);
+      expect(JSON.parse(String(requests[0].body))).toEqual({ nickname: sent });
+    },
+  );
+
   it('토큰의 특수 문자는 인코딩해 참여 경로 밖으로 새지 않게 한다', async () => {
     const requests = fakeFetch(BASE_URL);
     await openInvite('/join/a%2Fb%3Fc');
@@ -158,6 +174,7 @@ describe('참여 예외', () => {
     ['1자', '서'],
     ['13자', '가나다라마바사아자차카타파'],
     ['앞뒤 공백을 지우면 1자', '  서  '],
+    ['서버가 지우는 U+0085를 지우면 1자', '\u0085지'],
     ['빈 값', ''],
   ])('닉네임이 %s이면 요청하지 않고 입력란에 규칙을 안내한다(TC-10)', async (_case, nickname) => {
     const requests = fakeFetch(BASE_URL);
@@ -173,6 +190,7 @@ describe('참여 예외', () => {
     ['2자', '서윤'],
     ['12자', '가나다라마바사아자차카타'],
     ['이모지 2개(코드 포인트 2개)', '😀😀'],
+    ['서버가 지우지 않는 U+FEFF를 포함해 2자', '\ufeff지'],
   ])('닉네임이 %s이면 참여를 요청한다(TC-10)', async (_case, nickname) => {
     const requests = fakeFetch(BASE_URL, { [JOIN]: [jsonResponse(201, trip)] });
     await openInvite();

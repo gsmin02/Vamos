@@ -6,6 +6,7 @@ import { joinTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Trip } from '@/api/types';
+import { trimTripText } from '@/trips/create-trip-validation';
 
 import { NICKNAME_RULE, validateNickname } from './nickname';
 
@@ -43,7 +44,7 @@ export function JoinForm({
 
   async function submit() {
     if (submitLock.current) return;
-    const input = { nickname: nickname.trim() };
+    const input = { nickname: trimTripText(nickname) };
     const ruleError = validateNickname(input.nickname);
     setNicknameError(ruleError);
     setError(null);

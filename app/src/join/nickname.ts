@@ -2,7 +2,7 @@
 
 export const NICKNAME_RULE = '닉네임을 2~12자로 입력해 주세요.';
 
-/** 규칙에 맞으면 null, 어기면 입력란에 보여 줄 안내 문구. trim한 값을 넘긴다. */
+/** Unicode White_Space를 앞뒤에서 지운 닉네임을 검사하고, 규칙에 맞으면 null을 돌려준다. */
 export function validateNickname(nickname: string): string | null {
   const length = [...nickname].length;
   return length >= 2 && length <= 12 ? null : NICKNAME_RULE;
