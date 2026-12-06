@@ -1,6 +1,8 @@
 """기본 해석과 재검색(S-06) 테스트. 외부 호출은 fake 장소 검색과 가짜 링크 조회로 바꾼다."""
 
+import threading
 from collections.abc import Callable, Sequence
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -24,6 +26,7 @@ from vamos.resolver.link_fetcher import (
     LinkMetadata,
     SafeLinkFetcher,
 )
+from vamos.services import resolve_service
 
 NAVER_BLOG = "https://blog.naver.com/vamos/1"
 INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
@@ -744,3 +747,122 @@ def test_resolve_again_replaces_previous_result(
     assert (body["status"], body["fail_reason"]) == ("NEEDS_CONFIRMATION", None)
     share = _stored(db_session, share_id)
     assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_CONFIRMATION, None)
+
+
+# 6. 해석 시간 예산
+
+
+class FakeClock:
+    """테스트가 직접 시간을 넘기는 단조 시계."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SlowPlaceSearch(RecordingPlaceSearch):
+    """검색할 때마다 시계를 정해 둔 초만큼 넘긴다."""
+
+    def __init__(self, clock: FakeClock, seconds: float) -> None:
+        super().__init__()
+        self._clock = clock
+        self._seconds = seconds
+
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        self._clock.now += self._seconds
+        return super().search(query, region)
+
+
+@pytest.fixture
+def clock(app: FastAPI) -> FakeClock:
+    fake = FakeClock()
+    app.dependency_overrides[shares.get_resolve_clock] = lambda: fake
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("seconds", "status"), [(5.0, "NEEDS_CONFIRMATION"), (5.01, "NEEDS_INPUT")]
+)
+def test_resolve_over_five_seconds_needs_input(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    link_fetcher: StubLinkFetcher,
+    clock: FakeClock,
+    seconds: float,
+    status: str,
+) -> None:
+    """NFR-001. 결과를 얻어도 예산을 넘기면 결과를 버리고 NEEDS_INPUT(EXTERNAL_TIMEOUT)이다."""
+    app.dependency_overrides[shares.get_place_search] = lambda: SlowPlaceSearch(clock, seconds)
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 해운대점 {NAVER_BLOG}")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"]) == (status, "바모스커피 해운대점")
+    if status == "NEEDS_INPUT":
+        assert (body["suggestions"], body["fail_reason"]) == ([], "EXTERNAL_TIMEOUT")
+        share = _stored(db_session, share_id)
+        assert (share.status, share.fail_reason) == (ShareStatus.NEEDS_INPUT, "EXTERNAL_TIMEOUT")
+
+
+def test_resolve_does_not_search_after_metadata_used_budget(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    clock: FakeClock,
+) -> None:
+    class SlowFetcher(StubLinkFetcher):
+        def fetch(self, url: str) -> LinkMetadata:
+            clock.now += 5.0
+            return super().fetch(url)
+
+    fetcher = SlowFetcher(LinkMetadata(title="📍바모스커피 해운대점"))
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["fail_reason"]) == ("NEEDS_INPUT", "EXTERNAL_TIMEOUT")
+    assert body["clues"] == [{"name": "바모스커피", "branch": "해운대점", "region": None}]
+    assert place_search.calls == []
+
+
+def test_resolve_stops_waiting_for_place_search_at_budget(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    """응답하지 않는 장소 검색을 예산이 끝날 때 끊는다. 실제 5초를 기다리지 않게 예산을 줄인다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    user_id = _stored(db_session, share_id).shared_by
+    db_session.rollback()
+    release = threading.Event()
+
+    class HangingPlaceSearch:
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            release.wait(timeout=10)
+            return list(FAKE_PLACES[:1])
+
+    started = monotonic()
+    try:
+        resolution = resolve_service.resolve_share(
+            db_session,
+            UUID(share_id),
+            user_id,
+            place_search=HangingPlaceSearch(),
+            link_fetcher=StubLinkFetcher(),
+            budget_seconds=0.1,
+        )
+    finally:
+        release.set()
+
+    assert monotonic() - started < 2
+    assert (resolution.status, resolution.fail_reason) == (
+        ShareStatus.NEEDS_INPUT,
+        "EXTERNAL_TIMEOUT",
+    )
+    assert _stored(db_session, share_id).fail_reason == "EXTERNAL_TIMEOUT"

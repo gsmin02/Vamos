@@ -1,7 +1,9 @@
 """공유 항목 API."""
 
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
@@ -91,6 +93,11 @@ def get_link_fetcher() -> LinkMetadataFetcher:
     return build_link_metadata_fetcher()
 
 
+def get_resolve_clock() -> Callable[[], float]:
+    """해석 시간 예산을 재는 단조 시계(NFR-001). 테스트가 바꿔 끼운다."""
+    return monotonic
+
+
 def resolve_result(resolution: resolve_service.Resolution) -> ResolveResult:
     return ResolveResult(
         share_id=resolution.share_id,
@@ -172,9 +179,15 @@ def resolve_share(
     db: Annotated[Session, Depends(get_session)],
     place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
     link_fetcher: Annotated[LinkMetadataFetcher, Depends(get_link_fetcher)],
+    clock: Annotated[Callable[[], float], Depends(get_resolve_clock)],
 ) -> ResolveResult:
     """기본 해석. 장소를 찾지 못해도 오류가 아니라 NEEDS_INPUT으로 응답한다(api.md 7.13)."""
     resolution = resolve_service.resolve_share(
-        db, share_id, user_id, place_search=place_search, link_fetcher=link_fetcher
+        db,
+        share_id,
+        user_id,
+        place_search=place_search,
+        link_fetcher=link_fetcher,
+        clock=clock,
     )
     return resolve_result(resolution)
