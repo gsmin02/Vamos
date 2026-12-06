@@ -54,7 +54,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
-    "test": "jest"
+    "test": "jest",
+    "check:bundle-secrets": "node scripts/check-bundle-secrets.js"
   },
   "jest": {
     "preset": "jest-expo"

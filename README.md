@@ -109,6 +109,9 @@ npm run typecheck    # 타입 검사
 npm run lint         # 린트
 npm run format:check # 포맷
 npm test             # 테스트
+
+# 앱 번들 비밀 정보 검사(CI의 app bundle 작업과 같다). dist/는 커밋하지 않는다.
+npx expo export --output-dir dist && npm run check:bundle-secrets -- dist
 ```
 
 ### 공유 수신 확인(개발 빌드)
@@ -184,8 +187,9 @@ TEST_DATABASE_URL=postgresql+psycopg://vamos:vamos@localhost:5432/vamos uv run p
 .
 ├─ README.md
 ├─ docker-compose.yml            # 개발용 PostgreSQL
+├─ .gitleaks.toml                # 비밀 정보 검사(gitleaks) 설정과 오탐 예외
 ├─ .github/
-│  ├─ workflows/ci.yml           # PR마다 서버·앱 검사
+│  ├─ workflows/ci.yml           # PR마다 서버·앱·비밀 정보 검사
 │  └─ pull_request_template.md
 ├─ docs/                         # 기능 목록, 개발 계획, API 계약, 결정 기록, 설계서
 ├─ server/                       # FastAPI 서버

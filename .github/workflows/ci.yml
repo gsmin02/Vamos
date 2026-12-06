@@ -98,3 +98,46 @@ jobs:
         run: npm run format:check
       - name: Test
         run: npm test -- --ci
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    env:
+      # 공식 릴리스 바이너리를 내려받아 체크섬으로 확인한다(NFR-004).
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # PR 커밋뿐 아니라 저장소 이력 전체를 검사한다.
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan git history
+        # 설정은 저장소 루트의 .gitleaks.toml이다. 발견하면 종료 코드 1로 실패한다.
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .'
+
+  app-bundle:
+    name: app bundle (secret strings)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Export bundles
+        # 배포와 같은 형식(iOS·Android Hermes 바이트코드, 웹 JS)으로 번들을 만든다.
+        run: npx expo export --output-dir "$RUNNER_TEMP/bundle"
+      - name: Check bundle secrets
+        run: npm run check:bundle-secrets -- "$RUNNER_TEMP/bundle"
