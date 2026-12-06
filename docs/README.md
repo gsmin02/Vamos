@@ -128,7 +128,7 @@
 - [x] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
 - [x] 공유 항목 목록과 상태 필터 — `GET /v1/trips/{trip_id}/shares` (FR-006)
 - [x] 공유 항목 버리기 — `POST /v1/shares/{share_id}/discard` (FR-006)
-- [ ] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)
+- [x] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)
 
 ### S-06 기본 해석과 재검색 `server`
 

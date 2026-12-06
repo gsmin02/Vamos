@@ -745,3 +745,20 @@ def test_discard_requires_membership(
     share = db_session.get(SharedItem, UUID(share_id))
     assert share is not None
     assert share.status == ShareStatus.RECEIVED
+
+
+def test_discard_confirmed_share_is_invalid_state(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()["share_id"]
+    candidate_id = _add_candidate(db_session, trip_id)
+    _set_status(db_session, share_id, ShareStatus.CONFIRMED, candidate_id)
+
+    response = _discard(client, share_id, auth_headers)
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    assert response.json()["error"]["message"] == "이미 처리된 항목이에요."
+    db_session.expire_all()
+    share = db_session.get(SharedItem, UUID(share_id))
+    assert share is not None
+    assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate_id)
