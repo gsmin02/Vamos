@@ -42,6 +42,8 @@ type Draft = {
   input: string;
   /** 공유 메뉴로 링크와 함께 받은 글. 링크 저장 때 단서로 같이 보낸다. */
   sharedText?: string | null;
+  /** 공유 메뉴로 받은 글에 링크가 없어 장소명으로 채웠다. */
+  noLink?: boolean;
   editing?: OutboxItem;
   awaiting?: string;
 };
@@ -63,7 +65,9 @@ function editDraft(item: OutboxItem): Draft {
 
 function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Draft {
   if (url !== null) return { tripId, mode: 'link', input: url, sharedText: text };
-  return { tripId, mode: 'link', input: text ?? '' };
+  if (text !== null && /https?:\/\//i.test(text)) return { tripId, mode: 'link', input: text };
+  // 서버도 http/https 링크만 찾으므로 링크가 없는 글은 장소명 검색으로 저장한다(TC-11).
+  return { tripId, mode: 'place', input: text ?? '', noLink: true };
 }
 
 function tripSummary(trip: Trip): TripSummary {
@@ -278,7 +282,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
               key={item.mode}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
-              onPress={() => changeDraft({ mode: item.mode })}
+              onPress={() => changeDraft({ mode: item.mode, noLink: false })}
               style={[styles.tab, selected && styles.tabSelected]}
             >
               <Text style={[styles.tabLabel, selected && styles.tabLabelSelected]}>
@@ -299,6 +303,11 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         keyboardType={mode === 'link' ? 'url' : 'default'}
         style={styles.input}
       />
+      {draft.noLink ? (
+        <Text accessibilityRole="alert" style={styles.hint}>
+          링크를 찾지 못했어요. 장소명으로 검색할게요.
+        </Text>
+      ) : null}
       {editing ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {rejectionGuidance(editing)}

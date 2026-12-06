@@ -242,6 +242,48 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
   });
 });
 
+describe('S5 공유 받기: 링크 없이 받은 텍스트', () => {
+  const PLACE_TEXT = '해운대 ○○커피 꼭 가 보자\nwww.example.com';
+
+  it('"링크를 찾지 못했어요"와 함께 받은 글을 장소명으로 채우고 바로 저장한다 (US-01)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await openFromShareMenu(payload(PLACE_TEXT));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '링크를 찾지 못했어요. 장소명으로 검색할게요.',
+    );
+    expect(screen.getByRole('tab', { name: '장소명' })).toBeSelected();
+    expect(screen.getByLabelText('장소명')).toHaveDisplayValue(PLACE_TEXT);
+
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(screen.queryByText(/링크를 찾지 못했어요/)).toBeNull();
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.any(String), url: null, text: PLACE_TEXT },
+    ]);
+  });
+
+  it('링크 탭으로 바꾸면 안내를 숨기고, 다음에 받은 링크는 링크 탭에 채운다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await openFromShareMenu(payload('○○커피'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/링크를 찾지 못했어요/);
+
+    await fireEvent.press(screen.getByRole('tab', { name: '링크' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await shareFromMenu(payload(LINK, 'url'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+  });
+});
+
 describe('S5 공유 받기: 여행방이 없을 때', () => {
   const NEW_TRIP_ID = '00000000-0000-4000-8000-000000000007';
   const NEW_SHARES = `POST /v1/trips/${NEW_TRIP_ID}/shares`;
@@ -362,7 +404,7 @@ describe('S5 공유 받기: 여행방이 없을 때', () => {
     await act(async () => response.resolve(jsonResponse(201, created)));
 
     expect(await screen.findByRole('radio', { name: '부산 여행' })).toBeChecked();
-    expect(screen.getByLabelText('링크')).toHaveDisplayValue('○○커피 해운대점');
+    expect(screen.getByLabelText('장소명')).toHaveDisplayValue('○○커피 해운대점');
   });
 
   it('여행방 생성 응답 전에 S5를 떠나면 초대 링크만 저장하고 화면을 바꾸지 않는다', async () => {
