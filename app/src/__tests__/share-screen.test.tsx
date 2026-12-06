@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { fireEvent, renderRouter, screen, testRouter, waitFor } from 'expo-router/testing-library';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
 
 import HomeScreen from '@/app/index';
 import ShareScreen from '@/app/share';
@@ -63,6 +63,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  AppState.currentState = 'active';
   new File(Paths.document, 'vamos.share-outbox.tmp.json').delete();
   new File(Paths.document, 'vamos.share-outbox.backup.json').delete();
   new File(Paths.document, 'vamos.share-outbox.json').writeSync('[]');

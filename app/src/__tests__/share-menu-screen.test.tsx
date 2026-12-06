@@ -12,10 +12,17 @@ import { userEvent } from '@testing-library/react-native';
 import type { SharePayload } from 'expo-sharing';
 import { AppState, Text, type AppStateStatus } from 'react-native';
 
+import * as nativeIntent from '@/app/+native-intent';
 import ShareScreen from '@/app/share';
+import PlaceConfirmScreen from '@/app/shares/[shareId]';
 import { getDeviceToken } from '@/auth/device-token';
 import { addToOutbox, readOutbox } from '@/share/outbox';
-import { fakeFetch, jsonResponse, type RecordedRequest } from '@/test-utils/fake-fetch';
+import {
+  fakeFetch,
+  jsonResponse,
+  requestLines,
+  type RecordedRequest,
+} from '@/test-utils/fake-fetch';
 import { items as secureItems } from '@/test-utils/fake-secure-store';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
@@ -45,6 +52,11 @@ const TRIPS = 'GET /v1/trips';
 const TRIP_ID = '00000000-0000-4000-8000-000000000001';
 const SHARE_ID = '00000000-0000-4000-8000-000000000002';
 const SHARES = `POST /v1/trips/${TRIP_ID}/shares`;
+const LIST_SHARES = `GET /v1/trips/${TRIP_ID}/shares`;
+const RESOLVE = `POST /v1/shares/${SHARE_ID}/resolve`;
+const CONFIRM = `POST /v1/shares/${SHARE_ID}/confirm`;
+const CANDIDATE_ID = '00000000-0000-4000-8000-000000000003';
+const SHARE_URL = 'vamos://expo-sharing';
 const LINK = 'https://www.instagram.com/p/XXXXXXXX/';
 const MAP_TEXT = '[네이버 지도]\n○○커피 해운대점\nhttps://naver.me/xXxXxXxX';
 
@@ -62,6 +74,15 @@ const TRIP = {
 };
 
 const appStateListeners = new Set<(state: AppStateStatus) => void>();
+const urlListeners = new Set<(event: { url: string }) => void>();
+let initialUrl: string | null;
+Object.assign(jest.requireMock<typeof import('expo-linking')>('expo-linking'), {
+  getLinkingURL: () => initialUrl,
+  addEventListener: (_type: 'url', listener: (event: { url: string }) => void) => {
+    urlListeners.add(listener);
+    return { remove: () => urlListeners.delete(listener) };
+  },
+});
 
 beforeAll(async () => {
   fakeFetch(BASE_URL, {
@@ -72,6 +93,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockPayloads = [];
+  initialUrl = null;
+  AppState.currentState = 'active';
   new File(Paths.document, 'vamos.share-outbox.tmp.json').delete();
   new File(Paths.document, 'vamos.share-outbox.backup.json').delete();
   new File(Paths.document, 'vamos.share-outbox.json').writeSync('[]');
@@ -117,11 +140,16 @@ function payload(value: string, shareType: SharePayload['shareType'] = 'text'): 
   return { value, shareType, mimeType: 'text/plain' };
 }
 
+function changeAppState(state: AppStateStatus) {
+  AppState.currentState = state;
+  appStateListeners.forEach((listener) => listener(state));
+}
+
 /** 앱이 떠 있는 동안 공유 메뉴로 새 값을 받는다. 공유 확장이 본 앱을 다시 활성화한다. */
 async function shareFromMenu(...payloads: SharePayload[]) {
   mockPayloads = payloads;
   await act(async () => {
-    appStateListeners.forEach((listener) => listener('active'));
+    changeAppState('active');
   });
 }
 
@@ -131,35 +159,184 @@ function ShareDetailStub() {
 }
 
 async function openFromShareMenu(...payloads: SharePayload[]) {
+  await openShare(ShareDetailStub, payloads);
+}
+
+async function openShare(detail: typeof ShareDetailStub, payloads: SharePayload[]) {
   mockPayloads = payloads;
+  initialUrl = SHARE_URL;
   await renderRouter(
     {
+      '+native-intent': nativeIntent,
       _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
       share: ShareScreen,
-      'shares/[shareId]': ShareDetailStub,
+      'shares/[shareId]': detail,
+      'candidates/[candidateId]': () => <Text>후보 상세</Text>,
     },
-    { initialUrl: '/share' },
+    { initialUrl: null },
   );
 }
 
+const PLACE = {
+  provider: 'KAKAO',
+  provider_place_id: '1',
+  name: '○○커피 해운대점',
+  address: '부산 해운대구 ○○동 1',
+  road_address: '부산 해운대구 ○○로 1',
+  lat: 35.158,
+  lng: 129.16,
+  category_group_code: 'CE7',
+  category_hint: ['CAFE'],
+  place_url: 'https://place.map.kakao.com/1',
+};
+
+const RESOLVED = {
+  share_id: SHARE_ID,
+  status: 'NEEDS_CONFIRMATION',
+  source_type: 'INSTAGRAM',
+  query: PLACE.name,
+  clues: [],
+  suggestions: [PLACE],
+  fail_reason: null,
+};
+
 describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
-  it('받은 링크를 채우고, 여행방을 고르면 장소 확인 → 저장으로 끝난다 (NFR-003)', async () => {
-    const requests = fakeFetch(BASE_URL, {
+  it('저장 카드로 연 S6에서 확정하고 돌아오면 카드가 후보 보기로 바뀐다', async () => {
+    fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
       [SHARES]: [jsonResponse(201, share())],
+      [RESOLVE]: [jsonResponse(200, RESOLVED)],
+      [CONFIRM]: [
+        jsonResponse(201, { candidate_id: CANDIDATE_ID, merged: false, source_count: 1 }),
+      ],
+      [LIST_SHARES]: [
+        jsonResponse(200, { shares: [share({ status: 'CONFIRMED', candidate_id: CANDIDATE_ID })] }),
+      ],
     });
-    await openFromShareMenu(payload(LINK, 'url'), payload('해운대 ○○커피'));
-
-    expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
-    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
-    expect(mockPayloads).toEqual([]);
-
+    await openShare(PlaceConfirmScreen, []);
     await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
     await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    await fireEvent.press(await screen.findByRole('radio', { name: PLACE.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '완료' }));
 
-    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
-    expect(shareBodies(requests)).toEqual([
-      { client_request_id: expect.any(String), url: LINK, text: '해운대 ○○커피' },
+    expect(await screen.findByRole('button', { name: '후보 보기' })).toBeOnTheScreen();
+  });
+
+  it('돌아온 뒤 공유 상태를 읽지 못하면 장소 확인하기를 막고 다시 불러올 수 있다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+      [LIST_SHARES]: [
+        new TypeError('offline'),
+        jsonResponse(200, { shares: [share({ status: 'CONFIRMED', candidate_id: CANDIDATE_ID })] }),
+      ],
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
+    await testRouter.back();
+
+    const retry = await screen.findByRole('button', { name: '공유 상태 다시 불러오기' });
+    expect(screen.getByRole('button', { name: '장소 확인하기' })).toBeDisabled();
+    await fireEvent.press(retry);
+    expect(await screen.findByRole('button', { name: '후보 보기' })).toBeOnTheScreen();
+  });
+
+  it.each(['완료', '뒤로 가기'])(
+    '여행방 선택 → 장소 확인 → S6 저장으로 이어지고 %s 후 후보를 연다 (NFR-003)',
+    async (leave) => {
+      const requests = fakeFetch(BASE_URL, {
+        [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+        [SHARES]: [jsonResponse(201, share())],
+        [RESOLVE]: [jsonResponse(200, RESOLVED)],
+        [CONFIRM]: [
+          jsonResponse(201, { candidate_id: CANDIDATE_ID, merged: false, source_count: 1 }),
+        ],
+        [LIST_SHARES]: [
+          jsonResponse(200, {
+            shares: [share({ status: 'CONFIRMED', candidate_id: CANDIDATE_ID })],
+          }),
+        ],
+      });
+      await openShare(PlaceConfirmScreen, [payload(LINK, 'url'), payload('해운대 ○○커피')]);
+
+      expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
+      expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+      expect(mockPayloads).toEqual([]);
+
+      await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+      await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+      await fireEvent.press(await screen.findByRole('radio', { name: PLACE.name }));
+      await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+      const done = await screen.findByRole('button', { name: '완료' });
+      expect(requestLines(requests)).toEqual([TRIPS, SHARES, RESOLVE, CONFIRM]);
+      expect(shareBodies(requests)).toEqual([
+        { client_request_id: expect.any(String), url: LINK, text: '해운대 ○○커피' },
+      ]);
+      expect(readOutbox().items).toEqual([]);
+      if (leave === '완료') await fireEvent.press(done);
+      else await testRouter.back();
+
+      expect(screen).toHavePathname('/share');
+      await fireEvent.press(await screen.findByRole('button', { name: '후보 보기' }));
+      expect(screen).toHavePathname(`/candidates/${CANDIDATE_ID}`);
+      expect(requestLines(requests)).toEqual([TRIPS, SHARES, RESOLVE, CONFIRM, LIST_SHARES]);
+    },
+  );
+
+  it('포커스를 유지한 S5가 네이티브 공유 URL을 받고 앱 복귀와 겹쳐도 다시 채우지 않는다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    const next = 'https://naver.me/next';
+
+    mockPayloads = [payload(next, 'url')];
+    await act(async () => urlListeners.forEach((listener) => listener({ url: SHARE_URL })));
+    expect(screen).toHavePathname('/share');
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(next);
+    expect(mockPayloads).toEqual([]);
+    await fireEvent.changeText(screen.getByLabelText('링크'), '편집 중');
+    await act(async () => {
+      changeAppState('active');
+      urlListeners.forEach((listener) => listener({ url: SHARE_URL }));
+    });
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue('편집 중');
+    expect(screen.getByRole('radio', { name: TRIP.name })).toBeChecked();
+  });
+
+  it('콜드 스타트 S5에서 여행방 목록으로 나갈 수 있다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await openFromShareMenu(payload(LINK, 'url'));
+
+    await fireEvent.press(screen.getByRole('button', { name: '여행방 목록으로' }));
+    expect(screen).toHavePathname('/');
+  });
+
+  it('거절된 링크를 수정해 저장해도 함께 받은 텍스트를 다시 보낸다', async () => {
+    const clue = '○○커피 해운대점';
+    const nextId = '00000000-0000-4000-8000-000000000009';
+    const next = { ...TRIP, trip_id: nextId, name: '새 여행방' };
+    const nextShares = `POST /v1/trips/${nextId}/shares`;
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP, next] })],
+      [SHARES]: [jsonResponse(403, { error: { code: 'NOT_A_MEMBER', message: '', field: null } })],
+      [nextShares]: [jsonResponse(201, share({ trip_id: nextId }))],
+    });
+    await openFromShareMenu(payload(LINK, 'url'), payload(clue));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: /^(장소 확인|저장)$/ }));
+    await fireEvent.press(await screen.findByRole('button', { name: `${LINK} 수정하기` }));
+    await fireEvent.press(screen.getByRole('radio', { name: next.name }));
+    await fireEvent.press(screen.getByRole('button', { name: /^(장소 확인|저장)$/ }));
+
+    expect(shareBodies(requests, nextShares)).toEqual([
+      { client_request_id: expect.any(String), url: LINK, text: clue },
     ]);
   });
 
@@ -173,23 +350,96 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
     expect(screen.getByLabelText('링크')).toHaveDisplayValue(MAP_TEXT);
     await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
-    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
 
-    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
     expect(shareBodies(requests)).toEqual([
       { client_request_id: expect.any(String), url: null, text: MAP_TEXT },
     ]);
   });
 
-  it('저장한 공유는 S5로 돌아오거나 앱이 다시 활성화돼도 다시 채우지 않는다', async () => {
+  it.each([
+    [LINK, '링크'],
+    [` ${LINK}\n`, '링크'],
+    ['web+https://naver.me/next', '장소명'],
+    ['https://', '장소명'],
+  ])('공유 텍스트 %s는 %s 탭에 표시하고 text로 보낸다', async (value, tab) => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
       [SHARES]: [jsonResponse(201, share())],
     });
+    await openFromShareMenu(payload(value));
+
+    expect(screen.getByRole('tab', { name: tab })).toBeSelected();
+    if (tab === '장소명')
+      expect(screen.getByRole('alert')).toHaveTextContent(/링크를 찾지 못했어요/);
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+    await waitFor(() =>
+      expect(shareBodies(requests)).toEqual([
+        { client_request_id: expect.any(String), url: null, text: value },
+      ]),
+    );
+  });
+
+  it('받은 글을 고쳐 링크 탭에 hello를 넣으면 붙여넣기처럼 url로 보낸다 (TC-11)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(400, { error: { code: 'INVALID_URL', message: '링크가 아님', field: 'url' } }),
+      ],
+    });
+    await openFromShareMenu(payload(MAP_TEXT));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.changeText(screen.getByLabelText('링크'), 'hello');
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+
+    expect(await screen.findByRole('tab', { name: '장소명' })).toBeSelected();
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.any(String), url: 'hello', text: null },
+    ]);
+  });
+
+  it.each(['새 공유', '다른 화면'])(
+    '%s 이후 늦은 서버 저장 응답으로 S6을 열지 않는다',
+    async (interruption) => {
+      const response = Promise.withResolvers<Response>();
+      const requests = fakeFetch(BASE_URL, {
+        [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+        [SHARES]: [response.promise],
+      });
+      await openFromShareMenu(payload(LINK, 'url'));
+      await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+      await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+      await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+      expect(readOutbox().items).toHaveLength(1);
+
+      if (interruption === '새 공유') await shareFromMenu(payload('새 카페'));
+      else await testRouter.push('/');
+      await act(async () => response.resolve(jsonResponse(201, share())));
+
+      expect(readOutbox().items).toEqual([]);
+      if (interruption === '새 공유') {
+        expect(screen).toHavePathname('/share');
+        expect(screen.getByLabelText('장소명')).toHaveDisplayValue('새 카페');
+      } else {
+        expect(screen).toHavePathname('/');
+        await testRouter.back('/share');
+      }
+      expect(screen.getByRole('button', { name: '장소 확인하기' })).toBeOnTheScreen();
+    },
+  );
+
+  it('저장한 공유는 S5로 돌아오거나 앱이 다시 활성화돼도 다시 채우지 않는다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+      [LIST_SHARES]: [jsonResponse(200, { shares: [share()] })],
+    });
     await openFromShareMenu(payload(LINK, 'url'));
     await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
-    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
-    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
     expect(screen).toHavePathname(`/shares/${SHARE_ID}`);
 
     await testRouter.back();
@@ -243,6 +493,31 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
 });
 
 describe('S5 공유 받기: 임시 보관함 재전송 범위 (D42)', () => {
+  it('백그라운드에서는 진행 중 응답만 반영하고 재연결에도 새 전송을 시작하지 않는다', async () => {
+    const response = Promise.withResolvers<Response>();
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [response.promise, jsonResponse(201, share())],
+    });
+    const first = addToOutbox(TRIP_ID, { url: LINK });
+    const second = addToOutbox(TRIP_ID, { url: 'https://naver.me/next' });
+    await openFromShareMenu();
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+    expect(readOutbox().items).toEqual([first, second]);
+
+    await act(async () => {
+      changeAppState('background');
+      mockNetworkListeners.forEach((listener) => listener({ isConnected: true }));
+      response.resolve(jsonResponse(201, share()));
+    });
+
+    expect(readOutbox().items).toEqual([second]);
+    expect(shareBodies(requests)).toHaveLength(1);
+    await shareFromMenu();
+    await waitFor(() => expect(readOutbox().items).toEqual([]));
+    expect(shareBodies(requests)).toHaveLength(2);
+  });
+
   it('S5가 보이는 동안 앱이 다시 활성화되면 남은 요청을 보낸다', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
@@ -303,9 +578,9 @@ describe('S5 공유 받기: 링크 없이 받은 텍스트', () => {
     expect(screen.getByLabelText('장소명')).toHaveDisplayValue(PLACE_TEXT);
 
     await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
-    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
 
-    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(await screen.findByText(`장소 확인 ${SHARE_ID}`)).toBeOnTheScreen();
     expect(screen.queryByText(/링크를 찾지 못했어요/)).toBeNull();
     expect(shareBodies(requests)).toEqual([
       { client_request_id: expect.any(String), url: null, text: PLACE_TEXT },
@@ -407,8 +682,8 @@ describe('S5 공유 받기: 여행방이 없을 때', () => {
     // 방장이 나중에 초대 화면을 다시 열 수 있게 초대 링크를 저장한다(D38).
     expect(savedInvites()).toHaveLength(1);
 
-    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
-    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+    expect(await screen.findByText(`장소 확인 ${SHARE_ID}`)).toBeOnTheScreen();
     expect(shareBodies(requests, NEW_SHARES)).toEqual([
       { client_request_id: expect.any(String), url: LINK, text: null },
     ]);

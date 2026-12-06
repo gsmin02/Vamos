@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 
 describe('공유 메뉴 주소 연결', () => {
-  it.each(['vamos://expo-sharing', 'vamos://expo-sharing?from=ios', 'vamos://expo-sharing/'])(
+  it.each(['vamos://expo-sharing', 'vamos://expo-sharing?from=ios', 'vamos://expo-sharing/#share'])(
     '%s는 S5 공유 받기로 보낸다',
     (path) => {
       expect(redirectSystemPath({ path, initial: true })).toBe('/share');
@@ -32,12 +32,16 @@ describe('공유 메뉴 주소 연결', () => {
     },
   );
 
-  it.each(['vamos://join/token-1', '/share', '/', 'vamos://expo-sharing-other', 'https://x.test/'])(
-    '%s는 그대로 둔다',
-    (path) => {
-      expect(redirectSystemPath({ path, initial: false })).toBe(path);
-    },
-  );
+  it.each([
+    'vamos://join/token-1',
+    '/share',
+    '/',
+    'vamos://expo-sharing-other',
+    'https://expo-sharing/trips/1',
+    'vamos://expo-sharing/other',
+  ])('%s는 그대로 둔다', (path) => {
+    expect(redirectSystemPath({ path, initial: false })).toBe(path);
+  });
 });
 
 describe('받은 값 정리', () => {
@@ -53,7 +57,7 @@ describe('받은 값 정리', () => {
   it('글로 받으면 링크를 찾지 않고 글 전체를 남긴다', () => {
     expect(toIncomingShare([text('[네이버 지도]\n○○커피\n'), text(LINK)])).toEqual({
       url: null,
-      text: `[네이버 지도]\n○○커피\n${LINK}`,
+      text: `[네이버 지도]\n○○커피\n\n${LINK}`,
     });
   });
 
@@ -92,5 +96,18 @@ describe('받은 값 꺼내기', () => {
     });
 
     expect(takeIncomingShare()).toEqual({ url: null, text: '○○커피' });
+  });
+
+  it('지우기에 실패한 값은 재시도하되 입력에 다시 적용하지 않는다', () => {
+    const received = text('다시 지울 장소');
+    jest.mocked(getSharedPayloads).mockReturnValue([received]);
+    jest.mocked(clearSharedPayloads).mockImplementationOnce(() => {
+      throw new Error('clear failed');
+    });
+
+    expect(takeIncomingShare()).toEqual({ url: null, text: received.value });
+    expect(takeIncomingShare()).toBeNull();
+    expect(clearSharedPayloads).toHaveBeenCalledTimes(2);
+    expect(takeIncomingShare()).toEqual({ url: null, text: received.value });
   });
 });
