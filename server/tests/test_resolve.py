@@ -325,3 +325,88 @@ def test_resolve_checks_membership_before_locking_share(
     assert locked == []
     assert _resolve(client, share_id, auth_headers).status_code == 200
     assert locked == [UUID(share_id)]
+
+
+# 2. 카카오맵 장소 ID
+
+
+KAKAO_PLACES = [
+    _place("11111111", "바모스커피 해운대점"),
+    _place("22222222", "바모스커피 해운대점", road_address="부산 해운대구 바모스로 12"),
+    _place("33333333", "바모스커피 해운대점", road_address="부산 해운대구 바모스로 13"),
+]
+
+
+def test_kakao_map_share_puts_place_with_same_id_first(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """TC-01. 공유 주소가 같은 결과보다 장소 ID가 같은 결과가 앞이다."""
+    _use_places(app, KAKAO_PLACES)
+    text = (
+        "[카카오맵] 바모스커피 해운대점\n부산 해운대구 바모스로 11\n"
+        "https://place.map.kakao.com/22222222"
+    )
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["source_type"] == "KAKAO_MAP"
+    assert body["query"] == "바모스커피 해운대점"
+    assert [item["provider_place_id"] for item in body["suggestions"]] == [
+        "22222222",
+        "11111111",
+        "33333333",
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://place.map.kakao.com/33333333",
+        "https://m.place.map.kakao.com/33333333?service=search",
+        "https://map.kakao.com/?itemId=33333333",
+    ],
+)
+def test_kakao_map_link_puts_place_with_same_id_first(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+    url: str,
+) -> None:
+    _use_places(app, KAKAO_PLACES)
+    link_fetcher.metadata = LinkMetadata(title="바모스커피 해운대점")
+    share_id = _share(client, trip_id, auth_headers, url=url)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [item["provider_place_id"] for item in body["suggestions"]] == [
+        "33333333",
+        "11111111",
+        "22222222",
+    ]
+
+
+def test_place_id_of_other_source_does_not_change_order(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    _use_places(app, KAKAO_PLACES)
+    link_fetcher.metadata = LinkMetadata(title="바모스커피 해운대점")
+    share_id = _share(client, trip_id, auth_headers, url="https://example.com/33333333")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [item["provider_place_id"] for item in body["suggestions"]] == [
+        "11111111",
+        "22222222",
+        "33333333",
+    ]

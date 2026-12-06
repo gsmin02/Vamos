@@ -4,7 +4,9 @@
 먼저 읽고 트랜잭션을 끝낸 뒤 외부 호출을 하고, 결과는 항목 행을 잠근 뒤 저장한다.
 """
 
+import re
 from dataclasses import asdict, dataclass
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -24,6 +26,9 @@ from vamos.resolver.clue_extractor import Clue, extract_clues, extract_map_share
 from vamos.resolver.link_fetcher import LinkMetadataFetcher
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
+
+_PLACE_ID = re.compile("[0-9]+")
+_PLACE_PATH = re.compile("/([0-9]+)/?")
 
 
 @dataclass(frozen=True)
@@ -104,12 +109,16 @@ def _resolve(
 ) -> _Outcome:
     text = share_input.shared_text
     url = share_input.source_url
+    place_id = None
+    if url is not None and share_input.source_type == SourceType.KAKAO_MAP:
+        place_id = _kakao_place_id(url)
     map_share = extract_map_share(text) if text and url else None
     if map_share is not None:
         # 지도 앱 공유는 장소명으로 찾고, 공유한 주소와 같은 결과를 앞에 둔다(설계서 10.2, D34).
         clues = [Clue(map_share.name)]
         query, suggestions = _search_clues(clues, share_input.region, place_search)
-        return _Outcome(query, clues, _rank(suggestions, address=map_share.address))
+        ranked = _rank(suggestions, place_id=place_id, address=map_share.address)
+        return _Outcome(query, clues, ranked)
 
     meta_title = None
     texts = [text] if text else []
@@ -119,7 +128,21 @@ def _resolve(
         texts += [value for value in (metadata.title, metadata.description) if value]
     clues = extract_clues(texts)
     query, suggestions = _search_clues(clues, share_input.region, place_search)
-    return _Outcome(query, clues, suggestions, meta_title)
+    return _Outcome(query, clues, _rank(suggestions, place_id=place_id), meta_title)
+
+
+def _kakao_place_id(url: str) -> str | None:
+    """카카오맵 링크의 장소 ID. 장소 페이지 경로나 itemId 파라미터에서 읽는다.
+
+    단축 링크(kko.to)는 리다이렉트를 따라가야 ID가 보이므로 읽지 않는다(D42).
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").removesuffix(".")
+    if host == "place.map.kakao.com" or host.endswith(".place.map.kakao.com"):
+        match = _PLACE_PATH.fullmatch(parts.path)
+        return match.group(1) if match else None
+    item_ids = parse_qs(parts.query).get("itemId", [])
+    return item_ids[0] if item_ids and _PLACE_ID.fullmatch(item_ids[0]) else None
 
 
 def _search_clues(
@@ -143,16 +166,24 @@ def _clue_query(clue: Clue) -> str:
     return query[:MAX_QUERY_LENGTH]
 
 
-def _rank(suggestions: list[PlaceSuggestion], *, address: str | None) -> list[PlaceSuggestion]:
-    """공유한 주소와 주소가 같은 결과를 앞에 둔다. 나머지 순서는 검색 결과를 따른다."""
-    if address is None:
-        return suggestions
-    key = _compact(address)
+def _rank(
+    suggestions: list[PlaceSuggestion], *, place_id: str | None, address: str | None = None
+) -> list[PlaceSuggestion]:
+    """링크의 장소 ID가 같은 결과를 1순위로, 공유한 주소가 같은 결과를 그다음으로 둔다.
 
-    def same_address(place: PlaceSuggestion) -> bool:
-        return key in {_compact(place.address), _compact(place.road_address)}
+    나머지 순서는 검색 결과를 따른다(api.md 6.10, 설계서 10.2).
+    """
+    address_key = _compact(address)
 
-    return sorted(suggestions, key=lambda place: not same_address(place))
+    def priority(place: PlaceSuggestion) -> tuple[bool, bool]:
+        same_id = place_id is not None and place.provider_place_id == place_id
+        same_address = bool(address_key) and address_key in {
+            _compact(place.address),
+            _compact(place.road_address),
+        }
+        return not same_id, not same_address
+
+    return sorted(suggestions, key=priority)
 
 
 def _compact(address: str | None) -> str:
