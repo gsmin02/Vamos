@@ -8,7 +8,9 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from vamos.core.config import Settings
-from vamos.repositories.models import Trip, utc_now
+from vamos.core.errors import APIError, ErrorCode
+from vamos.repositories import trip_repo
+from vamos.repositories.models import Role, Trip, TripMember, utc_now
 
 INVITE_TTL = timedelta(days=30)
 
@@ -31,3 +33,26 @@ def reissue_invite(db: Session, trip_id: UUID) -> tuple[str, datetime]:
     trip.invite_expires_at = expires_at
     db.commit()
     return token, expires_at
+
+
+def join_trip(
+    db: Session, token: str, user_id: UUID, nickname: str
+) -> tuple[UUID, TripMember, bool]:
+    """초대 토큰의 여행방에 일행으로 참여한다. 이미 멤버면 닉네임을 바꾸지 않고 그대로 돌려준다.
+
+    반환값은 (여행방 ID, 멤버, 새로 참여했는지)다.
+    """
+    trip = trip_repo.get_trip_by_invite_hash(db, hash_invite_token(token))
+    if trip is None:
+        raise APIError(ErrorCode.INVITE_EXPIRED)
+    trip_id = trip.id
+    member = db.get(TripMember, (trip_id, user_id))
+    if member is not None:
+        return trip_id, member, False
+
+    member = TripMember(
+        trip_id=trip_id, user_id=user_id, nickname=nickname, role=Role.MEMBER, joined_at=utc_now()
+    )
+    db.add(member)
+    db.commit()
+    return trip_id, member, True

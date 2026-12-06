@@ -84,3 +84,7 @@ def list_trip_members(db: Session, trip_id: UUID) -> Sequence[TripMember]:
         .order_by(TripMember.joined_at, TripMember.user_id)
     )
     return db.scalars(statement).all()
+
+
+def get_trip_by_invite_hash(db: Session, token_hash: str) -> Trip | None:
+    return db.scalar(select(Trip).where(Trip.invite_token_hash == token_hash))

@@ -132,3 +132,63 @@ def test_reissue_invite_host_only(
     }
     db_session.refresh(trip)
     assert trip.invite_token_hash == token_hash
+
+
+def _join_path(token: str) -> str:
+    return f"/v1/invites/{token}/join"
+
+
+def test_join_trip(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    created: dict[str, Any],
+    db_session: Session,
+) -> None:
+    device = client.post("/v1/devices").json()
+    headers = {"Authorization": f"Bearer {device['device_token']}"}
+
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": "  민준 "}, headers=headers
+    )
+
+    assert response.status_code == 201
+    trip = response.json()
+    host = created["trip"]["members"][0]
+    assert trip["trip_id"] == created["trip"]["trip_id"]
+    assert trip["my_role"] == "MEMBER"
+    assert [(m["user_id"], m["nickname"], m["role"]) for m in trip["members"]] == [
+        (host["user_id"], host["nickname"], "HOST"),
+        (device["user_id"], "민준", "MEMBER"),
+    ]
+    member = db_session.get(TripMember, (UUID(trip["trip_id"]), UUID(device["user_id"])))
+    assert member is not None
+    assert (member.nickname, member.role) == ("민준", Role.MEMBER)
+    assert client.get(f"/v1/trips/{trip['trip_id']}", headers=headers).json() == trip
+    listed = client.get("/v1/trips", headers=auth_headers).json()["trips"]
+    assert [t["member_count"] for t in listed] == [2]
+
+
+def test_join_again_keeps_membership(
+    client: TestClient, auth_headers: dict[str, str], created: dict[str, Any]
+) -> None:
+    device = client.post("/v1/devices").json()
+    headers = {"Authorization": f"Bearer {device['device_token']}"}
+    path = _join_path(created["invite"]["token"])
+    first = client.post(path, json={"nickname": "민준"}, headers=headers)
+    assert first.status_code == 201
+
+    again = client.post(path, json={"nickname": "다른이름"}, headers=headers)
+    assert again.status_code == 200
+    assert again.json() == first.json()
+
+    # 방장도 자기 초대 링크를 열면 HOST 그대로 200이다. 닉네임 중복 검사보다 앞선다.
+    host = client.post(path, json={"nickname": "민준"}, headers=auth_headers)
+    assert host.status_code == 200
+    assert host.json()["my_role"] == "HOST"
+    assert len(host.json()["members"]) == 2
+
+
+def test_join_requires_device(client: TestClient, created: dict[str, Any]) -> None:
+    response = client.post(_join_path(created["invite"]["token"]), json={"nickname": "민준"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
