@@ -1,4 +1,4 @@
-"""여행방에 표시할 지역과 장소 검색용 WGS84 사각 범위(D34)."""
+"""여행방에 표시할 지역과 장소 검색용 WGS84 사각 범위(D36)."""
 
 from vamos.adapters.place_search import Rect, SearchRegion
 

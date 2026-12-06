@@ -23,7 +23,7 @@ from vamos.repositories.models import (
     TripMember,
 )
 
-# D34: 시·도 17곳 뒤에 관광 도시 6곳을 표시한다.
+# D36: 시·도 17곳 뒤에 관광 도시 6곳을 표시한다.
 EXPECTED_REGIONS = [
     ("SEOUL", "서울"),
     ("BUSAN", "부산"),
@@ -75,7 +75,7 @@ def test_region_search_rects() -> None:
     assert busan.min_lng < 129.0756 < busan.max_lng
     assert busan.min_lat < 35.1796 < busan.max_lat
 
-    # D34: 대구 검색 범위는 2023년 편입한 군위군을 포함한다.
+    # D36: 대구 검색 범위는 2023년 편입한 군위군을 포함한다.
     daegu = REGIONS["DAEGU"].rect
     assert daegu == Rect(128.35, 35.60, 128.90, 36.32)
     assert daegu is not None
