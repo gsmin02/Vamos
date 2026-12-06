@@ -1,0 +1,12 @@
+# gitleaks 설정(Q-05, NFR-004). 기본 규칙을 모두 쓰고, 확인한 오탐만 좁게 예외로 둔다.
+# 예외는 규칙·파일·값을 모두 지정한다. 새 예외를 더할 때도 같은 범위로 제한한다.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "RFC 6455 4.2.1의 예시 Sec-WebSocket-Key(\"the sample nonce\"를 Base64로 쓴 값)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^server/tests/test_dev_tunnel\.py$''']
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']

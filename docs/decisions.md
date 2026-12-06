@@ -53,6 +53,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D41 | 공유 저장은 공백뿐인 값을 '값 없음'으로 보고 입력을 권한보다 먼저 검사한다. 동시 저장의 유니크 충돌은 되돌린 뒤 기존 항목을 다시 찾아 돌려주고, 링크 충돌 뒤 활성 항목이 사라졌거나 SQLite가 잠겨 있으면 최대 3회 다시 시도한다 | Claude |
 | D42 | 공유 메뉴로 받은 값은 S5가 한 번만 꺼내 입력으로 채우고 장소 확인(S6)까지 바로 이어 간다. 공유 임시 보관함은 S5 밖이나 백그라운드에서 새로 보내지 않는다 | Claude |
 | D43 | 기본 해석은 결과가 나올 때까지 단서를 차례로 검색하고 5초 예산 안에서만 장소 검색을 기다린다. 외부 호출 뒤 행을 잠가 상태를 다시 확인하고 저장한다 | Claude |
+| D44 | 비밀 정보 검사는 gitleaks 공식 CLI로 저장소 이력 전체를 보고, 앱 번들은 `expo export` 결과를 자체 스크립트로 검사한다. GitHub secret scanning과 push protection은 켜져 있다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -580,6 +581,22 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 고려한 선택지: 단서 검색 (a) 첫 단서만 검색 (b) 결과가 나올 때까지 차례로 검색 (c) 모든 단서를 검색해 합침. 시간 예산 (a) 호출이 끝난 뒤 경과 시간만 확인 (b) 남은 시간만 기다리고 끝난 뒤에도 확인. 저장 절차 (a) 처음부터 행을 잠근 채 외부 호출 (b) 외부 호출 뒤 다시 잠그고 상태 확인
 - 이유: 단서 검색의 (b)는 우선순위가 높은 단서의 결과를 먼저 쓰면서, 해시태그처럼 상호가 아닌 단서가 앞설 때도 다음 단서로 찾을 수 있다. (c)는 순위가 섞이고 호출 수가 늘 수 있다. 시간 예산의 (a)는 응답하지 않는 검색을 끊지 못해 NFR-001의 5초를 지킬 수 없다. 실행 중인 HTTP 요청은 취소할 수 없어 [Python Future의 대기 제한](https://docs.python.org/3.12/library/concurrent.futures.html#concurrent.futures.Future.result)으로 기다리기만 멈춘다. 저장 절차의 (a)는 최대 5초 동안 행 잠금을 잡아 버리기·확정이 기다리고, SQLite에서는 다른 쓰기가 잠금 대기 시간을 넘겨 실패한다. (b)는 [PostgreSQL 행 잠금](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)으로 최신 상태를 읽은 뒤 판단하므로 S-05의 버리기(D41), S-07의 확정과 경합해도 처리된 항목을 덮어쓰지 않는다.
 - 검증: 가짜 시계로 예산 경계(5.0초 성공, 5.01초 `EXTERNAL_TIMEOUT`)를 확인하고, 응답하지 않는 검색을 줄인 예산에서 끊는다. 장소 검색 중에 다른 요청이 같은 항목을 버리거나 다른 세션이 확정하면 409이고 항목이 그대로인지 SQLite와 PostgreSQL에서 확인한다. 실제 링크와 Kakao Local의 응답 시간은 Q-03에서 잰다.
+- 날짜: 2026-12-07
+
+## D44. 비밀 정보 검사
+
+- 결정: CI의 `secrets` 작업이 PR과 main push마다 gitleaks 8.30.1 공식 릴리스 바이너리를 SHA-256 체크섬으로 확인해 설치하고, 저장소 이력 전체(`fetch-depth: 0`, `gitleaks git --log-opts="--all --diff-merges=first-parent"`)를 검사한다. gitleaks의 기본 `git log`는 병합 커밋 자체의 diff를 내지 않으므로, 모든 참조(`--all`)를 지정하고 병합 커밋은 첫 부모 기준 diff로 본다. 발견하면 종료 코드 1로 실패하고, 로그에는 값을 가린다(`--redact`). `app-bundle` 작업은 `npx expo export`로 배포 형식의 번들(iOS·Android Hermes 바이트코드, 웹 JS)을 만들고 `app/scripts/check-bundle-secrets.js`로 외부 API 키 형식, 개인 키, 자격 증명이 든 DB 주소, 서버 비밀 환경 변수명을 찾는다.
+- 배경: NFR-004는 외부 API 키와 DB 접속 정보를 저장소와 앱에 넣지 않게 하고, 저장소 검사와 앱 번들 문자열 검사로 확인한다. 저장소는 공개다.
+- 고려한 선택지: 저장소 검사 (a) `gitleaks/gitleaks-action` (b) gitleaks 공식 CLI 직접 실행 (c) GitHub secret scanning만 사용. 번들 검사 (a) 소스(`app/src`)만 검사 (b) 실제 번들 출력 검사
+- 이유: CLI 직접 실행은 버전과 체크섬을 워크플로에 고정하고, 로컬에서 같은 명령으로 재현할 수 있다. 액션은 이벤트에 따라 검사 범위를 스스로 정해 이력 전체 검사 여부가 드러나지 않는다. GitHub secret scanning은 제공자 형식 위주라 일반 키 형식을 놓칠 수 있고 PR을 실패시키지 않는다. 번들 출력을 검사하면 `EXPO_PUBLIC_` 환경 변수나 의존성으로 들어온 값까지 확인한다. Hermes 바이트코드는 ASCII 문자열을 원문 바이트로, 비ASCII 문자가 든 문자열을 UTF-16LE로 저장한다. 그래서 파일을 바이트 그대로(`latin1`) 읽은 것과 UTF-16LE로 짝수·홀수 시작 위치에서 읽은 것을 모두 검사하고, 위치는 파일 바이트 오프셋으로 알린다. 같은 파일·규칙·오프셋은 한 번만 알리고 값은 출력하지 않는다. GitHub 토큰 규칙은 세분화된 개인 액세스 토큰(`github_pat_`)도 잡고, Kakao 규칙은 `KakaoAK` 뒤에 16진수 32자 키가 이어질 때만 잡는다. 심볼릭 링크는 따라가지 않아 출력 밖의 경로와 링크 순환을 검사하지 않고, 검사할 디렉터리 자체가 링크이면 거부한다. 인자가 하나가 아니거나 번들 파일(`.js`, `.cjs`, `.mjs`, `.hbc`)이 없는 출력은 종료 코드 2로 거부한다. gitleaks의 오탐 예외는 [.gitleaks.toml](../.gitleaks.toml)에 규칙·파일·값을 모두 지정해 둔다(현재 RFC 6455 예시 nonce 1건).
+- GitHub 설정: 2026-12-07에 `gh api repos/gsmin02/Vamos --jq '.security_and_analysis'`로 확인한 결과는 다음과 같다. 변경하지 않았다.
+
+  ```json
+  {"dependabot_security_updates":{"status":"disabled"},"secret_scanning":{"status":"enabled"},"secret_scanning_non_provider_patterns":{"status":"disabled"},"secret_scanning_push_protection":{"status":"enabled"},"secret_scanning_validity_checks":{"status":"disabled"}}
+  ```
+
+- 다시 볼 조건: X-02(스크린샷 글자 인식)에서 `CLOVA_OCR_URL`을 자격 증명으로 다루면 서버 비밀 환경 변수명 규칙에 추가한다. 현재 서버 설정과 예시 파일에는 이 이름이 없다.
+- 검증: `origin/main`(`c9219b3`)까지의 173개 커밋에서 예외 1건 외에 발견이 없었다. 임시 저장소에 무작위 AWS 액세스 키 ID와 GitHub 토큰 형식의 가짜 값을 커밋하면 `github-pat`, `aws-access-token`으로 잡혀 종료 코드 1이 나왔다. 병합 커밋 검사는 임시 저장소에서 병합 커밋에만 가짜 키를 넣어 확인했다. 기본 명령은 종료 코드 0, `--log-opts="--all --diff-merges=first-parent"`는 1이었고, 병합하지 않은 브랜치의 일반 커밋도 1로 잡혔다. 같은 옵션으로 현재 저장소를 다시 검사해 예외 1건 외에 발견이 없었다. 번들 검사 스크립트는 단위 테스트(`app/scripts/check-bundle-secrets.test.js`)로 정상 번들 통과, 규칙별 실패, UTF-16LE 짝수·홀수 오프셋, 프로젝트 `hermesc`로 컴파일한 ASCII·비ASCII 문자열, 키 없는 설명 문구 통과, 심볼릭 링크 차단, 인자와 번들 파일 검사를 확인한다.
 - 날짜: 2026-12-07
 
 ## 미결 항목
