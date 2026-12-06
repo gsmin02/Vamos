@@ -119,3 +119,11 @@ def list_shares(
     """status는 여러 번 줄 수 있다. 없으면 DISCARDED를 뺀 전체다(api.md 7.11)."""
     shares = share_service.list_shares(db, trip_id, user_id, statuses)
     return ShareList(shares=[share_fields(share, nickname) for share, nickname in shares])
+
+
+@router.post("/shares/{share_id}/discard")
+def discard_share(
+    share_id: UUID, user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]
+) -> Share:
+    share = share_service.discard_share(db, share_id, user_id)
+    return share_fields(share, share_repo.get_sharer_nickname(db, share))

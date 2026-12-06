@@ -99,6 +99,18 @@ def list_shares(
     return share_repo.list_shares(db, trip_id, statuses)
 
 
+def discard_share(db: Session, share_id: UUID, user_id: UUID) -> SharedItem:
+    """공유 항목을 버린다. 이미 버린 항목은 그대로 돌려준다(api.md 7.12, 8.1)."""
+    share = share_repo.get_share_for_update(db, share_id)
+    if share is None:
+        raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, share.trip_id, user_id)
+    if share.status != ShareStatus.DISCARDED:
+        share.status = ShareStatus.DISCARDED
+        db.commit()
+    return share
+
+
 def _validate_url(url: str | None) -> str | None:
     """앞뒤 공백을 지운 링크. http/https 절대 주소가 아니거나 2048자를 넘으면 400이다."""
     if url is None or not url.strip():

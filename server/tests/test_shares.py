@@ -668,3 +668,80 @@ def test_list_shares_requires_membership(
     assert _error(outsider) == (403, "NOT_A_MEMBER", None)
     assert _error(missing) == (404, "NOT_FOUND", None)
     assert _error(anonymous) == (401, "UNAUTHORIZED", None)
+
+
+def _discard(client: TestClient, share_id: str, headers: dict[str, str]) -> httpx2.Response:
+    return client.post(f"/v1/shares/{share_id}/discard", headers=headers)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ShareStatus.RECEIVED, ShareStatus.NEEDS_CONFIRMATION, ShareStatus.NEEDS_INPUT],
+)
+def test_discard_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    status: ShareStatus,
+) -> None:
+    saved = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()
+    _set_status(db_session, saved["share_id"], status)
+    member_headers = _add_member(client, db_session, trip_id)
+
+    response = _discard(client, saved["share_id"], member_headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "DISCARDED"
+    assert {key: value for key, value in body.items() if key not in ("status", "updated_at")} == {
+        key: value
+        for key, value in saved.items()
+        if key not in ("status", "updated_at", "duplicate")
+    }
+    assert datetime.fromisoformat(body["updated_at"]) > datetime.fromisoformat(saved["updated_at"])
+    assert _listed(client.get(f"/v1/trips/{trip_id}/shares", headers=auth_headers)) == []
+
+
+def test_discard_discarded_share_changes_nothing(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="○○커피").json()["share_id"]
+    first = _discard(client, share_id, auth_headers)
+
+    again = _discard(client, share_id, auth_headers)
+
+    assert again.status_code == 200
+    assert again.json() == first.json()
+
+
+def test_discarded_link_can_be_shared_again(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()["share_id"]
+    assert _discard(client, share_id, auth_headers).status_code == 200
+
+    again = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    assert again.status_code == 201
+    assert again.json()["share_id"] != share_id
+
+
+def test_discard_requires_membership(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="○○커피").json()["share_id"]
+    outsider_headers, _ = _register_device(client)
+
+    outsider = _discard(client, share_id, outsider_headers)
+    missing = _discard(client, str(uuid4()), auth_headers)
+    anonymous = _discard(client, share_id, {})
+    malformed = _discard(client, "not-a-uuid", auth_headers)
+
+    assert _error(outsider) == (403, "NOT_A_MEMBER", None)
+    assert _error(missing) == (404, "NOT_FOUND", None)
+    assert _error(anonymous) == (401, "UNAUTHORIZED", None)
+    assert _error(malformed) == (422, "INVALID_INPUT", "share_id")
+    share = db_session.get(SharedItem, UUID(share_id))
+    assert share is not None
+    assert share.status == ShareStatus.RECEIVED
