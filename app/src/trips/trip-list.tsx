@@ -85,7 +85,12 @@ export function TripList() {
               <Text style={styles.name} accessibilityRole="header">
                 {trip.name}
               </Text>
-              <Text style={styles.badge}>미확인 {trip.unresolved_count}</Text>
+              <Link
+                href={{ pathname: '/trips/[tripId]/unresolved', params: { tripId: trip.trip_id } }}
+                style={styles.badge}
+              >
+                미확인 {trip.unresolved_count}
+              </Link>
             </View>
             <Text style={styles.details}>{trip.region_name}</Text>
             {dates ? <Text style={styles.details}>{dates}</Text> : null}
