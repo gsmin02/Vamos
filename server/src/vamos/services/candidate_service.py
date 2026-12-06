@@ -4,9 +4,14 @@
 끝낸 뒤 장소를 검색하고, 결과는 공유 항목 행을 잠근 뒤 저장한다(D43과 같은 절차).
 """
 
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+from time import sleep
 from uuid import UUID
 
+from psycopg.errors import UniqueViolation
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import Category, PlaceSearchProvider, PlaceSuggestion, SearchRegion
@@ -23,6 +28,8 @@ from vamos.repositories.models import (
     ShareStatus,
     Trip,
 )
+
+_MAX_SAVE_RETRIES = 3
 
 
 @dataclass(frozen=True)
@@ -77,38 +84,81 @@ def _save(
     categories: list[Category],
     reason: str | None,
 ) -> ConfirmResult:
+    """결과를 저장한다. SQLite가 잠겨 있으면 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
+    retries = 0
+    while True:
+        try:
+            return _save_once(db, share_id, user_id, suggestion, categories, reason)
+        except OperationalError as error:
+            # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
+            db.rollback()
+            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
+                raise
+            sleep(0.01 * 2**retries)
+            retries += 1
+
+
+def _is_sqlite_busy(error: OperationalError) -> bool:
+    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
+    code = getattr(error.orig, "sqlite_errorcode", 0)
+    return (code & 0xFF) == sqlite3.SQLITE_BUSY
+
+
+def _save_once(
+    db: Session,
+    share_id: UUID,
+    user_id: UUID,
+    suggestion: PlaceSuggestion,
+    categories: list[Category],
+    reason: str | None,
+) -> ConfirmResult:
+    """공유 항목 행을 잠근 뒤 Place와 후보를 찾거나 만들고 공유 항목을 확정한다."""
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
     require_trip_member(db, share.trip_id, user_id)
+    trip_id = share.trip_id
     place = _find_or_add_place(db, suggestion)
-    candidate = Candidate(
-        trip_id=share.trip_id,
-        place_id=place.id,
-        added_by=user_id,
-        categories=list(categories),
-        reason=reason,
-        status=CandidateStatus.ACTIVE,
-    )
-    candidate_repo.add_candidate(db, candidate)
+    place_id = place.id
+    # 이 여행방에 같은 장소의 후보가 있으면 출처만 더하고 범주와 이유는 그대로 둔다.
+    existing = candidate_repo.find_candidate(db, trip_id, place_id)
+    if existing is not None:
+        candidate, merged = existing, True
+    else:
+        new_candidate = Candidate(
+            trip_id=trip_id,
+            place_id=place_id,
+            added_by=user_id,
+            categories=list(categories),
+            reason=reason,
+            status=CandidateStatus.ACTIVE,
+        )
+        candidate, created = _add_or_find(
+            db,
+            new_candidate,
+            candidate_repo.add_candidate,
+            lambda: candidate_repo.find_candidate(db, trip_id, place_id),
+        )
+        merged = not created
     candidate_id = candidate.id
     share.status = ShareStatus.CONFIRMED
     share.candidate_id = candidate_id
     share.fail_reason = None
     source_count = candidate_repo.count_confirmed_sources(db, candidate_id)
     db.commit()
-    return ConfirmResult(candidate_id, merged=False, source_count=source_count)
+    return ConfirmResult(candidate_id, merged=merged, source_count=source_count)
 
 
 def _find_or_add_place(db: Session, suggestion: PlaceSuggestion) -> Place:
     """같은 장소의 Place가 있으면 그 행을 쓴다(D45)."""
     provider = Provider(suggestion.provider)
-    place = candidate_repo.find_place(db, provider, suggestion.provider_place_id)
+    place_id = suggestion.provider_place_id
+    place = candidate_repo.find_place(db, provider, place_id)
     if place is not None:
         return place
-    place = Place(
+    new_place = Place(
         provider=provider,
-        provider_place_id=suggestion.provider_place_id,
+        provider_place_id=place_id,
         name=suggestion.name,
         address=suggestion.address,
         road_address=suggestion.road_address,
@@ -117,5 +167,38 @@ def _find_or_add_place(db: Session, suggestion: PlaceSuggestion) -> Place:
         category_group_code=suggestion.category_group_code,
         place_url=suggestion.place_url,
     )
-    candidate_repo.add_place(db, place)
-    return place
+    saved, _ = _add_or_find(
+        db,
+        new_place,
+        candidate_repo.add_place,
+        lambda: candidate_repo.find_place(db, provider, place_id),
+    )
+    return saved
+
+
+def _add_or_find[Row](
+    db: Session, row: Row, add: Callable[[Session, Row], None], find: Callable[[], Row | None]
+) -> tuple[Row, bool]:
+    """savepoint 안에서 행을 저장한다. 저장했으면 (row, True)다.
+
+    다른 요청이 같은 키의 행을 먼저 저장해 유니크 제약에 걸리면 savepoint만 되돌린다. 잠근 공유
+    항목은 그대로 두고, 먼저 저장된 행을 다시 찾아 (그 행, False)를 돌려준다(D45).
+    """
+    try:
+        with db.begin_nested():
+            add(db, row)
+    except IntegrityError as error:
+        if not _is_unique_violation(error):
+            raise
+        saved = find()
+        if saved is None:
+            raise
+        return saved, False
+    return row, True
+
+
+def _is_unique_violation(error: IntegrityError) -> bool:
+    original = error.orig
+    return isinstance(original, UniqueViolation) or (
+        getattr(original, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+    )

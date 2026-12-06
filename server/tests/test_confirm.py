@@ -1,6 +1,9 @@
 """장소 확정과 중복 통합(S-07) 테스트. 외부 호출은 fake 장소 검색으로 바꾼다."""
 
+import sqlite3
+import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -9,12 +12,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
 from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
 from vamos.api import shares
 from vamos.core.regions import REGIONS
+from vamos.repositories import candidate_repo, share_repo
 from vamos.repositories.models import (
     Candidate,
     CandidateStatus,
@@ -291,3 +296,199 @@ def test_confirm_requires_member(
     assert place_search.calls == []
     assert _stored(db_session, share_id).status == ShareStatus.NEEDS_CONFIRMATION
     assert _candidates(db_session) == []
+
+
+# 2. 같은 장소의 출처 병합과 동시 확정
+
+
+def test_same_place_from_two_members_merges_into_one_candidate(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+) -> None:
+    """TC-03. 두 사람이 같은 장소를 공유·확정하면 후보 1개, 출처 2개다.
+
+    병합할 때는 요청의 범주와 이유를 쓰지 않고 기존 후보의 값을 그대로 둔다(api.md 7.15).
+    """
+    member_headers, _ = _add_member(client, db_session, trip_id)
+    first = _resolved_share(client, trip_id, auth_headers)
+    second = _resolved_share(client, trip_id, member_headers)
+
+    created = _confirm(client, first, auth_headers, categories=["CAFE"], reason="바다 뷰")
+    merged = _confirm(
+        client, second, member_headers, categories=["FOOD", "SHOP"], reason="다른 이유"
+    )
+
+    assert created.status_code == 201
+    candidate_id = created.json()["candidate_id"]
+    assert merged.status_code == 200
+    assert merged.json() == {"candidate_id": candidate_id, "merged": True, "source_count": 2}
+    [candidate] = _candidates(db_session)
+    assert (candidate.categories, candidate.reason, candidate.added_by) == (
+        ["CAFE"],
+        "바다 뷰",
+        _host_id(db_session, trip_id),
+    )
+    for share_id in (first, second):
+        share = _stored(db_session, share_id)
+        assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, UUID(candidate_id))
+    assert _place_count(db_session) == 1
+
+
+@pytest.mark.parametrize("lookup", ["find_place", "find_candidate"])
+def test_unique_conflict_on_save_merges_into_saved_row(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    lookup: str,
+) -> None:
+    """다른 요청이 조회와 저장 사이에 같은 장소의 행을 먼저 저장해 유니크 제약에 걸린 경우."""
+    first = _resolved_share(client, trip_id, auth_headers)
+    second = _resolved_share(client, trip_id, auth_headers)
+    created = _confirm(client, first, auth_headers, categories=["CAFE"])
+    original = getattr(candidate_repo, lookup)
+    calls = 0
+
+    def miss_first_lookup(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else original(*args)
+
+    monkeypatch.setattr(candidate_repo, lookup, miss_first_lookup)
+
+    merged = _confirm(client, second, auth_headers, categories=["FOOD"])
+
+    assert calls == 2
+    assert merged.status_code == 200
+    candidate_id = created.json()["candidate_id"]
+    assert merged.json() == {"candidate_id": candidate_id, "merged": True, "source_count": 2}
+    [candidate] = _candidates(db_session)
+    assert candidate.categories == ["CAFE"]
+    assert _place_count(db_session) == 1
+    share = _stored(db_session, second)
+    assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, UUID(candidate_id))
+
+
+class BarrierPlaceSearch(RecordingPlaceSearch):
+    """두 요청이 모두 공유 항목을 읽고 검색에 들어온 뒤에 결과를 돌려준다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.barrier = threading.Barrier(2, timeout=10)
+
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        self.barrier.wait()
+        return super().search(query, region)
+
+
+def test_concurrent_confirms_of_same_place_keep_one_candidate(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+) -> None:
+    """서로 다른 공유 항목 두 개가 같은 장소를 동시에 확정한다.
+
+    두 요청이 모두 Place를 찾지 못한 뒤 저장하게 해 유니크 충돌을 낸다.
+    후보는 하나이고 출처는 둘이다.
+    """
+    member_headers, _ = _add_member(client, db_session, trip_id)
+    requests = [
+        (_resolved_share(client, trip_id, headers), headers)
+        for headers in (auth_headers, member_headers)
+    ]
+    provider = BarrierPlaceSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+    looked_up = threading.Barrier(2, timeout=10)
+    count_lock = threading.Lock()
+    insert_calls = 0
+    add_place = candidate_repo.add_place
+
+    def add_after_both_looked_up(db: Session, place: Place) -> None:
+        nonlocal insert_calls
+        with count_lock:
+            insert_calls += 1
+            first_attempt = insert_calls <= 2
+        if first_attempt:
+            looked_up.wait()
+        add_place(db, place)
+
+    monkeypatch.setattr(candidate_repo, "add_place", add_after_both_looked_up)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(
+            executor.map(lambda request: _confirm(client, *request, categories=["CAFE"]), requests)
+        )
+
+    by_status = {response.status_code: response.json() for response in responses}
+    assert sorted(by_status) == [200, 201]
+    candidate_id = by_status[201]["candidate_id"]
+    assert by_status[201] == {"candidate_id": candidate_id, "merged": False, "source_count": 1}
+    assert by_status[200] == {"candidate_id": candidate_id, "merged": True, "source_count": 2}
+    assert len(_candidates(db_session)) == 1
+    assert _place_count(db_session) == 1
+    for share_id, _ in requests:
+        share = _stored(db_session, share_id)
+        assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, UUID(candidate_id))
+
+
+def _sqlite_busy() -> OperationalError:
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    return OperationalError("SELECT", {}, error)
+
+
+@pytest.mark.parametrize(("busy_count", "status_code"), [(3, 201), (4, 500)])
+@pytest.mark.parametrize("target", ["lock", "insert"])
+def test_save_retries_when_sqlite_is_busy(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    target: str,
+    busy_count: int,
+    status_code: int,
+) -> None:
+    """D41과 같게 SQLITE_BUSY는 되돌린 뒤 공유 항목 잠금부터 최대 3회 다시 시도한다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    module, name = (
+        (share_repo, "get_share_for_update")
+        if target == "lock"
+        else (
+            candidate_repo,
+            "add_place",
+        )
+    )
+    original = getattr(module, name)
+    attempts = 0
+
+    def busy_then_call(*args: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= busy_count:
+            raise _sqlite_busy()
+        return original(*args)
+
+    monkeypatch.setattr(module, name, busy_then_call)
+
+    response = _confirm(client, share_id, auth_headers, categories=["CAFE"])
+
+    assert response.status_code == status_code
+    assert attempts == 4
+    confirmed = status_code == 201
+    share = _stored(db_session, share_id)
+    expected = ShareStatus.CONFIRMED if confirmed else ShareStatus.NEEDS_CONFIRMATION
+    assert share.status == expected
+    assert (len(_candidates(db_session)), _place_count(db_session)) == (
+        (1, 1) if confirmed else (0, 0)
+    )
