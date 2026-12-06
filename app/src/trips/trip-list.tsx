@@ -82,9 +82,19 @@ export function TripList() {
         return (
           <View style={styles.card}>
             <View style={styles.cardHeading}>
-              <Text style={styles.name} accessibilityRole="header">
-                {trip.name}
-              </Text>
+              {/* 주 영역은 후보 목록(S7)을 연다. 미확인 배지와 초대 공유는 이 링크 밖의 형제 링크라 누름이 겹치지 않는다. */}
+              <Link
+                href={{ pathname: '/trips/[tripId]', params: { tripId: trip.trip_id } }}
+                asChild
+              >
+                <Pressable style={styles.cardMain}>
+                  <Text style={styles.name} accessibilityRole="header">
+                    {trip.name}
+                  </Text>
+                  <Text style={styles.details}>{trip.region_name}</Text>
+                  {dates ? <Text style={styles.details}>{dates}</Text> : null}
+                </Pressable>
+              </Link>
               <Link
                 href={{ pathname: '/trips/[tripId]/unresolved', params: { tripId: trip.trip_id } }}
                 style={styles.badge}
@@ -92,8 +102,6 @@ export function TripList() {
                 미확인 {trip.unresolved_count}
               </Link>
             </View>
-            <Text style={styles.details}>{trip.region_name}</Text>
-            {dates ? <Text style={styles.details}>{dates}</Text> : null}
             {trip.my_role === 'HOST' ? (
               <Link
                 href={{ pathname: '/trips/[tripId]/invite', params: { tripId: trip.trip_id } }}
@@ -131,7 +139,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  name: { flex: 1, fontSize: 18, fontWeight: '700', color: '#182a40' },
+  cardMain: { flex: 1, gap: 8 },
+  name: { fontSize: 18, fontWeight: '700', color: '#182a40' },
   details: { fontSize: 14, color: '#475b72' },
   inviteLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
   inviteLabel: { color: '#1456ad', fontSize: 15, fontWeight: '600' },
