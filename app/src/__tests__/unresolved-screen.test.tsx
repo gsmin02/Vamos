@@ -1,4 +1,6 @@
+import { Stack } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
+import { Text } from 'react-native';
 
 import { discardShare, listShares, listTrips, resolveShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
@@ -44,9 +46,11 @@ const received: Share = {
 };
 
 const routes = {
+  _layout: () => <Stack />,
   index: HomeScreen,
   'shares/[shareId]': PlaceConfirmScreen,
   'trips/[tripId]/unresolved': UnresolvedScreen,
+  other: () => <Text>다른 화면</Text>,
 };
 
 beforeEach(() => {
@@ -140,4 +144,61 @@ it('버리기에 실패하면 항목을 남기고 다시 시도할 수 있다', 
   expect(screen.getByText('해운대 카페')).toBeOnTheScreen();
   await fireEvent.press(screen.getByRole('button', { name: '항목 버리기' }));
   expect(await screen.findByText('미확인 항목이 없어요.')).toBeOnTheScreen();
+});
+
+it('미확인 목록이 가려진 동안 버리기 응답을 반영하지 않고 복귀 시 다시 조회한다', async () => {
+  const response = Promise.withResolvers<Share>();
+  jest.mocked(discardShare).mockReturnValueOnce(response.promise);
+  jest
+    .mocked(listShares)
+    .mockResolvedValueOnce({ shares: [received] })
+    .mockResolvedValueOnce({ shares: [] });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/unresolved' });
+  await fireEvent.press(await screen.findByRole('button', { name: '해운대 카페 버리기' }));
+  await fireEvent.press(screen.getByRole('button', { name: '항목 버리기' }));
+  await testRouter.push('/other');
+
+  await act(() => response.resolve({ ...received, status: 'DISCARDED' }));
+  expect(screen).toHavePathname('/other');
+  expect(screen.getByText('해운대 카페', { includeHiddenElements: true })).toBeOnTheScreen();
+
+  await testRouter.back('/trips/trip-1/unresolved');
+  expect(await screen.findByText('미확인 항목이 없어요.')).toBeOnTheScreen();
+  expect(listShares).toHaveBeenCalledTimes(2);
+});
+
+it('같은 라우트에서 tripId가 바뀌면 이전 목록 오류를 무시한다', async () => {
+  const response = Promise.withResolvers<{ shares: Share[] }>();
+  jest
+    .mocked(listShares)
+    .mockReturnValueOnce(response.promise)
+    .mockResolvedValueOnce({
+      shares: [{ ...received, share_id: 'share-2', trip_id: 'trip-2', shared_text: '강릉 카페' }],
+    });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/unresolved' });
+  expect(screen.getByLabelText('미확인 항목 불러오는 중')).toBeOnTheScreen();
+  await testRouter.setParams({ tripId: 'trip-2' });
+
+  expect(await screen.findByText('강릉 카페')).toBeOnTheScreen();
+  await act(() => response.reject(new ApiError('NETWORK_ERROR', 'offline', null)));
+  expect(screen).toHavePathname('/trips/trip-2/unresolved');
+  expect(screen.getByText('강릉 카페')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('목록을 닫은 뒤 늦게 도착한 조회가 다른 여행방 목록을 바꾸지 않는다', async () => {
+  const response = Promise.withResolvers<{ shares: Share[] }>();
+  jest
+    .mocked(listShares)
+    .mockReturnValueOnce(response.promise)
+    .mockResolvedValueOnce({ shares: [] });
+  await renderRouter(routes);
+  await testRouter.push('/trips/trip-1/unresolved');
+  await testRouter.back('/');
+  await testRouter.push('/trips/trip-2/unresolved');
+  await act(() => response.resolve({ shares: [received] }));
+
+  expect(screen).toHavePathname('/trips/trip-2/unresolved');
+  expect(await screen.findByText('미확인 항목이 없어요.')).toBeOnTheScreen();
+  expect(screen.queryByText('해운대 카페')).toBeNull();
 });

@@ -1,6 +1,6 @@
 // 장소 확인(S6)과 미확인 목록에 보여 주는 값 목록(api.md 4장)의 한국어 이름.
 
-import type { Category, Clue, ShareStatus, SourceType } from '@/api/types';
+import type { Category, Clue, FailReason, ShareStatus, SourceType } from '@/api/types';
 
 /** 범주 이름. 표시 순서도 이 순서다(api.md 4장). */
 export const CATEGORY_LABELS: Record<Category, string> = {
@@ -31,6 +31,14 @@ export const UNRESOLVED_STATUS_LABELS = {
   NEEDS_CONFIRMATION: '장소 선택 전',
   NEEDS_INPUT: '장소를 찾지 못함',
 } satisfies Partial<Record<ShareStatus, string>>;
+
+/** 해석이 NEEDS_INPUT으로 끝난 이유(api.md 4장). */
+export const FAIL_REASON_LABELS: Record<FailReason, string> = {
+  METADATA_UNAVAILABLE: '링크 내용을 읽지 못했어요.',
+  NO_CLUE: '장소 단서를 찾지 못했어요.',
+  NO_RESULT: '검색 결과가 없어요.',
+  EXTERNAL_TIMEOUT: '장소 검색이 제때 끝나지 않았어요.',
+};
 
 /** 단서 하나를 "○○커피 · 해운대점 · 부산"처럼 잇는다. 없는 값은 뺀다. */
 export function clueText(clue: Clue): string {

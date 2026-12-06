@@ -16,19 +16,20 @@ function defaultCategories(hint: Category[]): Category[] {
 
 type ConfirmFormProps = {
   categoryHint: Category[];
+  disabled: boolean;
   saving: boolean;
   error: string | null;
   onSubmit: (categories: Category[], reason: string | null) => void;
 };
 
 /** 고른 장소의 범주(1~3개)와 추천 이유(0~200자)를 정해 저장한다. 장소를 바꾸면 key로 새로 만든다. */
-export function ConfirmForm({ categoryHint, saving, error, onSubmit }: ConfirmFormProps) {
+export function ConfirmForm({ categoryHint, disabled, saving, error, onSubmit }: ConfirmFormProps) {
   const [categories, setCategories] = useState(() => defaultCategories(categoryHint));
   const [reasonText, setReasonText] = useState('');
 
   const reason = checkReason(reasonText);
   const categoryError = categories.length === 0 ? '범주는 1~3개를 골라 주세요.' : null;
-  const canSave = !saving && categoryError === null && !('error' in reason);
+  const canSave = !disabled && categoryError === null && !('error' in reason);
 
   function toggle(category: Category) {
     // 고른 순서를 지킨다. 첫 범주가 확정 목록의 묶음이 된다(D17).
@@ -45,16 +46,20 @@ export function ConfirmForm({ categoryHint, saving, error, onSubmit }: ConfirmFo
       <View style={styles.chips}>
         {CATEGORIES.map((category) => {
           const checked = categories.includes(category);
-          const disabled = saving || (!checked && categories.length >= CATEGORY_MAX);
+          const chipDisabled = disabled || (!checked && categories.length >= CATEGORY_MAX);
           return (
             <Pressable
               key={category}
               accessibilityRole="checkbox"
               accessibilityLabel={CATEGORY_LABELS[category]}
-              accessibilityState={{ checked, disabled }}
-              disabled={disabled}
+              accessibilityState={{ checked, disabled: chipDisabled }}
+              disabled={chipDisabled}
               onPress={() => toggle(category)}
-              style={[styles.chip, checked && styles.chipChecked, disabled && styles.chipDisabled]}
+              style={[
+                styles.chip,
+                checked && styles.chipChecked,
+                chipDisabled && styles.chipDisabled,
+              ]}
             >
               <Text style={[styles.chipLabel, checked && styles.chipLabelChecked]}>
                 {CATEGORY_LABELS[category]}
@@ -70,7 +75,7 @@ export function ConfirmForm({ categoryHint, saving, error, onSubmit }: ConfirmFo
         accessibilityLabel="추천 이유"
         value={reasonText}
         onChangeText={setReasonText}
-        editable={!saving}
+        editable={!disabled}
         multiline
         style={styles.input}
       />

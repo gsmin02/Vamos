@@ -1,5 +1,5 @@
-import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -16,7 +16,7 @@ import { errorGuidance } from '@/api/error-guidance';
 import type { Category, ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 
 import { ConfirmForm } from './confirm-form';
-import { CATEGORY_LABELS, SOURCE_LABELS, clueText } from './labels';
+import { CATEGORY_LABELS, FAIL_REASON_LABELS, SOURCE_LABELS, clueText } from './labels';
 import { useLatestRequest } from './latest-request';
 import { checkQuery } from './text';
 
@@ -37,6 +37,8 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const begin = useLatestRequest();
+  const resolving = phase.kind === 'resolving';
+  const busy = searching || saving;
 
   const showResult = useCallback((result: ResolveResult) => {
     setPhase({ kind: 'result', result });
@@ -57,9 +59,17 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }, [begin, shareId, showResult]);
 
-  useEffect(startResolve, [startResolve]);
+  useFocusEffect(
+    useCallback(() => {
+      // 포커스를 잃어 무시한 응답이 버튼을 계속 잠그지 않게 한다.
+      setSearching(false);
+      setSaving(false);
+      if (resolving) startResolve();
+    }, [resolving, startResolve]),
+  );
 
   function search() {
+    if (busy) return;
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
@@ -89,6 +99,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     categories: Category[],
     reason: string | null,
   ) {
+    if (busy) return;
     setSaving(true);
     setSaveError(null);
     const isCurrent = begin();
@@ -112,8 +123,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }
 
-  /** 나중에: 아무것도 바꾸지 않고 나간다. 항목은 확정 전 상태로 미확인 목록에 남는다(D18). */
-  function later() {
+  function leave() {
     if (router.canGoBack()) router.back();
     else router.replace('/');
   }
@@ -123,6 +133,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       <View style={styles.progress}>
         <ActivityIndicator accessibilityLabel="장소를 찾는 중" />
         <Text style={styles.text}>장소를 찾고 있어요.</Text>
+        <Button title="나중에" onPress={leave} />
       </View>
     );
   }
@@ -133,14 +144,8 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         <Text style={styles.error} accessibilityRole="alert">
           {phase.message}
         </Text>
-        <Button
-          title="다시 시도"
-          onPress={() => {
-            setPhase({ kind: 'resolving' });
-            startResolve();
-          }}
-        />
-        <Button title="나중에" onPress={later} />
+        <Button title="다시 시도" onPress={() => setPhase({ kind: 'resolving' })} />
+        <Button title="나중에" onPress={leave} />
       </View>
     );
   }
@@ -153,57 +158,57 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
           {confirmed.merged ? '이미 후보에 있어요. 출처를 추가했어요' : '후보에 저장했어요'}
         </Text>
         <Text style={styles.text}>출처 {confirmed.source_count}개</Text>
-        <Button
-          title="후보 보기"
-          onPress={() =>
-            router.push({
-              pathname: '/candidates/[candidateId]',
-              params: { candidateId: confirmed.candidate_id },
-            })
-          }
-        />
+        <Button title="완료" onPress={leave} />
       </View>
     );
   }
 
   const { result } = phase;
-  const busy = searching || saving;
   const selected = result.suggestions.find((place) => place.provider_place_id === selectedId);
   const foundQuery = result.query;
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      {result.suggestions.length > 0 ? (
+      {result.status === 'NEEDS_CONFIRMATION' ? (
         <Text style={styles.title} accessibilityRole="header">
           {SOURCE_LABELS[result.source_type]}에서 찾았어요
         </Text>
       ) : (
-        <Text style={styles.title} accessibilityRole="header">
-          장소를 찾지 못했어요
-        </Text>
+        <View>
+          <Text style={styles.title} accessibilityRole="header">
+            장소를 찾지 못했어요
+          </Text>
+          {result.fail_reason ? (
+            <Text style={styles.text}>{FAIL_REASON_LABELS[result.fail_reason]}</Text>
+          ) : null}
+          <Text style={styles.text}>장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.</Text>
+        </View>
       )}
       <Text style={styles.text}>
         {result.clues.length > 0
           ? `단서: ${result.clues.map(clueText).join(', ')}`
           : '찾은 단서가 없어요.'}
       </Text>
-      <View accessibilityRole="radiogroup" style={styles.list}>
-        {result.suggestions.slice(0, 5).map((suggestion) => (
-          <SuggestionRow
-            key={suggestion.provider_place_id}
-            suggestion={suggestion}
-            checked={suggestion.provider_place_id === selectedId}
-            disabled={busy}
-            onPress={() => {
-              setSelectedId(suggestion.provider_place_id);
-              setSaveError(null);
-            }}
-          />
-        ))}
-      </View>
+      {result.suggestions.length > 0 ? (
+        <View accessibilityRole="radiogroup" style={styles.list}>
+          {result.suggestions.slice(0, 5).map((suggestion) => (
+            <SuggestionRow
+              key={suggestion.provider_place_id}
+              suggestion={suggestion}
+              checked={suggestion.provider_place_id === selectedId}
+              disabled={busy}
+              onPress={() => {
+                setSelectedId(suggestion.provider_place_id);
+                setSaveError(null);
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
       {selected && foundQuery !== null ? (
         <ConfirmForm
           key={selected.provider_place_id}
           categoryHint={selected.category_hint}
+          disabled={busy}
           saving={saving}
           error={saveError}
           onSubmit={(categories, reason) => confirm(selected, foundQuery, categories, reason)}
@@ -228,7 +233,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         ) : null}
         <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
       </View>
-      <Button title="나중에" onPress={later} />
+      <Button title="나중에" disabled={saving} onPress={leave} />
     </ScrollView>
   );
 }

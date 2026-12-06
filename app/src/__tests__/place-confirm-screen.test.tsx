@@ -1,3 +1,4 @@
+import { Stack } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
@@ -46,9 +47,9 @@ const created: ConfirmShareResult = { candidate_id: 'candidate-1', merged: false
 async function openPlaceConfirm(shareId = 'share-1') {
   await renderRouter(
     {
+      _layout: () => <Stack />,
       index: () => <Text>목록</Text>,
       'shares/[shareId]': PlaceConfirmScreen,
-      'candidates/[candidateId]': () => <Text>후보 상세</Text>,
     },
     { initialUrl: '/' },
   );
@@ -113,6 +114,7 @@ describe('S6 장소 확인: 해석 결과', () => {
     await openPlaceConfirm();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
+    expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
     await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
     expect(await screen.findByText('○○커피 1점')).toBeOnTheScreen();
     expect(resolveShare).toHaveBeenCalledTimes(2);
@@ -214,8 +216,8 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
     });
     expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
     expect(screen.getByText('출처 1개')).toBeOnTheScreen();
-    await fireEvent.press(screen.getByRole('button', { name: '후보 보기' }));
-    expect(screen).toHavePathname('/candidates/candidate-1');
+    await fireEvent.press(screen.getByRole('button', { name: '완료' }));
+    expect(screen).toHavePathname('/');
   });
 
   it('범주는 고른 순서대로 1~3개이고, 추천 이유는 앞뒤 공백을 지워 보낸다', async () => {
@@ -296,8 +298,8 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
 
     expect(await screen.findByText('이미 후보에 있어요. 출처를 추가했어요')).toBeOnTheScreen();
     expect(screen.getByText('출처 2개')).toBeOnTheScreen();
-    await fireEvent.press(screen.getByRole('button', { name: '후보 보기' }));
-    expect(screen).toHavePathname('/candidates/candidate-7');
+    await fireEvent.press(screen.getByRole('button', { name: '완료' }));
+    expect(screen).toHavePathname('/');
   });
 
   it('저장하는 동안 다시 누르거나 장소·검색어를 바꿀 수 없다', async () => {
@@ -325,5 +327,112 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
 
     expect(await screen.findByRole('radio', { name: '○○커피 1점' })).not.toBeChecked();
     expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+  });
+});
+
+describe('S6 장소 확인: 실패 안내와 화면 전환', () => {
+  it.each([
+    ['METADATA_UNAVAILABLE', '링크 내용을 읽지 못했어요.'],
+    ['NO_CLUE', '장소 단서를 찾지 못했어요.'],
+    ['NO_RESULT', '검색 결과가 없어요.'],
+    ['EXTERNAL_TIMEOUT', '장소 검색이 제때 끝나지 않았어요.'],
+  ] as const)('NEEDS_INPUT의 %s 사유와 다음 행동을 보여 준다', async (fail_reason, label) => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(
+        resolved({ status: 'NEEDS_INPUT', query: null, suggestions: [], fail_reason }),
+      );
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved());
+    await openPlaceConfirm();
+
+    expect(await screen.findByText(label)).toBeOnTheScreen();
+    expect(screen.getByText(/장소 이름으로 다시 검색하거나 나중에/)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
+    await fireEvent.changeText(screen.getByLabelText('검색어'), '해운대 카페');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+    expect(searchShare).toHaveBeenCalledWith('share-1', { query: '해운대 카페' });
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+  });
+
+  it('검색 중 저장을 잠그고 서버 오류가 나면 다시 검색하거나 나갈 수 있다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(searchShare)
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce(resolved());
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+    expect(screen.getByRole('button', { name: '이 장소로 저장' })).toBeDisabled();
+    expect(confirmShare).not.toHaveBeenCalled();
+    await act(() => response.reject(new ApiError('EXTERNAL_UNAVAILABLE', 'timeout', 503)));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/지금은 장소를 찾을 수 없어요/);
+    expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+    expect(searchShare).toHaveBeenCalledTimes(2);
+  });
+
+  it('가려진 화면의 검색 응답은 복귀 후에도 표시하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest.mocked(searchShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: '다시 검색' }));
+    await testRouter.push('/shares/share-2');
+    await act(() =>
+      response.resolve(resolved({ query: '늦은 검색 결과', suggestions: [suggestion('9')] })),
+    );
+
+    expect(screen).toHavePathname('/shares/share-2');
+    await testRouter.back('/shares/share-1');
+    expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.queryByText('○○커피 9점')).toBeNull();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+  });
+
+  it('저장 실패 시 다시 검색하거나 나중에 확인할 수 있다', async () => {
+    jest.mocked(confirmShare).mockRejectedValueOnce(new ApiError('PLACE_NOT_FOUND', 'gone', 422));
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/다시 검색해 주세요/);
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '나중에' }));
+    expect(screen).toHavePathname('/');
+  });
+
+  it('같은 라우트에서 shareId가 바뀌면 이전 저장 응답을 무시한다', async () => {
+    const response = Promise.withResolvers<ConfirmShareResult>();
+    jest.mocked(confirmShare).mockReturnValueOnce(response.promise);
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockResolvedValueOnce(
+        resolved({ share_id: 'share-2', query: '센텀 카페', suggestions: [suggestion('7')] }),
+      );
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    await testRouter.setParams({ shareId: 'share-2' });
+
+    expect(await screen.findByText('○○커피 7점')).toBeOnTheScreen();
+    await act(() => response.resolve(created));
+    expect(screen).toHavePathname('/shares/share-2');
+    expect(screen.queryByText('후보에 저장했어요')).toBeNull();
+    expect(screen.getByLabelText('검색어')).toHaveDisplayValue('센텀 카페');
+  });
+
+  it('해석 중 나중에를 누른 뒤 이전 응답이 새 화면을 덮어쓰지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest.mocked(resolveShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await fireEvent.press(screen.getByRole('button', { name: '나중에' }));
+    await testRouter.push('/shares/share-2');
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+
+    expect(screen).toHavePathname('/shares/share-2');
+    expect(await screen.findByText('○○커피 1점')).toBeOnTheScreen();
+    expect(screen.queryByText('○○커피 9점')).toBeNull();
   });
 });
