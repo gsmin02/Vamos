@@ -3,12 +3,24 @@ import { useCallback, useRef, useState } from 'react';
 import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { joinTrip } from '@/api/endpoints';
-import { errorGuidance } from '@/api/error-guidance';
+import { errorGuidance, INVITE_EXPIRED_GUIDANCE } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Trip } from '@/api/types';
 import { trimTripText } from '@/trips/create-trip-validation';
 
 import { NICKNAME_RULE, validateNickname } from './nickname';
+
+export function ExpiredInvite() {
+  const router = useRouter();
+  return (
+    <View style={styles.screen}>
+      <Text accessibilityRole="alert" style={styles.title}>
+        {INVITE_EXPIRED_GUIDANCE}
+      </Text>
+      <Button onPress={() => router.replace('/')} title="처음 화면으로" />
+    </View>
+  );
+}
 
 /** S1 닉네임 입력. 초대 토큰으로 여행방에 참여한다(FR-014, US-03). */
 export function JoinForm({
@@ -19,11 +31,10 @@ export function JoinForm({
   /** 새로 참여했거나(201) 이미 멤버여서(200) 여행방을 받으면 부른다. */
   onJoined: (trip: Trip) => void;
 }) {
-  const router = useRouter();
   const [nickname, setNickname] = useState('');
   const [nicknameError, setNicknameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expired, setExpired] = useState<string | null>(null);
+  const [expired, setExpired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
   /** 화면을 떠날 때마다 1씩 올린다. 요청을 보낼 때의 값과 다르면 그 요청의 응답은 버린다. */
@@ -72,7 +83,7 @@ export function JoinForm({
       setError(errorGuidance(error));
     } else if (error.code === 'INVITE_EXPIRED') {
       // 만료·재발급·없는 토큰(TC-20). 같은 링크로는 참여할 수 없으므로 입력란을 닫는다.
-      setExpired(errorGuidance(error));
+      setExpired(true);
     } else if (error.code === 'NICKNAME_TAKEN') {
       setNicknameError(errorGuidance(error));
     } else if (error.code === 'INVALID_INPUT' && error.field === 'nickname') {
@@ -83,16 +94,7 @@ export function JoinForm({
     }
   }
 
-  if (expired) {
-    return (
-      <View style={styles.screen}>
-        <Text accessibilityRole="alert" style={styles.title}>
-          {expired}
-        </Text>
-        <Button onPress={() => router.replace('/')} title="처음 화면으로" />
-      </View>
-    );
-  }
+  if (expired) return <ExpiredInvite />;
 
   return (
     <View style={styles.screen}>

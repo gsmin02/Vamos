@@ -144,14 +144,32 @@ describe('초대 딥링크', () => {
     },
   );
 
-  it('토큰의 특수 문자는 인코딩해 참여 경로 밖으로 새지 않게 한다', async () => {
-    const requests = fakeFetch(BASE_URL);
-    await openInvite('/join/a%2Fb%3Fc');
+  it('퍼센트 인코딩된 URL-safe 문자는 한 번 디코딩해 참여를 요청한다', async () => {
+    const encodedToken = 'invite%2Dtoken%5F';
+    const join = 'POST /v1/invites/invite-token_/join';
+    const requests = fakeFetch(BASE_URL, { [join]: [jsonResponse(201, trip)] });
+    await openDeepLink(`vamos://join/${encodedToken}`);
 
     await submitNickname('지우');
 
-    expect(requestLines(requests)).toEqual(['POST /v1/invites/a%2Fb%3Fc/join']);
+    expect(requestLines(requests)).toEqual([join]);
   });
+
+  it.each(['a%2Fb%3Fc', 'invite-token%20', 'a%252Fb', 'invite%252Dtoken'])(
+    '발급 형식에 맞지 않는 토큰은 참여 요청 없이 만료로 안내한다 (%s)',
+    async (token) => {
+      const requests = fakeFetch(BASE_URL);
+      await openDeepLink(`vamos://join/${token}`);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /^만료된 초대예요\. 방장에게 새 초대 링크를 요청해 주세요\.$/,
+      );
+      expect(screen.queryByLabelText('닉네임')).toBeNull();
+      expect(requests).toHaveLength(0);
+      await fireEvent.press(screen.getByRole('button', { name: '처음 화면으로' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
 
   it('서버에 연결하지 못하면 안내하고 다시 참여할 수 있게 한다', async () => {
     const requests = fakeFetch(BASE_URL, {
