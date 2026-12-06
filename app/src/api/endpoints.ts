@@ -93,8 +93,15 @@ export function joinTrip(inviteToken: string, body: JoinTripRequest): Promise<Tr
 // 공유 항목
 
 /** 공유 항목 저장. 외부 호출 없이 저장만 한다 — POST /v1/trips/{trip_id}/shares */
-export function createShare(tripId: string, body: CreateShareRequest): Promise<CreatedShare> {
-  return authorized<CreatedShare>('POST', path`/v1/trips/${tripId}/shares`, { json: body });
+export function createShare(
+  tripId: string,
+  body: CreateShareRequest,
+  validateBody?: RequestOptions['validateBody'],
+): Promise<CreatedShare> {
+  return authorized<CreatedShare>('POST', path`/v1/trips/${tripId}/shares`, {
+    json: body,
+    validateBody,
+  });
 }
 
 /** 공유 항목 목록(최근 생성순). status가 없으면 DISCARDED를 뺀 전체 — GET /v1/trips/{trip_id}/shares */

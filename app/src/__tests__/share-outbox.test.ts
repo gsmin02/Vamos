@@ -5,7 +5,7 @@ import { getDeviceToken } from '@/auth/device-token';
 import {
   addToOutbox,
   flushOutbox,
-  listOutbox,
+  readOutbox,
   startOutboxSync,
   type SendResult,
 } from '@/share/outbox';
@@ -26,7 +26,9 @@ jest.mock('expo-network', () => ({
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
 
-const SHARES = 'POST /v1/trips/trip-1/shares';
+const TRIP_ID = '00000000-0000-4000-8000-000000000001';
+const SHARE_ID = '00000000-0000-4000-8000-000000000002';
+const SHARES = `POST /v1/trips/${TRIP_ID}/shares`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 beforeAll(async () => {
@@ -38,6 +40,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  new File(Paths.document, 'vamos.share-outbox.tmp.json').delete();
+  new File(Paths.document, 'vamos.share-outbox.backup.json').delete();
   new File(Paths.document, 'vamos.share-outbox.json').writeSync('[]');
 });
 
@@ -48,8 +52,8 @@ afterEach(() => {
 
 function share(overrides: Record<string, unknown> = {}) {
   return {
-    share_id: 'share-1',
-    trip_id: 'trip-1',
+    share_id: SHARE_ID,
+    trip_id: TRIP_ID,
     status: 'RECEIVED',
     source_type: 'INSTAGRAM',
     source_url: 'https://www.instagram.com/p/XXXXXXXX/',
@@ -58,7 +62,7 @@ function share(overrides: Record<string, unknown> = {}) {
     clues: [],
     fail_reason: null,
     candidate_id: null,
-    shared_by: { user_id: 'user-1', nickname: '서윤' },
+    shared_by: { user_id: '00000000-0000-4000-8000-000000000006', nickname: '서윤' },
     created_at: '2026-12-06T10:00:00Z',
     updated_at: '2026-12-06T10:00:00Z',
     duplicate: false,
@@ -91,10 +95,10 @@ describe('공유 저장 임시 보관함', () => {
   it('보내기 전에 기기에 보관하고, 서버가 저장하면 보관함에서 뺀다', async () => {
     const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
 
-    const item = addToOutbox('trip-1', { url: 'https://www.instagram.com/p/XXXXXXXX/' });
+    const item = addToOutbox(TRIP_ID, { url: 'https://www.instagram.com/p/XXXXXXXX/' });
 
     expect(item.client_request_id).toMatch(UUID);
-    expect(listOutbox()).toEqual([item]);
+    expect(readOutbox().items).toEqual([item]);
     expect(requests).toHaveLength(0);
 
     const results = await flushOutbox();
@@ -107,26 +111,26 @@ describe('공유 저장 임시 보관함', () => {
         text: null,
       },
     ]);
-    expect(listOutbox()).toEqual([]);
+    expect(readOutbox().items).toEqual([]);
   });
 
   it('서버에 닿지 못하면 보관함에 남고, 앱을 다시 켜도 남아 있다가 같은 요청 ID로 저장된다', async () => {
     fakeFetch(BASE_URL, { [SHARES]: [new TypeError('Network request failed')] });
-    const item = addToOutbox('trip-1', { text: '○○커피 해운대점' });
+    const item = addToOutbox(TRIP_ID, { text: '○○커피 해운대점' });
 
     const [result] = await flushOutbox();
     expect(result).toMatchObject({ outcome: 'kept', item });
 
     const restarted = restartApp();
-    expect(restarted.listOutbox).not.toBe(listOutbox);
-    expect(restarted.listOutbox()).toEqual([item]);
+    expect(restarted.readOutbox).not.toBe(readOutbox);
+    expect(restarted.readOutbox().items).toEqual([item]);
 
     const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
     await expect(restarted.flushOutbox()).resolves.toMatchObject([{ outcome: 'saved' }]);
     expect(sentBodies(requests)).toEqual([
       { client_request_id: item.client_request_id, url: null, text: '○○커피 해운대점' },
     ]);
-    expect(restarted.listOutbox()).toEqual([]);
+    expect(restarted.readOutbox().items).toEqual([]);
   });
 
   it('응답을 잃은 요청을 네트워크가 돌아오면 같은 client_request_id로 다시 보낸다 (D22)', async () => {
@@ -134,34 +138,40 @@ describe('공유 저장 임시 보관함', () => {
     const requests = fakeFetch(BASE_URL, {
       [SHARES]: [new TypeError('Network request failed'), jsonResponse(200, share())],
     });
-    const item = addToOutbox('trip-1', { url: 'https://www.instagram.com/p/XXXXXXXX/' });
-    const received: SendResult[][] = [];
+    const item = addToOutbox(TRIP_ID, { url: 'https://www.instagram.com/p/XXXXXXXX/' });
+    const received: SendResult[] = [];
 
-    const stop = startOutboxSync((results) => received.push(results));
+    const sync = startOutboxSync(
+      (result) => received.push(result),
+      () => undefined,
+    );
     await waitFor(() => expect(received).toHaveLength(1));
-    expect(received[0]).toMatchObject([{ outcome: 'kept', item }]);
-    expect(listOutbox()).toEqual([item]);
+    expect(received[0]).toMatchObject({ outcome: 'kept', item });
+    expect(readOutbox().items).toEqual([item]);
 
     networkReconnected();
     await waitFor(() => expect(received).toHaveLength(2));
-    stop();
+    sync.stop();
 
-    expect(received[1]).toMatchObject([{ outcome: 'saved', item, share: share() }]);
+    expect(received[1]).toMatchObject({ outcome: 'saved', item, share: share() });
     const [first, retried] = sentBodies(requests) as { client_request_id: string }[];
     expect(retried).toEqual(first);
     expect(retried.client_request_id).toBe(item.client_request_id);
-    expect(listOutbox()).toEqual([]);
+    expect(readOutbox().items).toEqual([]);
   });
 
   it('연결이 끊겼다는 알림에는 보내지 않고, 감시를 멈춘 뒤에는 연결돼도 보내지 않는다', async () => {
     const requests = fakeFetch(BASE_URL, {});
-    const stop = startOutboxSync(() => undefined);
+    const sync = startOutboxSync(
+      () => undefined,
+      () => undefined,
+    );
     await flushOutbox();
 
     mockNetworkListeners.forEach((listener) => listener({ isConnected: false }));
-    stop();
+    sync.stop();
     networkReconnected();
-    addToOutbox('trip-1', { text: '○○커피' });
+    addToOutbox(TRIP_ID, { text: '○○커피' });
     await flushOutbox();
 
     // 마지막 flushOutbox() 한 번만 요청을 보냈다.
@@ -174,13 +184,65 @@ describe('공유 저장 임시 보관함', () => {
         jsonResponse(500, { error: { code: 'INTERNAL_ERROR', message: '오류', field: null } }),
       ],
     });
-    const item = addToOutbox('trip-1', { text: '○○커피' });
+    const item = addToOutbox(TRIP_ID, { text: '○○커피' });
 
     await expect(flushOutbox()).resolves.toMatchObject([{ outcome: 'kept', item }]);
-    expect(listOutbox()).toEqual([item]);
+    expect(readOutbox().items).toEqual([item]);
   });
 
-  it('서버가 거절한 요청(INVALID_URL)은 보관함에서 빼고 오류를 알린다', async () => {
+  it.each([
+    [200, {}],
+    [201, {}],
+    [202, share()],
+    [201, share({ share_id: 'wrong-id' })],
+    [200, share({ status: 'CONFIRMED', candidate_id: null })],
+    [201, share({ status: 'CONFIRMED', candidate_id: undefined })],
+    [503, { error: { code: 'NOT_FOUND', message: '오류', field: null } }],
+  ])('계약 밖의 HTTP %i 응답은 같은 요청 ID로 재시도한다', async (status, body) => {
+    const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(status, body)] });
+    const item = addToOutbox(TRIP_ID, { text: '○○커피' });
+
+    await expect(flushOutbox()).resolves.toMatchObject([{ outcome: 'kept', item }]);
+    const restarted = restartApp();
+    const retried = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(200, share())] });
+    await expect(restarted.flushOutbox()).resolves.toMatchObject([{ outcome: 'saved', item }]);
+    expect(sentBodies([...requests, ...retried])).toEqual([
+      { client_request_id: item.client_request_id, url: null, text: '○○커피' },
+      { client_request_id: item.client_request_id, url: null, text: '○○커피' },
+    ]);
+  });
+
+  it('보관함 쓰기 도중 파일이 잘려도 다시 실행하면 마지막 정상 요청을 보낸다', async () => {
+    const first = addToOutbox(TRIP_ID, { text: '먼저 넣은 장소' });
+    const write = File.prototype.writeSync;
+    const failedWrite = jest.spyOn(File.prototype, 'writeSync').mockImplementation(function (
+      this: File,
+    ) {
+      write.call(this, '[');
+      throw new Error('disk full');
+    });
+    expect(() => addToOutbox(TRIP_ID, { text: '새 장소' })).toThrow();
+    failedWrite.mockRestore();
+
+    const restarted = restartApp();
+    const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
+    await expect(restarted.flushOutbox()).resolves.toMatchObject([
+      { outcome: 'saved', item: first },
+    ]);
+    expect(sentBodies(requests)).toEqual([
+      { client_request_id: first.client_request_id, url: null, text: '먼저 넣은 장소' },
+    ]);
+  });
+
+  it('마지막 스냅샷이 손상되면 직전 정상본의 UUID를 복구한다', () => {
+    const first = addToOutbox(TRIP_ID, { text: '먼저 넣은 장소' });
+    addToOutbox(TRIP_ID, { text: '다음 장소' });
+    new File(Paths.document, 'vamos.share-outbox.json').writeSync('{');
+
+    expect(restartApp().readOutbox()).toEqual({ items: [first], issue: 'damaged' });
+  });
+
+  it('서버가 거절한 요청(INVALID_URL)은 재시작 후에도 수정 대기에 보관하고 전송하지 않는다', async () => {
     fakeFetch(BASE_URL, {
       [SHARES]: [
         jsonResponse(400, {
@@ -188,17 +250,21 @@ describe('공유 저장 임시 보관함', () => {
         }),
       ],
     });
-    const item = addToOutbox('trip-1', { url: 'hello' });
+    const item = addToOutbox(TRIP_ID, { url: 'hello' });
 
     const [result] = await flushOutbox();
 
     expect(result).toMatchObject({ outcome: 'rejected', item, error: { code: 'INVALID_URL' } });
-    expect(listOutbox()).toEqual([]);
+    const restarted = restartApp();
+    expect(restarted.readOutbox().items).toEqual([{ ...item, rejection: 'INVALID_URL' }]);
+    const requests = fakeFetch(BASE_URL);
+    await expect(restarted.flushOutbox()).resolves.toEqual([]);
+    expect(requests).toHaveLength(0);
   });
 
   it('동시에 보내도 같은 항목을 두 번 보내지 않는다', async () => {
     const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
-    addToOutbox('trip-1', { text: '○○커피' });
+    addToOutbox(TRIP_ID, { text: '○○커피' });
 
     const [first, second] = await Promise.all([flushOutbox(), flushOutbox()]);
 
