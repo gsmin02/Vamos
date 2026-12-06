@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { fireEvent, renderRouter, screen, testRouter, waitFor } from 'expo-router/testing-library';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
 
 import HomeScreen from '@/app/index';
 import ShareScreen from '@/app/share';
@@ -16,6 +16,8 @@ import {
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
+// 공유 메뉴로 받은 값은 없다. 공유 메뉴 수신은 share-menu-screen.test.tsx에서 확인한다.
+jest.mock('expo-sharing', () => ({ getSharedPayloads: () => [], clearSharedPayloads() {} }));
 
 // 기기의 네트워크 연결 변화를 테스트가 직접 알린다.
 const mockNetworkListeners = new Set<(event: { isConnected?: boolean }) => void>();
@@ -61,6 +63,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  AppState.currentState = 'active';
   new File(Paths.document, 'vamos.share-outbox.tmp.json').delete();
   new File(Paths.document, 'vamos.share-outbox.backup.json').delete();
   new File(Paths.document, 'vamos.share-outbox.json').writeSync('[]');
