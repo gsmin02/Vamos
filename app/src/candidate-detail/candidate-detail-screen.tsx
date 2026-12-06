@@ -95,6 +95,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         )}
       </View>
       <CandidateEditor
+        key={JSON.stringify([detail.categories, detail.reason])}
         categories={detail.categories}
         reason={detail.reason}
         disabled={saving !== null}
@@ -102,6 +103,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         onSave={(patch) => save('candidate', () => updateCandidate(candidateId, patch))}
       />
       <VoteForm
+        key={JSON.stringify(detail.my_vote)}
         myVote={detail.my_vote}
         disabled={saving !== null}
         saving={saving === 'vote'}

@@ -1,12 +1,17 @@
 import { useState } from 'react';
-import { Button, Pressable, Text, View } from 'react-native';
+import { Button, Pressable, Text, TextInput, View } from 'react-native';
 
-import type { Choice, MyVote, VoteRequest } from '@/api/types';
+import type { Choice, HardReason, MyVote, VoteRequest } from '@/api/types';
+import { codePointLength } from '@/resolve/text';
+import { trimTripText } from '@/trips/create-trip-validation';
 
 import { styles } from './styles';
-import { CHOICE_LABELS } from './vote-labels';
+import { CHOICE_LABELS, HARD_REASON_LABELS } from './vote-labels';
 
 const CHOICES = Object.keys(CHOICE_LABELS) as Choice[];
+const HARD_REASONS = Object.keys(HARD_REASON_LABELS) as HardReason[];
+const MEMO_MAX = 100;
+const MEMO_HINT = '건강 정보 등 민감한 내용은 적지 마세요';
 
 type Props = {
   myVote: MyVote | null;
@@ -17,7 +22,14 @@ type Props = {
 
 export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
   const [choice, setChoice] = useState(myVote?.choice ?? null);
-  const canSave = !disabled && choice !== null && choice !== 'HARD';
+  const [hardReason, setHardReason] = useState(myVote?.hard_reason ?? null);
+  const [memoText, setMemoText] = useState(myVote?.memo ?? '');
+  const memo = trimTripText(memoText);
+  const memoLength = codePointLength(memo);
+  const canSave =
+    !disabled &&
+    choice !== null &&
+    (choice !== 'HARD' || (hardReason !== null && memoLength <= MEMO_MAX));
 
   return (
     <View style={styles.card}>
@@ -43,11 +55,57 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
           );
         })}
       </View>
+      {choice === 'HARD' && (
+        <>
+          <Text style={styles.heading}>어려워요 사유(필수)</Text>
+          <View style={styles.options}>
+            {HARD_REASONS.map((reason) => {
+              const checked = hardReason === reason;
+              return (
+                <Pressable
+                  key={reason}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked, disabled }}
+                  disabled={disabled}
+                  onPress={() => setHardReason(reason)}
+                  style={[styles.option, checked && styles.selected]}
+                >
+                  <Text style={checked ? styles.selectedLabel : styles.text}>
+                    {HARD_REASON_LABELS[reason]}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.heading}>메모(선택)</Text>
+          <Text style={styles.text}>{MEMO_HINT}</Text>
+          <TextInput
+            accessibilityLabel="어려워요 메모"
+            accessibilityHint={MEMO_HINT}
+            style={styles.input}
+            value={memoText}
+            onChangeText={setMemoText}
+            editable={!disabled}
+            multiline
+          />
+          <Text style={styles.counter}>
+            {memoLength}/{MEMO_MAX}
+          </Text>
+          {memoLength > MEMO_MAX && (
+            <Text style={styles.error}>메모는 {MEMO_MAX}자 이하로 입력해 주세요.</Text>
+          )}
+        </>
+      )}
       <Button
         title={saving ? '의사 표시 저장 중' : '의사 표시 저장'}
         disabled={!canSave}
         onPress={() => {
-          if (canSave) onSave({ choice });
+          if (!canSave) return;
+          onSave(
+            choice === 'HARD'
+              ? { choice, hard_reason: hardReason, memo: memo || null }
+              : { choice },
+          );
         }}
       />
     </View>

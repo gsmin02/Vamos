@@ -232,3 +232,52 @@ it('세 의사 중 하나를 고르고 저장된 투표를 다시 바꿀 수 있
     JSON.stringify({ choice: 'NEUTRAL' }),
   ]);
 });
+
+it('어려워요 사유와 공백을 뺀 메모를 저장하고 새 의사에서 사유와 메모를 지운다', async () => {
+  const memo = '🌊'.repeat(100);
+  const hard: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'HARD', hard_reason: 'SCHEDULE', memo, updated_at: TIME },
+    votes: { ...candidate.votes, hard: 1, voted: 4, not_voted: 0 },
+    hard_reasons: [{ reason: 'SCHEDULE', count: 1 }],
+    hard_memos: [{ reason: 'SCHEDULE', memo }],
+  };
+  const want: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'WANT', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { ...candidate.votes, want: 3, voted: 4, not_voted: 0 },
+  };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, hard, want].map((detail) => jsonResponse(200, detail)),
+    [`PUT ${PATH}/vote`]: [hard, want].map((detail) =>
+      jsonResponse(200, {
+        candidate_id: ID,
+        votes: detail.votes,
+        ...detail.my_vote,
+      }),
+    ),
+  });
+  await openCandidate();
+
+  await fireEvent.press(await screen.findByRole('radio', { name: '어려워요' }));
+  expect(screen.getByText('건강 정보 등 민감한 내용은 적지 마세요')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('radio', { name: '일정·시간' }));
+  await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), memo + '🌊');
+  expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeDisabled();
+  expect(requestLines(requests)).toEqual([GET]);
+
+  await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), `\u0085${memo}　`);
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('일정·시간 1명')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '일정·시간' })).toBeChecked();
+  expect(screen.getByDisplayValue(memo)).toBeOnTheScreen();
+
+  await fireEvent.press(screen.getByRole('radio', { name: '가고 싶어요' }));
+  expect(screen.queryByLabelText('어려워요 메모')).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('가고 싶어요 3명')).toBeOnTheScreen();
+  expect(requests.filter(({ method }) => method === 'PUT').map(({ body }) => body)).toEqual([
+    JSON.stringify({ choice: 'HARD', hard_reason: 'SCHEDULE', memo }),
+    JSON.stringify({ choice: 'WANT' }),
+  ]);
+});
