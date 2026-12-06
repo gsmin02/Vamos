@@ -11,12 +11,14 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
-from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
+from vamos.adapters.place_search import PlaceSearchError, PlaceSuggestion, SearchRegion
 from vamos.api import shares
 from vamos.core.regions import REGIONS
 from vamos.repositories import candidate_repo, share_repo
@@ -724,3 +726,247 @@ def test_input_errors_come_before_share_checks(
 
     assert _error(_confirm(client, target, headers, **fields)) == expected
     assert place_search.calls == []
+
+
+# 5. 검색 결과에 없는 장소, 외부 장애, 확인 대기가 아닌 항목
+
+
+def _snapshot(db_session: Session, share_id: str) -> tuple[Any, ...]:
+    share = _stored(db_session, share_id)
+    return share.status, share.clues, share.fail_reason, share.candidate_id, share.updated_at
+
+
+@pytest.mark.parametrize(
+    ("place_id", "query"),
+    [("fake-2", COFFEE_QUERY), ("fake-1", "없는가게"), ("fake-9", "바모스커피")],
+    ids=["other_place", "no_result", "outside_region"],
+)
+def test_place_not_in_search_result_is_not_found(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    place_id: str,
+    query: str,
+) -> None:
+    """FR-005. 다시 검색한 결과에 고른 장소가 없으면 422 PLACE_NOT_FOUND이고 항목을 유지한다.
+
+    fake-9는 제주의 장소라 부산 여행방의 검색 범위 밖이다.
+    """
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    before = _snapshot(db_session, share_id)
+    place_search.calls.clear()
+
+    response = _confirm(client, share_id, auth_headers, provider_place_id=place_id, query=query)
+
+    assert _error(response) == (422, "PLACE_NOT_FOUND", None)
+    assert place_search.calls == [(query, BUSAN)]
+    assert _snapshot(db_session, share_id) == before
+    assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
+
+
+class FailingPlaceSearch:
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        raise PlaceSearchError("Kakao Local request failed")
+
+
+@pytest.mark.parametrize("failure", ["error", "429"])
+def test_place_search_failure_is_unavailable_and_keeps_share(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    failure: str,
+) -> None:
+    """장소 검색 장애는 503 EXTERNAL_UNAVAILABLE이고 항목을 NEEDS_CONFIRMATION으로 둔다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    before = _snapshot(db_session, share_id)
+
+    def too_many_requests(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(429, request=request)
+
+    with httpx2.Client(transport=httpx2.MockTransport(too_many_requests)) as kakao_client:
+        provider = (
+            FailingPlaceSearch()
+            if failure == "error"
+            else KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
+        )
+        app.dependency_overrides[shares.get_place_search] = lambda: provider
+        response = _confirm(client, share_id, auth_headers)
+
+    assert _error(response) == (503, "EXTERNAL_UNAVAILABLE", None)
+    assert _snapshot(db_session, share_id) == before
+    assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
+
+
+def _share_in_status(
+    client: TestClient, trip_id: str, headers: dict[str, str], status: ShareStatus
+) -> str:
+    if status == ShareStatus.RECEIVED:
+        return _share(client, trip_id, headers, COFFEE_QUERY)
+    if status == ShareStatus.NEEDS_INPUT:
+        share_id = _share(client, trip_id, headers, "없는가게")
+        resolved = client.post(f"/v1/shares/{share_id}/resolve", headers=headers)
+        assert resolved.json()["status"] == "NEEDS_INPUT"
+        return share_id
+    share_id = _resolved_share(client, trip_id, headers)
+    if status == ShareStatus.CONFIRMED:
+        assert _confirm(client, share_id, headers).status_code == 201
+    else:
+        assert client.post(f"/v1/shares/{share_id}/discard", headers=headers).status_code == 200
+    return share_id
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ShareStatus.RECEIVED,
+        ShareStatus.NEEDS_INPUT,
+        ShareStatus.CONFIRMED,
+        ShareStatus.DISCARDED,
+    ],
+)
+def test_share_not_needing_confirmation_is_invalid_state(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    status: ShareStatus,
+) -> None:
+    """10.4, api.md 8.1. NEEDS_CONFIRMATION이 아니면 검색하지 않고 409 INVALID_STATE다."""
+    share_id = _share_in_status(client, trip_id, auth_headers, status)
+    before = _snapshot(db_session, share_id)
+    candidates = len(_candidates(db_session))
+    place_search.calls.clear()
+
+    response = _confirm(client, share_id, auth_headers, categories=["FOOD"], reason="다시")
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    assert place_search.calls == []
+    assert _snapshot(db_session, share_id) == before
+    assert len(_candidates(db_session)) == candidates
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("outsider_and_confirmed_share", (403, "NOT_A_MEMBER", None)),
+        ("confirmed_share_and_unknown_place", (409, "INVALID_STATE", None)),
+    ],
+)
+def test_share_errors_follow_check_order(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    case: str,
+    expected: tuple[int, str, str | None],
+) -> None:
+    """항목(404) → 멤버(403) → 상태(409) → 장소 확인(503, 422) 순서다(D45)."""
+    share_id = _share_in_status(client, trip_id, auth_headers, ShareStatus.CONFIRMED)
+    outsider_headers, _ = _register_device(client)
+    place_search.calls.clear()
+    headers = outsider_headers if case.startswith("outsider") else auth_headers
+
+    response = _confirm(client, share_id, headers, provider_place_id="fake-404")
+
+    assert _error(response) == expected
+    assert place_search.calls == []
+
+
+class BlockingPlaceSearch(RecordingPlaceSearch):
+    """첫 검색을 release가 설정될 때까지 붙잡는다. 그동안 다른 요청이 같은 항목을 처리한다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searching = threading.Event()
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+        self._blocked = False
+
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        with self._lock:
+            first, self._blocked = not self._blocked, True
+        if first:
+            self.searching.set()
+            assert self.release.wait(timeout=10)
+        return super().search(query, region)
+
+
+@pytest.mark.parametrize("action", ["discard", "confirm"])
+def test_share_processed_during_place_search_is_not_overwritten(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    action: str,
+) -> None:
+    """검색 중에는 행을 잠그지 않아 다른 요청이 기다리지 않고, 저장 전에 상태를 다시 본다.
+
+    느린 검색 중에 다른 멤버가 같은 항목을 버리거나 먼저 확정하면 409이고 그 결과를 덮어쓰지 않는다.
+    """
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    member_headers, _ = _add_member(client, db_session, trip_id)
+    provider = BlockingPlaceSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        slow = executor.submit(_confirm, client, share_id, auth_headers, categories=["FOOD"])
+        assert provider.searching.wait(timeout=10)
+        if action == "discard":
+            other = client.post(f"/v1/shares/{share_id}/discard", headers=member_headers)
+            assert other.status_code == 200
+        else:
+            other = _confirm(client, share_id, member_headers, categories=["CAFE"])
+            assert other.status_code == 201
+        provider.release.set()
+        response = slow.result(timeout=10)
+
+    assert _error(response) == (409, "INVALID_STATE", None)
+    share = _stored(db_session, share_id)
+    candidates = _candidates(db_session)
+    if action == "discard":
+        assert (share.status, share.candidate_id, candidates) == (ShareStatus.DISCARDED, None, [])
+        assert _place_count(db_session) == 0
+    else:
+        [candidate] = candidates
+        assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate.id)
+        assert candidate.categories == ["CAFE"]
+
+
+def test_concurrent_confirms_of_same_share_confirm_once(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+) -> None:
+    """같은 공유 항목을 두 요청이 동시에 확정하면 하나만 201이고 다른 하나는 409다."""
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    member_headers, _ = _add_member(client, db_session, trip_id)
+    provider = BarrierPlaceSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(
+            executor.map(
+                lambda headers: _confirm(client, share_id, headers),
+                [auth_headers, member_headers],
+            )
+        )
+
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    created = next(response for response in responses if response.status_code == 201)
+    assert created.json()["source_count"] == 1
+    rejected = next(response for response in responses if response.status_code == 409)
+    assert _error(rejected) == (409, "INVALID_STATE", None)
+    [candidate] = _candidates(db_session)
+    share = _stored(db_session, share_id)
+    assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate.id)
+    assert _place_count(db_session) == 1

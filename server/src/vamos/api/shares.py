@@ -263,6 +263,7 @@ def confirm_share(
         db,
         share_id,
         user_id,
+        provider=request.provider,
         provider_place_id=request.provider_place_id,
         query=request.query,
         categories=request.categories,

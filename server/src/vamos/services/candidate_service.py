@@ -15,7 +15,13 @@ from psycopg.errors import UniqueViolation
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from vamos.adapters.place_search import Category, PlaceSearchProvider, PlaceSuggestion, SearchRegion
+from vamos.adapters.place_search import (
+    Category,
+    PlaceSearchError,
+    PlaceSearchProvider,
+    PlaceSuggestion,
+    SearchRegion,
+)
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.core.regions import REGIONS
@@ -47,6 +53,7 @@ def confirm_share(
     share_id: UUID,
     user_id: UUID,
     *,
+    provider: str,
     provider_place_id: str,
     query: str,
     categories: Sequence[object] | None,
@@ -56,13 +63,25 @@ def confirm_share(
     """검색어로 여행 지역을 다시 검색해 고른 장소를 찾고 후보를 만든다(D14).
 
     범주를 생략하거나 null로 보내면 고른 장소의 추천 범주(category_hint)다(api.md 7.15).
+    검색 장애는 503 EXTERNAL_UNAVAILABLE, 결과에 고른 장소가 없으면 422 PLACE_NOT_FOUND이고
+    두 경우 모두 공유 항목을 바꾸지 않는다.
     """
     chosen = None if categories is None else _validate_categories(categories)
     region = _read_region(db, share_id, user_id)
-    suggestions = place_search.search(query, region)
+    try:
+        suggestions = place_search.search(query, region)
+    except PlaceSearchError:
+        raise APIError(ErrorCode.EXTERNAL_UNAVAILABLE) from None
     suggestion = next(
-        place for place in suggestions if place.provider_place_id == provider_place_id
+        (
+            place
+            for place in suggestions
+            if (place.provider, place.provider_place_id) == (provider, provider_place_id)
+        ),
+        None,
     )
+    if suggestion is None:
+        raise APIError(ErrorCode.PLACE_NOT_FOUND)
     if chosen is None:
         chosen = suggestion.category_hint
     return _save(db, share_id, user_id, suggestion, chosen, reason)
@@ -90,9 +109,16 @@ def _read_region(db: Session, share_id: UUID, user_id: UUID) -> SearchRegion:
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
     require_trip_member(db, share.trip_id, user_id)
+    _require_needs_confirmation(share)
     region = _search_region(db.get_one(Trip, share.trip_id))
     db.rollback()
     return region
+
+
+def _require_needs_confirmation(share: SharedItem) -> None:
+    """확인 대기(NEEDS_CONFIRMATION) 항목만 확정할 수 있다(api.md 8.1)."""
+    if share.status != ShareStatus.NEEDS_CONFIRMATION:
+        raise APIError(ErrorCode.INVALID_STATE)
 
 
 def _search_region(trip: Trip) -> SearchRegion:
@@ -137,11 +163,16 @@ def _save_once(
     categories: list[Category],
     reason: str | None,
 ) -> ConfirmResult:
-    """공유 항목 행을 잠근 뒤 Place와 후보를 찾거나 만들고 공유 항목을 확정한다."""
+    """공유 항목 행을 잠근 뒤 Place와 후보를 찾거나 만들고 공유 항목을 확정한다.
+
+    잠근 뒤 멤버십과 상태를 다시 본다. 검색 중에 다른 요청이 확정하거나 버린 항목은 409이고
+    덮어쓰지 않는다.
+    """
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
     require_trip_member(db, share.trip_id, user_id)
+    _require_needs_confirmation(share)
     trip_id = share.trip_id
     place = _find_or_add_place(db, suggestion)
     place_id = place.id
