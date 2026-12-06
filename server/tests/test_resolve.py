@@ -231,6 +231,26 @@ def test_resolve_returns_at_most_five_suggestions(
     assert [item["provider_place_id"] for item in body["suggestions"]] == list("01234")
 
 
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_place_with_same_id_beyond_fifth_result_comes_first(
+    client: TestClient, app: FastAPI, auth_headers: dict[str, str], trip_id: str, endpoint: str
+) -> None:
+    """결과를 순위대로 정렬한 뒤 5개로 자른다."""
+
+    class ManyResults:
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            return [_place(str(number), f"바모스커피 {number}호점") for number in range(7)]
+
+    app.dependency_overrides[shares.get_place_search] = lambda: ManyResults()
+    fetcher = StubLinkFetcher(LinkMetadata(title="바모스커피 해운대점"))
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    share_id = _share(client, trip_id, auth_headers, url="https://place.map.kakao.com/6")
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert [item["provider_place_id"] for item in response.json()["suggestions"]] == list("60123")
+
+
 def test_resolve_uses_region_name_for_trip_without_region_code(
     client: TestClient,
     auth_headers: dict[str, str],

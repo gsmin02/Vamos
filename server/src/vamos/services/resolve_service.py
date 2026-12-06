@@ -118,6 +118,8 @@ def resolve_share(
     outcome = _resolve(share_input, budgeted_search, link_fetcher)
     if clock() > deadline:
         outcome = replace(outcome, suggestions=[], fail_reason=FailReason.EXTERNAL_TIMEOUT)
+    # 순위를 매긴 뒤 자른다(api.md 6.10).
+    outcome = replace(outcome, suggestions=outcome.suggestions[:MAX_RESULTS])
     return _save(db, share_id, share_input.source_type, outcome)
 
 
@@ -132,14 +134,14 @@ def search_share(
     """고친 검색어로 여행 지역을 다시 검색한다. 저장된 단서는 바꾸지 않는다(api.md 7.14)."""
     share_input = _read_share(db, share_id, user_id)
     try:
-        suggestions = place_search.search(query, share_input.region)[:MAX_RESULTS]
+        suggestions = place_search.search(query, share_input.region)
     except PlaceSearchError:
         # 재검색의 외부 장애는 항목을 바꾸지 않고 503으로 알린다(api.md 8.1).
         raise APIError(ErrorCode.EXTERNAL_UNAVAILABLE) from None
     outcome = _Outcome(
         query,
         None,
-        _rank(suggestions, place_id=share_input.place_id),
+        _rank(suggestions, place_id=share_input.place_id)[:MAX_RESULTS],
         fail_reason=None if suggestions else FailReason.NO_RESULT,
     )
     return _save(db, share_id, share_input.source_type, outcome)
@@ -305,7 +307,7 @@ def _search(
     """
     for query in queries:
         try:
-            suggestions = place_search.search(query, region)[:MAX_RESULTS]
+            suggestions = place_search.search(query, region)
         except PlaceSearchError:
             return _Outcome(query, clues, [], fail_reason=FailReason.EXTERNAL_TIMEOUT)
         if suggestions:
