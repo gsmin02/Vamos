@@ -1,5 +1,5 @@
 import { Stack } from 'expo-router';
-import { fireEvent, renderRouter, screen } from 'expo-router/testing-library';
+import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Linking, Text } from 'react-native';
 
 import type { CandidateDetail, CandidateSource } from '@/api/types';
@@ -16,6 +16,7 @@ const ID = '00000000-0000-4000-8000-000000000001';
 const PATH = `/v1/candidates/${ID}`;
 const GET = `GET ${PATH}`;
 const PATCH = `PATCH ${PATH}`;
+const PUT = `PUT ${PATH}/vote`;
 const URL = 'https://www.instagram.com/p/XXXXXXXX/';
 const TIME = '2026-12-01T10:00:00Z';
 const member = { user_id: 'member-1', nickname: '서윤' };
@@ -280,4 +281,220 @@ it('어려워요 사유와 공백을 뺀 메모를 저장하고 새 의사에서
     JSON.stringify({ choice: 'HARD', hard_reason: 'SCHEDULE', memo }),
     JSON.stringify({ choice: 'WANT' }),
   ]);
+});
+
+it('어려워요에 사유가 없으면 저장을 막고 선택을 안내한다', async () => {
+  const requests = fakeFetch(BASE_URL, { [GET]: [jsonResponse(200, candidate)] });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '어려워요' }));
+
+  expect(screen.getByRole('alert')).toHaveTextContent('어려워요를 고르면 사유를 선택해야 해요.');
+  const save = screen.getByRole('button', { name: '의사 표시 저장' });
+  expect(save).toBeDisabled();
+  await fireEvent.press(save);
+  expect(requestLines(requests)).toEqual([GET]);
+});
+
+it('확정 후보에서는 의사 표시를 잠그고 범주와 추천 이유는 수정할 수 있다', async () => {
+  const confirmed: CandidateDetail = { ...candidate, status: 'CONFIRMED', confirmed_at: TIME };
+  const edited = { ...confirmed, reason: '테라스가 있어요' };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [confirmed, edited].map((detail) => jsonResponse(200, detail)),
+    [PATCH]: [jsonResponse(200, edited)],
+  });
+  await openCandidate();
+
+  expect(await screen.findByText('확정된 후보는 의사를 바꿀 수 없어요.')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '어려워요' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeDisabled();
+
+  await fireEvent.changeText(screen.getByLabelText('추천 이유'), '테라스가 있어요');
+  await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+  await screen.findByRole('button', { name: '후보 정보 저장', disabled: true });
+  expect(requestLines(requests).filter((line) => !line.startsWith('GET '))).toEqual([PATCH]);
+});
+
+function lockedResponse() {
+  return jsonResponse(409, {
+    error: {
+      code: 'CANDIDATE_LOCKED',
+      message: '화면에 그대로 표시하면 안 되는 서버 오류 문구',
+      field: null,
+    },
+  });
+}
+
+it('투표 도중 후보가 확정되면 409 안내를 표시하고 다시 저장하지 않는다', async () => {
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, candidate)],
+    [PUT]: [lockedResponse()],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+
+  expect(await screen.findByText('확정된 후보는 의사를 바꿀 수 없어요.')).toBeOnTheScreen();
+  expect(screen.queryByText(/서버 오류 문구/)).toBeNull();
+  const vote = screen.getByRole('radio', { name: '가고 싶어요' });
+  expect(vote).toBeDisabled();
+  expect(vote).not.toBeChecked();
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(requestLines(requests)).toEqual([GET, PUT]);
+});
+
+it('후보 수정이 진행 중일 때 포커스를 되찾아도 한 번만 저장하고 완료 후 최신 정보를 읽는다', async () => {
+  const response = Promise.withResolvers<Response>();
+  const edited = { ...candidate, reason: '바다가 가까워요' };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, candidate, edited].map((detail) => jsonResponse(200, detail)),
+    [PATCH]: [response.promise],
+  });
+  await openCandidate();
+  await screen.findByText(candidate.place.name);
+  await fireEvent.changeText(screen.getByLabelText('추천 이유'), edited.reason);
+  await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+
+  const saving = await screen.findByRole('button', { name: '후보 정보 저장 중' });
+  expect(saving).toBeDisabled();
+  expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeDisabled();
+  await fireEvent.press(saving);
+  expect(requestLines(requests)).toEqual([GET, PATCH, GET]);
+
+  await act(() => response.resolve(jsonResponse(200, edited)));
+  expect(await screen.findByDisplayValue(edited.reason)).toBeOnTheScreen();
+  expect(requestLines(requests)).toEqual([GET, PATCH, GET, GET]);
+});
+
+it('의사 표시 저장 중 화면을 닫고 같은 후보를 다시 열어도 저장 잠금이 이어진다', async () => {
+  const response = Promise.withResolvers<Response>();
+  const voted: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'WANT', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { want: 3, neutral: 1, hard: 0, voted: 4, not_voted: 0 },
+  };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, candidate, voted].map((detail) => jsonResponse(200, detail)),
+    [PUT]: [response.promise],
+  });
+  await renderRouter(routes, { initialUrl: '/other' });
+  await testRouter.push(`/candidates/${ID}`);
+  await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  await testRouter.back('/other');
+  await testRouter.push(`/candidates/${ID}`);
+
+  const saving = await screen.findByRole('button', { name: '의사 표시 저장 중' });
+  expect(saving).toBeDisabled();
+  await fireEvent.press(saving);
+  expect(requestLines(requests)).toEqual([GET, PUT, GET]);
+
+  await act(() =>
+    response.resolve(
+      jsonResponse(200, {
+        candidate_id: ID,
+        ...voted.my_vote,
+        votes: voted.votes,
+      }),
+    ),
+  );
+  expect(await screen.findByText('가고 싶어요 3명')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeChecked();
+  expect(requestLines(requests)).toEqual([GET, PUT, GET, GET]);
+});
+
+it('포커스 복귀 후 먼저 시작한 조회의 늦은 응답을 무시한다', async () => {
+  const stale = Promise.withResolvers<Response>();
+  const latest = { ...candidate, reason: '서버에서 바뀐 추천 이유' };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [stale.promise, jsonResponse(200, latest)],
+  });
+  await openCandidate();
+  expect(screen.getByLabelText('후보 정보 불러오는 중')).toBeOnTheScreen();
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+
+  expect(await screen.findByDisplayValue(latest.reason)).toBeOnTheScreen();
+  await act(() => stale.resolve(jsonResponse(200, candidate)));
+  expect(screen.getByDisplayValue(latest.reason)).toBeOnTheScreen();
+  expect(requestLines(requests)).toEqual([GET, GET]);
+});
+
+const OTHER_ID = '00000000-0000-4000-8000-000000000002';
+const otherCandidate: CandidateDetail = {
+  ...candidate,
+  candidate_id: OTHER_ID,
+  place: { ...candidate.place, name: '광안리 카페' },
+};
+
+it('같은 경로에서 후보 ID가 바뀌면 이전 후보의 늦은 조회를 무시한다', async () => {
+  const stale = Promise.withResolvers<Response>();
+  fakeFetch(BASE_URL, {
+    [GET]: [stale.promise],
+    [`GET /v1/candidates/${OTHER_ID}`]: [jsonResponse(200, otherCandidate)],
+  });
+  await openCandidate();
+  await testRouter.setParams({ candidateId: OTHER_ID });
+  expect(await screen.findByText(otherCandidate.place.name)).toBeOnTheScreen();
+
+  await act(() => stale.resolve(jsonResponse(200, candidate)));
+  expect(screen.queryByText(candidate.place.name)).toBeNull();
+  expect(screen.getByText(otherCandidate.place.name)).toBeOnTheScreen();
+});
+
+it('후보 ID를 바꾼 뒤 이전 투표 응답이 와도 새 후보의 의사 표시에는 영향이 없다', async () => {
+  const response = Promise.withResolvers<Response>();
+  const otherPut = `PUT /v1/candidates/${OTHER_ID}/vote`;
+  const voted: CandidateDetail = {
+    ...otherCandidate,
+    my_vote: { choice: 'NEUTRAL', hard_reason: null, memo: null, updated_at: TIME },
+    votes: { ...otherCandidate.votes, neutral: 2, voted: 4, not_voted: 0 },
+  };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, candidate)],
+    [PUT]: [response.promise],
+    [`GET /v1/candidates/${OTHER_ID}`]: [otherCandidate, voted].map((detail) =>
+      jsonResponse(200, detail),
+    ),
+    [otherPut]: [
+      jsonResponse(200, { candidate_id: OTHER_ID, ...voted.my_vote, votes: voted.votes }),
+    ],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  await testRouter.setParams({ candidateId: OTHER_ID });
+  await screen.findByText(otherCandidate.place.name);
+  await fireEvent.press(screen.getByRole('radio', { name: '상관없어요' }));
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('상관없어요 2명')).toBeOnTheScreen();
+
+  await act(() => response.resolve(lockedResponse()));
+  expect(screen.getByRole('radio', { name: '상관없어요' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeEnabled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(requestLines(requests).filter((line) => line.startsWith('PUT '))).toEqual([PUT, otherPut]);
+});
+
+it('저장 완료 후 조회가 포커스 복귀 직후의 느린 조회보다 우선한다', async () => {
+  const write = Promise.withResolvers<Response>();
+  const stale = Promise.withResolvers<Response>();
+  const edited = { ...candidate, categories: ['CAFE', 'SHOP'] };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, candidate), stale.promise, jsonResponse(200, edited)],
+    [PATCH]: [write.promise],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('checkbox', { name: '쇼핑' }));
+  await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+  expect(screen.getByLabelText('후보 정보 불러오는 중')).toBeOnTheScreen();
+
+  await act(() => write.resolve(jsonResponse(200, edited)));
+  expect(await screen.findByRole('checkbox', { name: '쇼핑' })).toBeChecked();
+  await act(() => stale.resolve(jsonResponse(200, candidate)));
+  expect(screen.getByRole('checkbox', { name: '쇼핑' })).toBeChecked();
+  expect(requestLines(requests)).toEqual([GET, PATCH, GET, GET]);
 });

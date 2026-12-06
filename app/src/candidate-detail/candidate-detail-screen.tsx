@@ -32,7 +32,7 @@ function safeSourceUrl(value: string | null): string | null {
 }
 
 export function CandidateDetailScreen({ candidateId }: { candidateId: string }) {
-  const { state, load, save, saving, saveError } = useCandidateDetail(candidateId);
+  const { state, load, save, saving, saveError, voteLocked } = useCandidateDetail(candidateId);
   const [linkError, setLinkError] = useState<string | null>(null);
 
   if (state.kind === 'loading') {
@@ -49,7 +49,8 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
     );
   }
 
-  const { detail } = state;
+  const { detail, revision } = state;
+  const locked = voteLocked || detail.status === 'CONFIRMED';
 
   async function openSource(url: string) {
     setLinkError(null);
@@ -95,7 +96,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         )}
       </View>
       <CandidateEditor
-        key={JSON.stringify([detail.categories, detail.reason])}
+        key={revision}
         categories={detail.categories}
         reason={detail.reason}
         disabled={saving !== null}
@@ -103,9 +104,10 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         onSave={(patch) => save('candidate', () => updateCandidate(candidateId, patch))}
       />
       <VoteForm
-        key={JSON.stringify(detail.my_vote)}
+        key={`vote-${revision}-${locked}`}
         myVote={detail.my_vote}
         disabled={saving !== null}
+        locked={locked}
         saving={saving === 'vote'}
         onSave={(vote) => save('vote', () => saveVote(candidateId, vote))}
       />

@@ -16,18 +16,21 @@ const MEMO_HINT = '건강 정보 등 민감한 내용은 적지 마세요';
 type Props = {
   myVote: MyVote | null;
   disabled: boolean;
+  locked: boolean;
   saving: boolean;
   onSave: (vote: VoteRequest) => void;
 };
 
-export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
+export function VoteForm({ myVote, disabled, locked, saving, onSave }: Props) {
   const [choice, setChoice] = useState(myVote?.choice ?? null);
   const [hardReason, setHardReason] = useState(myVote?.hard_reason ?? null);
   const [memoText, setMemoText] = useState(myVote?.memo ?? '');
   const memo = trimTripText(memoText);
   const memoLength = codePointLength(memo);
+  const readOnly = disabled || locked;
+  const missingReason = choice === 'HARD' && hardReason === null;
   const canSave =
-    !disabled &&
+    !readOnly &&
     choice !== null &&
     (choice !== 'HARD' || (hardReason !== null && memoLength <= MEMO_MAX));
 
@@ -36,6 +39,11 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
       <Text accessibilityRole="header" style={styles.heading}>
         내 의사 표시
       </Text>
+      {locked && (
+        <Text accessibilityRole="alert" style={styles.text}>
+          확정된 후보는 의사를 바꿀 수 없어요.
+        </Text>
+      )}
       <View style={styles.options}>
         {CHOICES.map((option) => {
           const checked = choice === option;
@@ -43,8 +51,8 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
             <Pressable
               key={option}
               accessibilityRole="radio"
-              accessibilityState={{ checked, disabled }}
-              disabled={disabled}
+              accessibilityState={{ checked, disabled: readOnly }}
+              disabled={readOnly}
               onPress={() => setChoice(option)}
               style={[styles.option, checked && styles.selected]}
             >
@@ -65,8 +73,8 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
                 <Pressable
                   key={reason}
                   accessibilityRole="radio"
-                  accessibilityState={{ checked, disabled }}
-                  disabled={disabled}
+                  accessibilityState={{ checked, disabled: readOnly }}
+                  disabled={readOnly}
                   onPress={() => setHardReason(reason)}
                   style={[styles.option, checked && styles.selected]}
                 >
@@ -77,6 +85,11 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
               );
             })}
           </View>
+          {missingReason && !locked && (
+            <Text accessibilityRole="alert" style={styles.error}>
+              어려워요를 고르면 사유를 선택해야 해요.
+            </Text>
+          )}
           <Text style={styles.heading}>메모(선택)</Text>
           <Text style={styles.text}>{MEMO_HINT}</Text>
           <TextInput
@@ -85,7 +98,7 @@ export function VoteForm({ myVote, disabled, saving, onSave }: Props) {
             style={styles.input}
             value={memoText}
             onChangeText={setMemoText}
-            editable={!disabled}
+            editable={!readOnly}
             multiline
           />
           <Text style={styles.counter}>

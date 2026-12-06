@@ -3,13 +3,14 @@ import { useCallback, useRef, useState } from 'react';
 
 import { getCandidate } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { CandidateDetail } from '@/api/types';
 import { useLatestRequest } from '@/resolve/latest-request';
 
 type DetailState =
   | { kind: 'loading' }
   | { kind: 'failed'; message: string }
-  | { kind: 'ready'; detail: CandidateDetail };
+  | { kind: 'ready'; detail: CandidateDetail; revision: number };
 
 type SaveOutcome = { success: true } | { success: false; error: unknown };
 type SaveKind = 'candidate' | 'vote';
@@ -22,15 +23,18 @@ export function useCandidateDetail(candidateId: string) {
   const [state, setState] = useState<DetailState>({ kind: 'loading' });
   const [saving, setSaving] = useState<SaveKind | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [voteLocked, setVoteLocked] = useState(false);
   const watchSave = useRef<((pending: PendingSave) => void) | null>(null);
+  const revision = useRef(0);
   const begin = useLatestRequest();
 
   const load = useCallback(() => {
     const isCurrent = begin();
+    setVoteLocked(false);
     setState({ kind: 'loading' });
     getCandidate(candidateId).then(
       (detail) => {
-        if (isCurrent()) setState({ kind: 'ready', detail });
+        if (isCurrent()) setState({ kind: 'ready', detail, revision: ++revision.current });
       },
       (error: unknown) => {
         if (isCurrent()) setState({ kind: 'failed', message: errorGuidance(error) });
@@ -49,6 +53,13 @@ export function useCandidateDetail(candidateId: string) {
           if (outcome.success) {
             // 복귀 직후 조회가 저장 전 상태를 읽었어도 이 조회로 교체한다.
             load();
+          } else if (
+            pending.kind === 'vote' &&
+            outcome.error instanceof ApiError &&
+            outcome.error.status === 409 &&
+            outcome.error.code === 'CANDIDATE_LOCKED'
+          ) {
+            setVoteLocked(true);
           } else {
             setSaveError(errorGuidance(outcome.error));
           }
@@ -82,5 +93,5 @@ export function useCandidateDetail(candidateId: string) {
     watch(pending);
   }
 
-  return { state, load, save, saving, saveError };
+  return { state, load, save, saving, saveError, voteLocked };
 }
