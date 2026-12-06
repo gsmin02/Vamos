@@ -46,16 +46,21 @@ def confirm_share(
     *,
     provider_place_id: str,
     query: str,
-    categories: list[Category],
+    categories: list[Category] | None,
     reason: str | None,
     place_search: PlaceSearchProvider,
 ) -> ConfirmResult:
-    """검색어로 여행 지역을 다시 검색해 고른 장소를 찾고 후보를 만든다(D14)."""
+    """검색어로 여행 지역을 다시 검색해 고른 장소를 찾고 후보를 만든다(D14).
+
+    범주를 생략하거나 null로 보내면 고른 장소의 추천 범주(category_hint)다(api.md 7.15).
+    """
     region = _read_region(db, share_id, user_id)
     suggestions = place_search.search(query, region)
     suggestion = next(
         place for place in suggestions if place.provider_place_id == provider_place_id
     )
+    if categories is None:
+        categories = suggestion.category_hint
     return _save(db, share_id, user_id, suggestion, categories, reason)
 
 

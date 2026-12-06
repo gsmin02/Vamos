@@ -492,3 +492,35 @@ def test_save_retries_when_sqlite_is_busy(
     assert (len(_candidates(db_session)), _place_count(db_session)) == (
         (1, 1) if confirmed else (0, 0)
     )
+
+
+# 3. 범주 기본값
+
+
+@pytest.mark.parametrize("omit", [True, False], ids=["omitted", "null"])
+@pytest.mark.parametrize(
+    ("place", "expected"),
+    [(FAKE_PLACES[1], ["FOOD"]), (FAKE_PLACES[6], ["ETC"]), (FAKE_PLACES[7], ["ETC"])],
+    ids=["FD6", "PK6", "no_code"],
+)
+def test_categories_default_to_category_hint(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    omit: bool,
+    place: PlaceSuggestion,
+    expected: list[str],
+) -> None:
+    """FR-011, 13.3. 범주를 생략하거나 null로 보내면 고른 장소의 category_hint다."""
+    share_id = _resolved_share(client, trip_id, auth_headers, text=place.name)
+    fields: dict[str, Any] = {"provider_place_id": place.provider_place_id, "query": place.name}
+    if not omit:
+        fields["categories"] = None
+
+    response = _confirm(client, share_id, auth_headers, **fields)
+
+    assert response.status_code == 201
+    [candidate] = _candidates(db_session)
+    assert candidate.categories == expected == place.category_hint

@@ -100,7 +100,7 @@ class ShareConfirm(BaseModel):
     provider: Annotated[Literal["KAKAO"], BeforeValidator(_strip)]
     provider_place_id: ProviderPlaceId
     query: SearchQuery
-    categories: list[Category]
+    categories: list[Category] | None = None
     reason: Reason | None = None
 
 
