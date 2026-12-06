@@ -88,3 +88,14 @@ def list_trip_members(db: Session, trip_id: UUID) -> Sequence[TripMember]:
 
 def get_trip_by_invite_hash(db: Session, token_hash: str) -> Trip | None:
     return db.scalar(select(Trip).where(Trip.invite_token_hash == token_hash))
+
+
+def get_member(db: Session, trip_id: UUID, user_id: UUID) -> TripMember | None:
+    return db.get(TripMember, (trip_id, user_id))
+
+
+def nickname_taken(db: Session, trip_id: UUID, nickname: str) -> bool:
+    statement = select(TripMember.user_id).where(
+        TripMember.trip_id == trip_id, TripMember.nickname == nickname
+    )
+    return db.scalar(statement) is not None

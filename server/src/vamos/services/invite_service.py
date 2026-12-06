@@ -5,6 +5,7 @@ import secrets
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from vamos.core.config import Settings
@@ -47,13 +48,23 @@ def join_trip(
     if trip is None or trip.invite_expires_at <= utc_now():
         raise APIError(ErrorCode.INVITE_EXPIRED)
     trip_id = trip.id
-    member = db.get(TripMember, (trip_id, user_id))
+    member = trip_repo.get_member(db, trip_id, user_id)
     if member is not None:
         return trip_id, member, False
+    if trip_repo.nickname_taken(db, trip_id, nickname):
+        raise APIError(ErrorCode.NICKNAME_TAKEN, field="nickname")
 
     member = TripMember(
         trip_id=trip_id, user_id=user_id, nickname=nickname, role=Role.MEMBER, joined_at=utc_now()
     )
     db.add(member)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # 같은 기기나 같은 닉네임의 참여가 동시에 먼저 저장됐다. DB 제약이 둘 다 막는다.
+        db.rollback()
+        member = trip_repo.get_member(db, trip_id, user_id)
+        if member is None:
+            raise APIError(ErrorCode.NICKNAME_TAKEN, field="nickname") from None
+        return trip_id, member, False
     return trip_id, member, True

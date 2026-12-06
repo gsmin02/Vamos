@@ -6,8 +6,10 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from vamos.repositories import trip_repo
 from vamos.repositories.models import Role, Trip, TripMember
 from vamos.services import invite_service
 from vamos.services.invite_service import hash_invite_token
@@ -276,3 +278,131 @@ def test_member_join_with_expired_token(
             headers=member_headers,
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("nickname", "expected_status"),
+    [
+        ("가", 422),
+        ("  가  ", 422),
+        ("가나", 201),
+        ("가" * 12, 201),
+        (" " + "가" * 12 + " ", 201),
+        ("가" * 13, 422),
+        ("", 422),
+        (None, 422),
+        (12, 422),
+    ],
+)
+def test_join_nickname_length(
+    client: TestClient,
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    db_session: Session,
+    nickname: object,
+    expected_status: int,
+) -> None:
+    """TC-10: 닉네임은 앞뒤 공백을 지운 뒤 2~12자다."""
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": nickname}, headers=other_headers
+    )
+
+    assert response.status_code == expected_status
+    members = db_session.scalars(select(TripMember)).all()
+    if expected_status == 422:
+        assert response.json()["error"] == {
+            "code": "INVALID_INPUT",
+            "message": "입력값을 확인해 주세요.",
+            "field": "nickname",
+        }
+        assert len(members) == 1
+    else:
+        assert isinstance(nickname, str)
+        assert nickname.strip() in {member.nickname for member in members}
+
+
+def test_join_nickname_taken(
+    client: TestClient,
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    db_session: Session,
+) -> None:
+    host_nickname = created["trip"]["members"][0]["nickname"]
+
+    response = client.post(
+        _join_path(created["invite"]["token"]),
+        json={"nickname": f" {host_nickname} "},
+        headers=other_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "NICKNAME_TAKEN",
+        "message": "이미 쓰는 닉네임이에요.",
+        "field": "nickname",
+    }
+    assert len(db_session.scalars(select(TripMember)).all()) == 1
+
+
+def test_same_nickname_in_other_trip(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    trip_payload: dict[str, str],
+) -> None:
+    """닉네임은 여행방 안에서만 유일하다."""
+    second = client.post("/v1/trips", json=trip_payload, headers=auth_headers).json()
+    for invite in (created["invite"], second["invite"]):
+        response = client.post(
+            _join_path(invite["token"]), json={"nickname": "민준"}, headers=other_headers
+        )
+        assert response.status_code == 201
+
+
+def test_join_race_nickname_taken(
+    client: TestClient,
+    other_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """중복 검사 뒤 같은 닉네임이 먼저 저장되면 DB 제약 위반을 409로 바꾼다."""
+    monkeypatch.setattr(trip_repo, "nickname_taken", lambda *_args: False)
+    host_nickname = created["trip"]["members"][0]["nickname"]
+
+    response = client.post(
+        _join_path(created["invite"]["token"]),
+        json={"nickname": host_nickname},
+        headers=other_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "NICKNAME_TAKEN"
+
+
+def test_join_race_same_device(
+    client: TestClient,
+    member_headers: dict[str, str],
+    created: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """같은 기기의 참여가 먼저 저장되면 그 멤버로 200을 준다."""
+    get_member = trip_repo.get_member
+    calls = 0
+
+    def stale_get_member(db: Session, trip_id: UUID, user_id: UUID) -> TripMember | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else get_member(db, trip_id, user_id)
+
+    monkeypatch.setattr(trip_repo, "get_member", stale_get_member)
+
+    response = client.post(
+        _join_path(created["invite"]["token"]),
+        json={"nickname": "다른이름"},
+        headers=member_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["my_role"] == "MEMBER"
+    assert "다른이름" not in {member["nickname"] for member in response.json()["members"]}
