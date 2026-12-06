@@ -1,0 +1,185 @@
+import { File, Paths } from 'expo-file-system';
+import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+
+import ShareScreen from '@/app/share';
+import { getDeviceToken } from '@/auth/device-token';
+import { listOutbox } from '@/share/outbox';
+import {
+  fakeFetch,
+  jsonResponse,
+  requestLines,
+  type RecordedRequest,
+} from '@/test-utils/fake-fetch';
+
+jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
+
+// 기기의 네트워크 연결 변화를 테스트가 직접 알린다.
+const mockNetworkListeners = new Set<(event: { isConnected?: boolean }) => void>();
+jest.mock('expo-network', () => ({
+  addNetworkStateListener(listener: (event: { isConnected?: boolean }) => void) {
+    mockNetworkListeners.add(listener);
+    return { remove: () => mockNetworkListeners.delete(listener) };
+  },
+}));
+
+const BASE_URL = 'https://api.test';
+process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
+
+const TRIPS = 'GET /v1/trips';
+const SHARES = 'POST /v1/trips/trip-1/shares';
+const LINK = 'https://www.instagram.com/p/XXXXXXXX/';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const TRIP = {
+  trip_id: 'trip-1',
+  name: '부산 2박 3일',
+  region_name: '부산',
+  start_date: null,
+  end_date: null,
+  my_role: 'HOST',
+  member_count: 2,
+  candidate_count: 0,
+  unresolved_count: 0,
+  created_at: '2026-12-01T10:00:00Z',
+};
+
+beforeAll(async () => {
+  // 기기 등록을 마쳐 둔다. 각 테스트의 요청에는 기기 등록이 끼지 않는다.
+  fakeFetch(BASE_URL, {
+    'POST /v1/devices': [jsonResponse(201, { user_id: 'user-1', device_token: 'device-token-1' })],
+  });
+  await getDeviceToken();
+});
+
+beforeEach(() => {
+  new File(Paths.document, 'vamos.share-outbox.json').writeSync('[]');
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  mockNetworkListeners.clear();
+});
+
+function share(overrides: Record<string, unknown> = {}) {
+  return {
+    share_id: 'share-1',
+    trip_id: 'trip-1',
+    status: 'RECEIVED',
+    source_type: 'INSTAGRAM',
+    source_url: LINK,
+    shared_text: null,
+    meta_title: null,
+    clues: [],
+    fail_reason: null,
+    candidate_id: null,
+    shared_by: { user_id: 'user-1', nickname: '서윤' },
+    created_at: '2026-12-06T10:00:00Z',
+    updated_at: '2026-12-06T10:00:00Z',
+    duplicate: false,
+    ...overrides,
+  };
+}
+
+function shareBodies(requests: RecordedRequest[]): unknown[] {
+  return requests
+    .filter((request) => `${request.method} ${request.path}` === SHARES)
+    .map((request) => JSON.parse(String(request.body)));
+}
+
+async function renderShareScreen(initialUrl = '/share?tripId=trip-1') {
+  await renderRouter({ share: ShareScreen }, { initialUrl });
+  await screen.findByRole('radio', { name: '부산 2박 3일' });
+}
+
+describe('S5 공유 받기: 붙여넣기 등록', () => {
+  it('붙여넣은 링크를 url로 저장 요청한다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), `  ${LINK}  `);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.stringMatching(UUID), url: LINK, text: null },
+    ]);
+    expect(requests[0].headers.authorization).toBe('Bearer device-token-1');
+  });
+
+  it('장소명 탭에서 입력한 장소명을 text로 저장 요청한다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '○○커피 해운대점');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.stringMatching(UUID), url: null, text: '○○커피 해운대점' },
+    ]);
+  });
+
+  it('여행방을 고르고 입력해야 저장할 수 있다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await renderShareScreen('/share');
+
+    const save = screen.getByRole('button', { name: '저장' });
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(save).toBeDisabled();
+
+    await fireEvent.press(screen.getByRole('radio', { name: '부산 2박 3일' }));
+    expect(screen.getByRole('radio', { name: '부산 2박 3일' })).toBeChecked();
+    expect(save).toBeEnabled();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), '   ');
+    expect(save).toBeDisabled();
+  });
+
+  it('서버에 닿지 못하면 보관 중으로 보여 주고, 네트워크가 돌아오면 같은 요청 ID로 다시 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [new TypeError('Network request failed'), jsonResponse(200, share())],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('연결되면 자동으로 저장할게요.')).toBeOnTheScreen();
+    expect(screen.getByText(LINK)).toBeOnTheScreen();
+    expect(listOutbox()).toHaveLength(1);
+
+    mockNetworkListeners.forEach((listener) => listener({ isConnected: true }));
+
+    await waitFor(() => expect(screen.queryByText('연결되면 자동으로 저장할게요.')).toBeNull());
+    const [first, retried] = shareBodies(requests);
+    expect(retried).toEqual(first);
+    expect(listOutbox()).toEqual([]);
+  });
+
+  it('앱을 다시 켜서 화면을 열면 보관함에 남은 요청을 보낸다', async () => {
+    // 지난번 실행에서 보내지 못한 요청이 보관함 파일에 남아 있다.
+    const saved = { client_request_id: 'request-1', trip_id: 'trip-1', url: LINK, text: null };
+    new File(Paths.document, 'vamos.share-outbox.json').writeSync(JSON.stringify([saved]));
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(200, share())],
+    });
+
+    await renderShareScreen();
+
+    await waitFor(() => expect(listOutbox()).toEqual([]));
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: 'request-1', url: LINK, text: null },
+    ]);
+    expect(requestLines(requests)).toContain(TRIPS);
+  });
+});
