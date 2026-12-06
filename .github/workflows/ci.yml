@@ -119,7 +119,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       - name: Scan git history
         # 설정은 저장소 루트의 .gitleaks.toml이다. 발견하면 종료 코드 1로 실패한다.
-        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .'
+        # 기본 git log는 병합 커밋의 diff를 내지 않으므로, 모든 참조(--all)와 함께
+        # 병합 커밋을 첫 부모 기준 diff(--diff-merges=first-parent)로 검사한다.
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 --log-opts="--all --diff-merges=first-parent" .'
 
   app-bundle:
     name: app bundle (secret strings)
