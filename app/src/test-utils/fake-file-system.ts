@@ -7,7 +7,7 @@ export function createFileSystem() {
   const files = new Map<string, string>();
 
   class File {
-    readonly uri: string;
+    uri: string;
 
     constructor(...parts: (string | { uri: string })[]) {
       this.uri = parts.map((part) => (typeof part === 'string' ? part : part.uri)).join('/');
@@ -35,6 +35,20 @@ export function createFileSystem() {
 
     writeSync(value: string): void {
       files.set(this.uri, value);
+    }
+
+    moveSync(destination: File, options?: { overwrite?: boolean }): void {
+      if (destination.exists && !options?.overwrite) {
+        throw new Error(`이미 있는 파일: ${destination.uri}`);
+      }
+      const value = this.textSync();
+      files.set(destination.uri, value);
+      this.delete();
+      this.uri = destination.uri;
+    }
+
+    delete(): void {
+      files.delete(this.uri);
     }
   }
 
