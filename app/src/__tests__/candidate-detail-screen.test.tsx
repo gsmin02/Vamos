@@ -312,6 +312,31 @@ it('어려워요에 사유가 없으면 저장을 막고 선택을 안내한다'
   expect(requestLines(requests)).toEqual([GET]);
 });
 
+it('지금 의사와 같은 선택·사유·메모는 저장하지 않는다', async () => {
+  const hard: CandidateDetail = {
+    ...candidate,
+    my_vote: { choice: 'HARD', hard_reason: 'BUDGET', memo: '비싸요', updated_at: TIME },
+  };
+  const requests = fakeFetch(BASE_URL, { [GET]: [jsonResponse(200, hard)] });
+  await openCandidate();
+  const save = await screen.findByRole('button', { name: '의사 표시 저장' });
+  expect(save).toBeDisabled();
+
+  await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), '너무 비싸요');
+  expect(save).toBeEnabled();
+  await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), ' 비싸요　');
+  expect(save).toBeDisabled();
+  await fireEvent.press(screen.getByRole('radio', { name: '식단' }));
+  expect(save).toBeEnabled();
+  await fireEvent.press(screen.getByRole('radio', { name: '예산' }));
+  await fireEvent.press(screen.getByRole('radio', { name: '상관없어요' }));
+  expect(save).toBeEnabled();
+  await fireEvent.press(screen.getByRole('radio', { name: '어려워요' }));
+  expect(save).toBeDisabled();
+  await fireEvent.press(save);
+  expect(requestLines(requests)).toEqual([GET]);
+});
+
 it('확정 후보에서는 의사 표시를 잠그고 범주와 추천 이유는 수정할 수 있다', async () => {
   const confirmed: CandidateDetail = { ...candidate, status: 'CONFIRMED', confirmed_at: TIME };
   const edited = { ...confirmed, reason: '테라스가 있어요' };

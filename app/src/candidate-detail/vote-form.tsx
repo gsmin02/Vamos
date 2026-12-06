@@ -29,9 +29,14 @@ export function VoteForm({ myVote, disabled, locked, saving, onSave }: Props) {
   const memoLength = codePointLength(memo);
   const readOnly = disabled || locked;
   const missingReason = choice === 'HARD' && hardReason === null;
+  // 지금 저장된 의사와 같으면 다시 보낼 필요가 없다.
+  const unchanged =
+    choice === myVote?.choice &&
+    (choice !== 'HARD' || (hardReason === myVote.hard_reason && (memo || null) === myVote.memo));
   const canSave =
     !readOnly &&
     choice !== null &&
+    !unchanged &&
     (choice !== 'HARD' || (hardReason !== null && memoLength <= MEMO_MAX));
 
   return (
