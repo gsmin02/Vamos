@@ -144,7 +144,7 @@
 
 ### S-07 장소 확정과 중복 통합 `server`
 
-- [ ] 장소 확정: 서버가 검색 결과에서 장소를 다시 확인해 Place 저장 → 후보 생성 — `POST /v1/shares/{share_id}/confirm` (FR-005, FR-011)
+- [x] 장소 확정: 서버가 검색 결과에서 장소를 다시 확인해 Place 저장 → 후보 생성 — `POST /v1/shares/{share_id}/confirm` (FR-005, FR-011)
 - [ ] 같은 장소면 기존 후보에 출처 추가(`merged: true`), 동시 확정의 유니크 충돌은 병합으로 처리 (FR-012, TC-03)
 - [ ] 범주 기본값은 추천 범주 (FR-011, 13.3)
 - [ ] 예외: 범주 0개·4개·허용값 밖 422 `INVALID_CATEGORY`, 추천 이유 201자 422 `INVALID_INPUT` (TC-08, TC-09)
