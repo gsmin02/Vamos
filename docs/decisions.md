@@ -51,6 +51,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D39 | 공유 요청은 마지막 정상본을 보존하는 기기 보관함에 저장한다. 거절된 요청은 수정 대기로 두고, 자동 전송은 S5 포커스에서 시작한다 | Claude·Codex |
 | D40 | 초대 참여는 토큰 → 기존 멤버 → 닉네임 순으로 판정하고, 안내 페이지와 접근 로그는 토큰을 퍼뜨리지 않게 처리한다 | Claude |
 | D41 | 공유 저장은 공백뿐인 값을 '값 없음'으로 보고 입력을 권한보다 먼저 검사한다. 동시 저장의 유니크 충돌은 되돌린 뒤 기존 항목을 다시 찾아 돌려주고, 링크 충돌 뒤 활성 항목이 사라졌거나 SQLite가 잠겨 있으면 최대 3회 다시 시도한다 | Claude |
+| D42 | 비밀 정보 검사는 gitleaks 공식 CLI로 저장소 이력 전체를 보고, 앱 번들은 `expo export` 결과를 자체 스크립트로 검사한다. GitHub secret scanning과 push protection은 켜져 있다 | Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -535,6 +536,21 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 입력·버리기: 앱의 직접 입력 화면은 장소명 입력란 하나라서 `text`로 그 입력란을 표시한다. 여행방 권한과 무관하게 입력 오류의 응답을 동일하게 유지한다. PostgreSQL `text`는 NUL 문자를 저장하지 못한다([PostgreSQL: Character Types](https://www.postgresql.org/docs/17/datatype-character.html)). 멤버십을 먼저 확인하면 비멤버는 행 잠금을 기다리지 않는다. 멤버는 잠금을 얻은 뒤 최신 상태를 확인하므로 확정(S-07)과 경합해도 바뀐 상태로 판단한다([PostgreSQL: Row-Level Locks](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)).
 - 검증: SQLite와 PostgreSQL에서 같은 요청 ID와 같은 링크의 두 요청이 모두 조회를 마친 뒤 저장하도록 해 `201/200`, 동일 `share_id`, 한 행을 확인한다. PostgreSQL(`TEST_DATABASE_URL`)에서는 링크 충돌을 낸 항목을 재조회 전에 버리고 후발 요청이 새 항목을 `201`로 저장하는지 확인한다. 입력 오류가 겹칠 때의 응답 순서와 비멤버 요청의 행 잠금 여부도 시험한다.
 - 날짜: 2026-12-06
+
+## D42. 비밀 정보 검사
+
+- 결정: CI의 `secrets` 작업이 PR과 main push마다 gitleaks 8.30.1 공식 릴리스 바이너리를 SHA-256 체크섬으로 확인해 설치하고, 저장소 이력 전체(`fetch-depth: 0`, `gitleaks git`)를 검사한다. 발견하면 종료 코드 1로 실패하고, 로그에는 값을 가린다(`--redact`). `app-bundle` 작업은 `npx expo export`로 배포 형식의 번들(iOS·Android Hermes 바이트코드, 웹 JS)을 만들고 `app/scripts/check-bundle-secrets.js`로 외부 API 키 형식, 개인 키, 자격 증명이 든 DB 주소, 서버 비밀 환경 변수명을 찾는다.
+- 배경: NFR-004는 외부 API 키와 DB 접속 정보를 저장소와 앱에 넣지 않게 하고, 저장소 검사와 앱 번들 문자열 검사로 확인한다. 저장소는 공개다.
+- 고려한 선택지: 저장소 검사 (a) `gitleaks/gitleaks-action` (b) gitleaks 공식 CLI 직접 실행 (c) GitHub secret scanning만 사용. 번들 검사 (a) 소스(`app/src`)만 검사 (b) 실제 번들 출력 검사
+- 이유: CLI 직접 실행은 버전과 체크섬을 워크플로에 고정하고, 로컬에서 같은 명령으로 재현할 수 있다. 액션은 이벤트에 따라 검사 범위를 스스로 정해 이력 전체 검사 여부가 드러나지 않는다. GitHub secret scanning은 제공자 형식 위주라 일반 키 형식을 놓칠 수 있고 PR을 실패시키지 않는다. 번들 출력을 검사하면 `EXPO_PUBLIC_` 환경 변수나 의존성으로 들어온 값까지 확인한다. Hermes 바이트코드의 ASCII 문자열은 원문 바이트로 남으므로 파일을 바이트 그대로 읽어 검사한다. gitleaks의 오탐 예외는 [.gitleaks.toml](../.gitleaks.toml)에 규칙·파일·값을 모두 지정해 둔다(현재 RFC 6455 예시 nonce 1건).
+- GitHub 설정: 2026-12-07에 `gh api repos/gsmin02/Vamos --jq '.security_and_analysis'`로 확인한 결과는 다음과 같다. 변경하지 않았다.
+
+  ```json
+  {"dependabot_security_updates":{"status":"disabled"},"secret_scanning":{"status":"enabled"},"secret_scanning_non_provider_patterns":{"status":"disabled"},"secret_scanning_push_protection":{"status":"enabled"},"secret_scanning_validity_checks":{"status":"disabled"}}
+  ```
+
+- 검증: `origin/main`(`c9219b3`)까지의 173개 커밋에서 예외 1건 외에 발견이 없었다. 임시 저장소에 무작위 AWS 액세스 키 ID와 GitHub 토큰 형식의 가짜 값을 커밋하면 `github-pat`, `aws-access-token`으로 잡혀 종료 코드 1이 나왔다. 번들 검사 스크립트는 단위 테스트(`app/scripts/check-bundle-secrets.test.js`)로 정상 번들 통과와 규칙별 실패를 확인한다.
+- 날짜: 2026-12-07
 
 ## 미결 항목
 
