@@ -14,8 +14,8 @@ export type RequestOptions = {
   token?: string;
   /** 기기 인증을 시작할 때 선택한 서버 주소. */
   baseUrl?: string;
-  /** 저장할 토큰처럼 응답에서 바로 사용하는 값에 대한 검사. */
-  validateBody?: (body: Record<string, unknown>) => boolean;
+  /** 저장할 토큰처럼 응답에서 바로 사용하는 값과 HTTP 상태에 대한 검사. */
+  validateBody?: (body: Record<string, unknown>, status: number) => boolean;
 };
 
 /** 바모스 서버에 요청하고 JSON 응답 본문을 돌려준다. 실패하면 ApiError를 던진다. */
@@ -29,7 +29,7 @@ export async function sendRequest<T>(
   if (!response.ok) {
     throw errorFromResponse(response.status, body, response.retryAfter);
   }
-  if (!isJsonObject(body) || options.validateBody?.(body) === false) {
+  if (!isJsonObject(body) || options.validateBody?.(body, response.status) === false) {
     throw unexpectedResponse(response.status);
   }
   return body as T;

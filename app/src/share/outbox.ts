@@ -1,0 +1,122 @@
+// 공유 저장의 임시 보관함(NFR-002, D22, D39).
+
+import { uuid } from 'expo';
+import { addNetworkStateListener } from 'expo-network';
+
+import { createShare } from '@/api/endpoints';
+import type { ApiError } from '@/api/errors';
+import type { CreatedShare } from '@/api/types';
+
+import { readOutbox, updateOutbox, type OutboxItem } from './outbox-storage';
+import { isCreatedShare, isShareRejection, type RejectionCode } from './share-response';
+
+export { readOutbox, type OutboxItem } from './outbox-storage';
+
+export type SendResult =
+  | { outcome: 'saved'; item: OutboxItem; share: CreatedShare }
+  | { outcome: 'rejected'; item: OutboxItem & { rejection: RejectionCode }; error: ApiError }
+  | { outcome: 'kept'; item: OutboxItem; error: unknown };
+
+/** 수정한 항목은 새 요청으로 교체한다. 재전송은 원래 요청 ID를 쓴다(D22). */
+export function addToOutbox(
+  tripId: string,
+  share: { url?: string | null; text?: string | null },
+  editingId?: string,
+): OutboxItem {
+  const item: OutboxItem = {
+    client_request_id: uuid.v4(),
+    trip_id: tripId,
+    url: share.url ?? null,
+    text: share.text ?? null,
+  };
+  updateOutbox((items) => [
+    ...items.filter((saved) => saved.client_request_id !== editingId),
+    item,
+  ]);
+  return item;
+}
+
+// 앞선 전송이 끝난 뒤 다음 전송을 시작해 같은 항목을 동시에 보내지 않는다.
+let sending: Promise<unknown> = Promise.resolve();
+
+export function flushOutbox(
+  onResult?: (result: SendResult) => void,
+  isActive = () => true,
+): Promise<SendResult[]> {
+  const sendAll = async () => {
+    const results: SendResult[] = [];
+    if (!isActive()) return results;
+    const { items, issue } = readOutbox();
+    if (issue === 'io') throw new Error('Unable to read the share outbox');
+
+    for (const item of items) {
+      if (!isActive()) break;
+      if (item.rejection) continue;
+
+      const result = await send(item);
+      if (result.outcome === 'saved') {
+        updateOutbox((current) =>
+          current.filter((saved) => saved.client_request_id !== item.client_request_id),
+        );
+      } else if (result.outcome === 'rejected') {
+        updateOutbox((current) =>
+          current.map((saved) =>
+            saved.client_request_id === item.client_request_id ? result.item : saved,
+          ),
+        );
+      }
+      results.push(result);
+      onResult?.(result);
+    }
+    return results;
+  };
+
+  const run = sending.then(sendAll, sendAll);
+  sending = run;
+  return run;
+}
+
+async function send(item: OutboxItem): Promise<SendResult> {
+  try {
+    const share = await createShare(
+      item.trip_id,
+      { client_request_id: item.client_request_id, url: item.url, text: item.text },
+      (body, status) => (status === 200 || status === 201) && isCreatedShare(body, item.trip_id),
+    );
+    return { outcome: 'saved', item, share };
+  } catch (error) {
+    if (isShareRejection(error)) {
+      return { outcome: 'rejected', item: { ...item, rejection: error.code }, error };
+    }
+    return { outcome: 'kept', item, error };
+  }
+}
+
+/** 포커스가 끝나면 연결 감시와 새 전송을 중지한다. 진행 중인 응답은 보관함에 반영한다. */
+export function startOutboxSync(
+  onResult: (result: SendResult) => void,
+  onSettled: (storageFailed: boolean) => void,
+) {
+  let active = true;
+  const flush = () => {
+    void flushOutbox(onResult, () => active).then(
+      () => {
+        if (active) onSettled(false);
+      },
+      () => {
+        if (active) onSettled(true);
+      },
+    );
+  };
+  const subscription = addNetworkStateListener(({ isConnected }) => {
+    if (isConnected) flush();
+  });
+  flush();
+  return {
+    flush,
+    stop() {
+      active = false;
+      subscription.remove();
+    },
+  };
+}
