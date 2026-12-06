@@ -134,6 +134,23 @@ it('범주만 고치면 reason을 생략하고 추천 이유를 비우면 null�
   ).toEqual([{ categories: ['CAFE', 'SHOP'] }, { reason: null }]);
 });
 
+it('범주 두 개 중 하나를 껐다 다시 켜면 대표 범주가 그대로이고 저장할 것이 없다', async () => {
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, { ...candidate, categories: ['FOOD', 'CAFE'] })],
+  });
+  await openCandidate();
+  expect(await screen.findByText('대표 범주: 맛집')).toBeOnTheScreen();
+
+  await fireEvent.press(screen.getByRole('checkbox', { name: '맛집' }));
+  expect(screen.getByText('대표 범주: 카페·디저트')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('checkbox', { name: '맛집' }));
+  expect(screen.getByText('대표 범주: 맛집')).toBeOnTheScreen();
+  const save = screen.getByRole('button', { name: '후보 정보 저장' });
+  expect(save).toBeDisabled();
+  await fireEvent.press(save);
+  expect(requestLines(requests)).toEqual([GET]);
+});
+
 it('범주 0개와 4개, 추천 이유 201 코드 포인트를 막고 공백을 뺀 200개는 저장한다', async () => {
   const reason = '🌊'.repeat(200);
   const edited = { ...candidate, categories: ['FOOD', 'SIGHT', 'CULTURE'], reason };

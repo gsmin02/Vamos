@@ -35,12 +35,17 @@ export function CandidateEditor({ categories, reason, disabled, saving, onSave }
   const canSave =
     !disabled && validCategories && !('error' in checkedReason) && Object.keys(patch).length > 0;
 
+  // 원래 있던 범주는 원래 순서 자리로 되돌리고 새로 고른 범주는 그 뒤에 붙인다.
+  // 첫 범주가 대표 범주(D17)라서, 껐다 켜기만으로 순서가 바뀌면 안 된다.
   function toggle(category: Category) {
-    setSelected((current) =>
-      current.includes(category)
-        ? current.filter((item) => item !== category)
-        : [...current, category],
-    );
+    setSelected((current) => {
+      if (current.includes(category)) return current.filter((item) => item !== category);
+      const next = [...current, category];
+      return [
+        ...categories.filter((item) => next.includes(item)),
+        ...next.filter((item) => !categories.includes(item)),
+      ];
+    });
   }
 
   return (
@@ -65,6 +70,9 @@ export function CandidateEditor({ categories, reason, disabled, saving, onSave }
           );
         })}
       </View>
+      {selected.length > 0 && (
+        <Text style={styles.text}>대표 범주: {CATEGORY_LABELS[selected[0]]}</Text>
+      )}
       {!validCategories && <Text style={styles.error}>범주는 1~3개를 골라 주세요.</Text>}
 
       <Text style={styles.heading}>추천 이유(선택)</Text>
