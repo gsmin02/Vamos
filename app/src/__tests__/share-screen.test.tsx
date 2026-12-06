@@ -1,5 +1,7 @@
 import { File, Paths } from 'expo-file-system';
+import { useLocalSearchParams } from 'expo-router';
 import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import { Text } from 'react-native';
 
 import ShareScreen from '@/app/share';
 import { getDeviceToken } from '@/auth/device-token';
@@ -87,8 +89,14 @@ function shareBodies(requests: RecordedRequest[]): unknown[] {
     .map((request) => JSON.parse(String(request.body)));
 }
 
+/** 이어지는 화면(S6 장소 확인)의 자리 */
+function ShareDetailStub() {
+  const { shareId } = useLocalSearchParams<{ shareId: string }>();
+  return <Text>장소 확인 {shareId}</Text>;
+}
+
 async function renderShareScreen(initialUrl = '/share?tripId=trip-1') {
-  await renderRouter({ share: ShareScreen }, { initialUrl });
+  await renderRouter({ share: ShareScreen, 'shares/[shareId]': ShareDetailStub }, { initialUrl });
   await screen.findByRole('radio', { name: '부산 2박 3일' });
 }
 
@@ -160,6 +168,7 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     mockNetworkListeners.forEach((listener) => listener({ isConnected: true }));
 
     await waitFor(() => expect(screen.queryByText('연결되면 자동으로 저장할게요.')).toBeNull());
+    expect(screen.getByText('저장했어요')).toBeOnTheScreen();
     const [first, retried] = shareBodies(requests);
     expect(retried).toEqual(first);
     expect(listOutbox()).toEqual([]);
@@ -215,5 +224,26 @@ describe('S5 공유 받기: 링크가 아닌 입력', () => {
     expect(retried).toMatchObject({ url: null, text: 'hello' });
     // 다른 요청이므로 보관함 항목도, 요청 ID도 새로 만든다.
     expect(retried.client_request_id).not.toBe(rejected.client_request_id);
+  });
+});
+
+describe('S5 공유 받기: 저장 완료', () => {
+  it('저장되면 저장 완료를 보여 주고 S6 장소 확인으로 이어진다 (US-01)', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue('');
+
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인하기' }));
+
+    expect(screen).toHavePathname('/shares/share-1');
+    expect(screen.getByText('장소 확인 share-1')).toBeOnTheScreen();
   });
 });

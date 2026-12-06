@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,7 +13,7 @@ import {
 
 import { listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
-import type { TripSummary } from '@/api/types';
+import type { CreatedShare, TripSummary } from '@/api/types';
 
 import {
   addToOutbox,
@@ -41,6 +42,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<OutboxItem[]>(listOutbox);
+  const [saved, setSaved] = useState<CreatedShare | null>(null);
+  const router = useRouter();
 
   useEffect(() => {
     let active = true;
@@ -60,7 +63,9 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const showResults = useCallback((results: SendResult[]) => {
     setPending(listOutbox());
     for (const result of results) {
-      if (result.outcome === 'rejected') {
+      if (result.outcome === 'saved') {
+        setSaved(result.share);
+      } else if (result.outcome === 'rejected') {
         // 거절된 요청은 보관함에서 빠졌으므로 입력란으로 되돌려 잃지 않게 한다.
         // 링크가 아니면(INVALID_URL) 입력한 글자를 장소명으로 옮겨 장소명 검색을 안내한다(TC-11).
         const notLink = result.error.code === 'INVALID_URL';
@@ -83,6 +88,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     addToOutbox(tripId, mode === 'link' ? { url: value } : { text: value });
     setInput('');
     setError(null);
+    setSaved(null);
     setPending(listOutbox());
     flushOutbox().then(showResults);
   }
@@ -162,6 +168,21 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         </Text>
       ) : null}
       <Button title="저장" onPress={save} disabled={!canSave} />
+
+      {saved ? (
+        <View style={styles.card} accessibilityLiveRegion="polite">
+          <Text style={styles.cardTitle}>저장했어요</Text>
+          <Text style={styles.hint} numberOfLines={1}>
+            {saved.source_url ?? saved.shared_text}
+          </Text>
+          <Button
+            title="장소 확인하기"
+            onPress={() =>
+              router.push({ pathname: '/shares/[shareId]', params: { shareId: saved.share_id } })
+            }
+          />
+        </View>
+      ) : null}
 
       {pending.length > 0 ? (
         <View style={styles.card}>
