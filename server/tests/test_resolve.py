@@ -310,6 +310,58 @@ def test_resolve_searches_next_clue_when_first_has_no_result(
     assert body["suggestions"] == [_suggestion(FAKE_PLACES[1])]
 
 
+THREE_CLUES = f"📍없는가게 #없는국밥 #없는분식 {NAVER_BLOG}"
+
+
+def test_resolve_without_result_for_any_clue_returns_first_query(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    place_search = _use_places(app, [])
+    share_id = _share(client, trip_id, auth_headers, text=THREE_CLUES)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [query for query, _ in place_search.calls] == ["없는가게", "없는국밥", "없는분식"]
+    assert (body["status"], body["query"], body["fail_reason"]) == (
+        "NEEDS_INPUT",
+        "없는가게",
+        "NO_RESULT",
+    )
+    assert len(body["clues"]) == 3
+
+
+def test_resolve_stops_at_clue_whose_search_fails(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    class FailingSecondSearch(RecordingPlaceSearch):
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            self.calls.append((query, region))
+            if len(self.calls) == 2:
+                raise PlaceSearchError("Kakao Local request failed")
+            return []
+
+    place_search = FailingSecondSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: place_search
+    share_id = _share(client, trip_id, auth_headers, text=THREE_CLUES)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [query for query, _ in place_search.calls] == ["없는가게", "없는국밥"]
+    assert (body["status"], body["query"], body["fail_reason"]) == (
+        "NEEDS_INPUT",
+        "없는국밥",
+        "EXTERNAL_TIMEOUT",
+    )
+
+
 def test_resolve_requires_membership(
     client: TestClient,
     auth_headers: dict[str, str],
@@ -636,6 +688,7 @@ def test_map_share_text_finds_place_when_metadata_times_out(
 
     assert (body["status"], body["query"]) == ("NEEDS_CONFIRMATION", "바모스커피 해운대점")
     assert body["suggestions"] == [_suggestion(FAKE_PLACES[0])]
+    assert link_fetcher.calls == []  # 지도 앱 공유는 메타데이터를 조회하지 않는다.
 
 
 @pytest.mark.parametrize(("failure", "url"), METADATA_FAILURES)
@@ -1335,6 +1388,49 @@ def test_confirmed_or_discarded_share_is_invalid_state(
     assert (place_search.calls, link_fetcher.calls) == ([], [])
 
 
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("no_token_and_unknown_mode", (401, "UNAUTHORIZED", None)),
+        ("outsider_and_unknown_mode", (422, "INVALID_INPUT", "mode")),
+        ("outsider_and_empty_search", (422, "INVALID_INPUT", "query")),
+        ("missing_share_and_ai_mode", (404, "NOT_FOUND", None)),
+        ("outsider_and_confirmed_share", (403, "NOT_A_MEMBER", None)),
+        ("confirmed_share_and_ai_mode", (409, "INVALID_STATE", None)),
+    ],
+)
+def test_overlapping_errors_follow_check_order(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    case: str,
+    expected: tuple[int, str, str | None],
+) -> None:
+    """인증 → 형식 → 항목 → 멤버 → 상태 → mode=ai 순서로 검사해 앞 단계의 오류를 준다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+    outsider_headers, _ = _register_device(client)
+    if "confirmed" in case:
+        _confirm(db_session, trip_id, share_id)
+    requests: dict[str, Callable[[], httpx2.Response]] = {
+        "no_token_and_unknown_mode": lambda: _resolve(client, share_id, {}, mode="llm"),
+        "outsider_and_unknown_mode": lambda: _resolve(
+            client, share_id, outsider_headers, mode="llm"
+        ),
+        "outsider_and_empty_search": lambda: _search(client, share_id, outsider_headers, {}),
+        "missing_share_and_ai_mode": lambda: _resolve(
+            client, str(uuid4()), auth_headers, mode="ai"
+        ),
+        "outsider_and_confirmed_share": lambda: _resolve(client, share_id, outsider_headers),
+        "confirmed_share_and_ai_mode": lambda: _resolve(client, share_id, auth_headers, mode="ai"),
+    }
+
+    assert _error(requests[case]()) == expected
+    assert (place_search.calls, link_fetcher.calls) == ([], [])
+
+
 @pytest.mark.parametrize("failure", ["error", "429"])
 def test_search_failure_is_unavailable_and_keeps_share(
     client: TestClient,
@@ -1496,3 +1592,88 @@ def test_save_retries_when_sqlite_is_busy(
     assert attempts == 4
     expected = ShareStatus.NEEDS_CONFIRMATION if status_code == 200 else ShareStatus.RECEIVED
     assert _stored(db_session, share_id).status == expected
+
+
+def _fail_commit(monkeypatch: pytest.MonkeyPatch, error: OperationalError, count: int) -> list[str]:
+    """저장 단계의 커밋을 count번 실패시키고 잠금·커밋·되돌리기 순서를 기록한다."""
+    events: list[str] = []
+    get_share_for_update = share_repo.get_share_for_update
+
+    def lock_with_failing_commit(db: Session, locked_id: UUID) -> SharedItem | None:
+        if "commit" not in vars(db):
+            commit, rollback = db.commit, db.rollback
+
+            def failing_commit() -> None:
+                if events.count("fail") < count:
+                    events.append("fail")
+                    raise error
+                events.append("commit")
+                commit()
+
+            def record_rollback() -> None:
+                events.append("rollback")
+                rollback()
+
+            monkeypatch.setattr(db, "commit", failing_commit)
+            monkeypatch.setattr(db, "rollback", record_rollback)
+        events.append("lock")
+        return get_share_for_update(db, locked_id)
+
+    monkeypatch.setattr(share_repo, "get_share_for_update", lock_with_failing_commit)
+    return events
+
+
+@pytest.mark.parametrize(("busy_count", "status_code"), [(3, 200), (4, 500)])
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_save_rolls_back_and_retries_when_commit_is_busy(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+    busy_count: int,
+    status_code: int,
+) -> None:
+    """실제 SQLITE_BUSY는 커밋의 UPDATE에서 난다. 되돌린 뒤 행을 다시 잠가 저장한다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    events = _fail_commit(monkeypatch, _sqlite_busy(), busy_count)
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert response.status_code == status_code
+    retried = ["lock", "fail", "rollback"] * busy_count
+    if status_code == 200:
+        assert events == [*retried, "lock", "commit"]
+    else:
+        assert events[: len(retried)] == retried
+        assert "commit" not in events
+    expected = ShareStatus.NEEDS_CONFIRMATION if status_code == 200 else ShareStatus.RECEIVED
+    assert _stored(db_session, share_id).status == expected
+
+
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_save_does_not_retry_other_operational_error(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+) -> None:
+    """SQLITE_BUSY가 아닌 DB 오류는 다시 시도하지 않고 500이다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    io_error = sqlite3.OperationalError("disk I/O error")
+    io_error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+    events = _fail_commit(monkeypatch, OperationalError("UPDATE", {}, io_error), 1)
+
+    response = _call(endpoint, client, share_id, auth_headers)
+
+    assert response.status_code == 500
+    assert events[:3] == ["lock", "fail", "rollback"]
+    assert events.count("lock") == 1
+    assert _stored(db_session, share_id).status == ShareStatus.RECEIVED
