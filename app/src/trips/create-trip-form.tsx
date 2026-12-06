@@ -16,7 +16,13 @@ import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreateTripResponse, Region } from '@/api/types';
 
-import { tripFieldFromApi, validateTrip, type TripFieldErrors } from './create-trip-validation';
+import {
+  trimTripDate,
+  trimTripText,
+  tripFieldFromApi,
+  validateTrip,
+  type TripFieldErrors,
+} from './create-trip-validation';
 
 type RegionState = { regions: Region[] } | { error: string } | null;
 type RegionSelection = Region | 'custom' | null;
@@ -57,12 +63,12 @@ export function CreateTripForm({
   async function submit() {
     if (submitLock.current) return;
     const input = {
-      name: name.trim(),
-      nickname: nickname.trim(),
-      region_name: selection === 'custom' ? customRegion.trim() : (selection?.name ?? ''),
+      name: trimTripText(name),
+      nickname: trimTripText(nickname),
+      region_name: selection === 'custom' ? trimTripText(customRegion) : (selection?.name ?? ''),
       region_code: selection === 'custom' ? null : (selection?.code ?? null),
-      start_date: startDate.trim() || null,
-      end_date: endDate.trim() || null,
+      start_date: trimTripDate(startDate),
+      end_date: trimTripDate(endDate),
     };
     const errors = validateTrip(input);
     setFieldErrors(errors);

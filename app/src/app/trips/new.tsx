@@ -1,10 +1,21 @@
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useRef } from 'react';
 
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
 export default function NewTripScreen() {
   const router = useRouter();
+  const focused = useRef(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      return () => {
+        focused.current = false;
+      };
+    }, []),
+  );
 
   return (
     <>
@@ -12,6 +23,7 @@ export default function NewTripScreen() {
       <CreateTripForm
         onCreated={async ({ trip, invite }) => {
           await saveRecentInvite(trip.trip_id, invite);
+          if (!focused.current) return;
           router.replace({
             pathname: '/trips/[tripId]/invite',
             params: { tripId: trip.trip_id },

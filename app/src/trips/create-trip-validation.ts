@@ -3,6 +3,18 @@ import type { CreateTripRequest } from '@/api/types';
 type TripField = Exclude<keyof CreateTripRequest, 'region_code'>;
 export type TripFieldErrors = Partial<Record<TripField, string>>;
 
+// Match S-03: Pydantic string constraints use Unicode White_Space.
+export function trimTripText(value: string): string {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+}
+
+// Python str.strip() also treats U+001C through U+001F as whitespace.
+export function trimTripDate(value: string): string | null {
+  return (
+    value.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, '') || null
+  );
+}
+
 function isCalendarDate(value: string): boolean {
   if (!/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);

@@ -1,12 +1,12 @@
 import * as Clipboard from 'expo-clipboard';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Button, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
-import { getTrip, reissueInvite } from '@/api/endpoints';
+import { getTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { Role } from '@/api/types';
 
-import { loadRecentInvite, saveRecentInvite, type RecentInvite } from './recent-invite';
+import { loadRecentInvite, useRecentInviteReissue, type RecentInvite } from './recent-invite';
 
 type InviteState =
   | { name: string; role: Role; invite: RecentInvite | null; storageError: boolean }
@@ -20,9 +20,12 @@ function isActive(invite: RecentInvite | null): invite is RecentInvite {
 export function TripInvite({ tripId }: { tripId: string }) {
   const [state, setState] = useState<InviteState>(null);
   const [attempt, setAttempt] = useState(0);
-  const [reissuing, setReissuing] = useState(false);
-  const [feedback, setFeedback] = useState<{ message: string; isError: boolean } | null>(null);
-  const reissueLock = useRef(false);
+  const { snapshot, getSnapshot, reissue } = useRecentInviteReissue(tripId);
+  const [linkFeedback, setLinkFeedback] = useState<{
+    snapshot: typeof snapshot;
+    message: string;
+    isError: boolean;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -63,57 +66,39 @@ export function TripInvite({ tripId }: { tripId: string }) {
     );
   }
 
-  const { name, role, invite, storageError } = state;
-
-  async function issueNewLink() {
-    if (role !== 'HOST' || reissueLock.current) return;
-    reissueLock.current = true;
-    setReissuing(true);
-    setFeedback(null);
-    try {
-      const replacement = await reissueInvite(tripId);
-      const saved = await saveRecentInvite(tripId, replacement);
-      setState({
-        name,
-        role,
-        invite: { url: replacement.url, expires_at: replacement.expires_at },
-        storageError: !saved,
-      });
-      setFeedback({ message: '새 초대 링크를 발급했어요.', isError: false });
-    } catch (error) {
-      setFeedback({ message: errorGuidance(error), isError: true });
-    } finally {
-      reissueLock.current = false;
-      setReissuing(false);
-    }
-  }
+  const { name, role, ...stored } = state;
+  const { invite, storageError } = snapshot.replacement ?? stored;
+  const reissuing = snapshot.pending;
+  const feedback = linkFeedback?.snapshot === snapshot ? linkFeedback : snapshot.feedback;
 
   async function sendInviteLink(action: 'copy' | 'share') {
-    if (reissueLock.current) return;
+    const latest = getSnapshot();
+    if (latest.pending) return;
+    const { invite } = latest.replacement ?? stored;
+    const showFeedback = (message: string, isError: boolean) =>
+      setLinkFeedback({ snapshot: latest, message, isError });
     if (!isActive(invite)) {
-      setFeedback({ message: '초대 링크가 만료됐어요.', isError: true });
+      showFeedback('초대 링크가 만료됐어요.', true);
       return;
     }
-    setFeedback(null);
+    setLinkFeedback(null);
     try {
       if (action === 'copy') {
         const copied = await Clipboard.setStringAsync(invite.url, {
           android: { isSensitive: true },
         });
-        setFeedback(
-          copied
-            ? { message: '초대 링크를 복사했어요.', isError: false }
-            : { message: '초대 링크를 복사하지 못했어요.', isError: true },
+        showFeedback(
+          copied ? '초대 링크를 복사했어요.' : '초대 링크를 복사하지 못했어요.',
+          !copied,
         );
       } else {
         await Share.share({ message: invite.url });
       }
     } catch {
-      setFeedback({
-        message:
-          action === 'copy' ? '초대 링크를 복사하지 못했어요.' : '공유 시트를 열지 못했어요.',
-        isError: true,
-      });
+      showFeedback(
+        action === 'copy' ? '초대 링크를 복사하지 못했어요.' : '공유 시트를 열지 못했어요.',
+        true,
+      );
     }
   }
 
@@ -128,9 +113,7 @@ export function TripInvite({ tripId }: { tripId: string }) {
         <>
           {activeInvite ? (
             <View style={styles.card}>
-              <Text style={styles.text} selectable>
-                {activeInvite.url}
-              </Text>
+              <Text style={styles.text}>{activeInvite.url}</Text>
               <Button
                 title="링크 복사"
                 disabled={reissuing}
@@ -152,7 +135,7 @@ export function TripInvite({ tripId }: { tripId: string }) {
             <Button
               title={reissuing ? '발급하는 중' : '초대 링크 재발급'}
               disabled={reissuing}
-              onPress={issueNewLink}
+              onPress={reissue}
             />
           </View>
           {storageError ? (

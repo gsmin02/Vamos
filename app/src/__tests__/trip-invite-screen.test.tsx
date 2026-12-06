@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
-import { fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
+import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
+import { userEvent } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
 import { Share, Text } from 'react-native';
 
@@ -15,14 +16,21 @@ jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 
 const trip: Trip = {
-  trip_id: 'trip-1',
+  trip_id: 'b89bfa96-cf56-44bc-99fa-1364b859042a',
   name: '부산 여행',
   region_code: 'BUSAN',
   region_name: '부산',
   start_date: null,
   end_date: null,
   my_role: 'HOST',
-  members: [],
+  members: [
+    {
+      user_id: 'f44683b3-be1e-4201-9dd5-7eb60362f27c',
+      nickname: '서윤',
+      role: 'HOST',
+      joined_at: '2026-12-01T10:00:00Z',
+    },
+  ],
   candidate_count: 0,
   confirmed_count: 0,
   unresolved_count: 0,
@@ -39,7 +47,7 @@ const replacement: Invite = {
   url: 'https://api.test/i/new-token',
   expires_at: invite.expires_at,
 };
-const invitePath = '/trips/trip-1/invite';
+const invitePath = `/trips/${trip.trip_id}/invite`;
 
 async function openInvite() {
   await renderRouter(
@@ -58,6 +66,102 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('초대 공유', () => {
+  it('초대 링크 텍스트에서 시스템 복사 메뉴를 열 수 없다', async () => {
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    expect((await screen.findByText(invite.url)).props.selectable).not.toBe(true);
+  });
+
+  it('재발급 중 나갔다 다시 열면 복사·공유가 잠기고 완료되면 새 링크를 보낸다', async () => {
+    const response = Promise.withResolvers<Invite>();
+    const share = jest
+      .spyOn(Share, 'share')
+      .mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+    jest.mocked(reissueInvite).mockReturnValueOnce(response.promise);
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    await userEvent.press(await screen.findByRole('button', { name: '초대 링크 재발급' }));
+    await screen.findByRole('button', { name: '발급하는 중' });
+    await testRouter.replace('/');
+    await testRouter.push(invitePath);
+    await screen.findByText(invite.url);
+
+    const copyButton = screen.getByRole('button', { name: '링크 복사' });
+    const shareButton = screen.getByRole('button', { name: '공유하기' });
+    expect(copyButton).toBeDisabled();
+    expect(shareButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: '발급하는 중' })).toBeDisabled();
+    await fireEvent.press(copyButton);
+    await fireEvent.press(shareButton);
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled();
+    expect(share).not.toHaveBeenCalled();
+
+    await act(() => response.resolve(replacement));
+    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
+    expect(screen.queryByText(invite.url)).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '링크 복사' }));
+    await fireEvent.press(screen.getByRole('button', { name: '공유하기' }));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(replacement.url, {
+      android: { isSensitive: true },
+    });
+    expect(share).toHaveBeenCalledWith({ message: replacement.url });
+    expect(reissueInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it('여행방 상세 조회가 실패하면 안내하고 다시 조회한다', async () => {
+    jest.mocked(getTrip).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
+    await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByText(invite.url)).toBeOnTheScreen();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(getTrip).toHaveBeenCalledTimes(2);
+  });
+
+  it('재발급 중 다시 연 화면에도 거절 안내를 표시하고 기존 링크를 다시 사용할 수 있다', async () => {
+    const response = Promise.withResolvers<Invite>();
+    jest.mocked(reissueInvite).mockReturnValueOnce(response.promise);
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    await userEvent.press(await screen.findByRole('button', { name: '초대 링크 재발급' }));
+    await testRouter.replace('/');
+    await testRouter.push(invitePath);
+    expect(await screen.findByRole('button', { name: '링크 복사' })).toBeDisabled();
+
+    await act(() => response.reject(new ApiError('RATE_LIMITED', 'limited', 429)));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
+    expect(screen.getByText(invite.url)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '링크 복사' })).toBeEnabled();
+  });
+
+  it('클립보드 실패 응답과 예외를 안내한다', async () => {
+    jest
+      .mocked(Clipboard.setStringAsync)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('clipboard unavailable'));
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    const copy = await screen.findByRole('button', { name: '링크 복사' });
+    await fireEvent.press(copy);
+    expect(await screen.findByRole('alert')).toHaveTextContent('초대 링크를 복사하지 못했어요.');
+    await fireEvent.press(copy);
+    expect(await screen.findByText('초대 링크를 복사했어요.')).toBeOnTheScreen();
+    await fireEvent.press(copy);
+    expect(await screen.findByRole('alert')).toHaveTextContent('초대 링크를 복사하지 못했어요.');
+  });
+
+  it('공유 시트를 열지 못하면 오류를 안내한다', async () => {
+    jest.spyOn(Share, 'share').mockRejectedValueOnce(new Error('share unavailable'));
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+    await fireEvent.press(await screen.findByRole('button', { name: '공유하기' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('공유 시트를 열지 못했어요.');
+  });
+
   it('저장한 초대 링크를 붙여넣기 클립보드와 공유 시트로 보낸다', async () => {
     const share = jest
       .spyOn(Share, 'share')

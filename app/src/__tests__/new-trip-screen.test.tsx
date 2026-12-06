@@ -1,4 +1,13 @@
-import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import {
+  act,
+  fireEvent,
+  renderRouter,
+  screen,
+  testRouter,
+  waitFor,
+} from 'expo-router/testing-library';
+import { userEvent } from '@testing-library/react-native';
+import { Text } from 'react-native';
 import { createTrip, getTrip, listRegions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import type { CreateTripResponse } from '@/api/types';
@@ -15,14 +24,21 @@ jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secur
 
 const created: CreateTripResponse = {
   trip: {
-    trip_id: 'trip-1',
+    trip_id: 'b89bfa96-cf56-44bc-99fa-1364b859042a',
     name: '부산 여행',
     region_code: 'BUSAN',
     region_name: '부산',
     start_date: null,
     end_date: null,
     my_role: 'HOST',
-    members: [],
+    members: [
+      {
+        user_id: 'f44683b3-be1e-4201-9dd5-7eb60362f27c',
+        nickname: '서윤',
+        role: 'HOST',
+        joined_at: '2026-12-01T10:00:00Z',
+      },
+    ],
     candidate_count: 0,
     confirmed_count: 0,
     unresolved_count: 0,
@@ -42,6 +58,12 @@ async function openForm() {
   );
 }
 
+async function fillRequiredFields(nickname = '서윤') {
+  await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '부산 여행');
+  await fireEvent.press(await screen.findByRole('radio', { name: '부산' }));
+  await fireEvent.changeText(screen.getByLabelText('내 닉네임'), nickname);
+}
+
 beforeEach(() => {
   jest.resetAllMocks();
   items.clear();
@@ -51,6 +73,98 @@ beforeEach(() => {
 });
 
 describe('여행방 만들기', () => {
+  it('생성 응답 전에 뒤로 가면 링크를 저장하고 목록에 머문다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      index: () => <Text>여행방 목록</Text>,
+      'trips/new': NewTripScreen,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(createTrip).toHaveBeenCalledTimes(1);
+    await testRouter.back('/');
+    expect(screen).toHavePathname('/');
+
+    await act(() => response.resolve(created));
+
+    expect(screen).toHavePathname('/');
+    expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
+    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+      { url: created.invite.url, expires_at: created.invite.expires_at },
+    ]);
+  });
+
+  it('서버가 지우는 공백을 제외하면 한 글자인 닉네임은 거절한다', async () => {
+    await openForm();
+    await fillRequiredFields('\u0085빛');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/2~12자/);
+    expect(createTrip).not.toHaveBeenCalled();
+  });
+
+  it('서버와 같은 문자·날짜 공백을 제거하고 길이 상한의 유니코드 입력을 보낸다', async () => {
+    await openForm();
+    const name = '🏖'.repeat(30);
+    const nickname = '빛'.repeat(12);
+    const regionName = '섬'.repeat(30);
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), `\u0085${name}\u00a0`);
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), `\u00a0${nickname}\u0085`);
+    await fireEvent.press(screen.getByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('지역 이름'), `\u0085${regionName}`);
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '\u001c2028-02-29\u0085');
+    await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '\u001f');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(createTrip).toHaveBeenCalledWith({
+      name,
+      nickname,
+      region_name: regionName,
+      region_code: null,
+      start_date: '2028-02-29',
+      end_date: null,
+    });
+  });
+
+  it('서버의 문자 공백에 속하지 않는 BOM과 구분 문자는 글자 수에 포함한다', async () => {
+    await openForm();
+    await fillRequiredFields('\ufeff빛');
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), `\u001c${'🏖'.repeat(30)}`);
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(screen.getByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(/1~30자/);
+    expect(createTrip).not.toHaveBeenCalled();
+
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '부산 여행');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ nickname: '\ufeff빛' }));
+  });
+
+  it('지역 목록 조회가 실패하면 안내하고 다시 조회한다', async () => {
+    jest.mocked(listRegions).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
+    await openForm();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
+    await fireEvent.press(screen.getByRole('button', { name: '지역 다시 불러오기' }));
+    expect(await screen.findByRole('radio', { name: '부산' })).toBeOnTheScreen();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(listRegions).toHaveBeenCalledTimes(2);
+  });
+
+  it('생성 일반 오류를 안내하고 제출을 다시 허용한다', async () => {
+    jest.mocked(createTrip).mockRejectedValueOnce(new ApiError('INTERNAL_ERROR', 'failed', 500));
+    await openForm();
+    await fillRequiredFields();
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
+    expect(screen).toHavePathname('/trips/new');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(createTrip).toHaveBeenCalledTimes(2);
+  });
+
   it('서버에서 받은 지역과 입력한 날짜로 여행방을 만든다', async () => {
     await openForm();
 
@@ -70,7 +184,7 @@ describe('여행방 만들기', () => {
       nickname: '서윤',
     });
     expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
-    expect(screen).toHavePathname('/trips/trip-1/invite');
+    expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`);
     expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
@@ -93,7 +207,7 @@ describe('여행방 만들기', () => {
       end_date: null,
       nickname: '여행자',
     });
-    await waitFor(() => expect(screen).toHavePathname('/trips/trip-1/invite'));
+    await waitFor(() => expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`));
   });
 
   it('빈 이름, 긴 닉네임, 선택하지 않은 지역과 역순 날짜에 입력란 오류를 표시한다', async () => {
