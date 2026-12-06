@@ -1,11 +1,11 @@
 import os
-import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpcore2
 import httpx2
 import pytest
 from fastapi import FastAPI
@@ -62,27 +62,30 @@ class _ForbiddenPlaceSearch:
 
 
 @pytest.fixture
-def no_external_calls(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
-    """공유 저장이 장소 검색, 링크 조회, DNS 조회를 부르면 테스트가 실패한다(NFR-002)."""
+def no_external_calls(client: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    """공유 저장이 장소 검색, 링크 조회, 외부 HTTP 요청을 부르면 테스트가 실패한다(NFR-002).
+
+    장소 검색 구현은 앱 수명주기가 정하므로 client가 앱을 시작한 뒤 바꾼다. Kakao Local과
+    링크 조회는 모두 httpcore2 연결 풀로 요청을 보낸다.
+    """
 
     def forbidden(*_args: object, **_kwargs: object) -> Any:
         raise AssertionError("공유 저장 중 외부 호출을 했다")
 
+    monkeypatch.setattr(app.state, "place_search_provider", _ForbiddenPlaceSearch())
     monkeypatch.setattr(link_fetcher.FakeLinkMetadataFetcher, "fetch", forbidden)
     monkeypatch.setattr(link_fetcher.SafeLinkFetcher, "fetch", forbidden)
-    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
-    monkeypatch.setattr(socket, "create_connection", forbidden)
+    monkeypatch.setattr(link_fetcher, "resolve_host", forbidden)
+    monkeypatch.setattr(httpcore2.ConnectionPool, "handle_request", forbidden)
 
 
 def test_create_share(
     client: TestClient,
-    app: FastAPI,
     auth_headers: dict[str, str],
     trip_id: str,
     db_session: Session,
     no_external_calls: None,
 ) -> None:
-    app.state.place_search_provider = _ForbiddenPlaceSearch()
     request_id = str(uuid4())
     response = _share(
         client,
