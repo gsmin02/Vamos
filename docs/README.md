@@ -125,7 +125,7 @@
 - [x] 공유 항목 저장: 외부 호출 없이 RECEIVED로 저장 — `POST /v1/trips/{trip_id}/shares` (FR-001, FR-002, NFR-001, NFR-002)
 - [x] 예외: `url`이 링크가 아니면 400 `INVALID_URL`, 빈 공유·텍스트 2000자 초과는 422 `INVALID_INPUT` (TC-11)
 - [x] 재전송: 같은 `client_request_id`면 처음 만든 항목을 돌려줌 (NFR-002)
-- [ ] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
+- [x] 같은 링크를 다시 공유하면 기존 항목을 돌려줌(`duplicate: true`), 동시에 처음 저장해도 하나만 남김 (15 데이터 오류)
 - [ ] 공유 항목 목록과 상태 필터 — `GET /v1/trips/{trip_id}/shares` (FR-006)
 - [ ] 공유 항목 버리기 — `POST /v1/shares/{share_id}/discard` (FR-006)
 - [ ] 예외: 확정된 항목을 버리면 409 `INVALID_STATE` (10.4)

@@ -1,11 +1,12 @@
 """공유 항목 저장·조회."""
 
+import hashlib
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from vamos.repositories.models import SharedItem, TripMember
+from vamos.repositories.models import SharedItem, ShareStatus, TripMember
 
 
 def add_share(db: Session, share: SharedItem) -> None:
@@ -26,5 +27,16 @@ def find_by_client_request_id(
 ) -> SharedItem | None:
     statement = select(SharedItem).where(
         SharedItem.trip_id == trip_id, SharedItem.client_request_id == client_request_id
+    )
+    return db.scalars(statement).one_or_none()
+
+
+def find_kept_by_link(db: Session, trip_id: UUID, normalized_url: str) -> SharedItem | None:
+    """정규화 링크가 같고 버리지 않은 항목. 부분 유니크 인덱스와 같은 키로 찾는다(D22, D29)."""
+    url_hash = hashlib.sha256(normalized_url.encode()).hexdigest()
+    statement = select(SharedItem).where(
+        SharedItem.trip_id == trip_id,
+        SharedItem.normalized_url_hash == url_hash,
+        SharedItem.status != ShareStatus.DISCARDED,
     )
     return db.scalars(statement).one_or_none()

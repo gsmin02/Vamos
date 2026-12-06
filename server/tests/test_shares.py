@@ -1,4 +1,7 @@
+import os
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -11,7 +14,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
-from vamos.repositories.models import Role, SharedItem, TripMember
+from vamos.repositories import share_repo
+from vamos.repositories.models import (
+    Candidate,
+    Place,
+    Provider,
+    Role,
+    SharedItem,
+    ShareStatus,
+    Trip,
+    TripMember,
+)
 from vamos.resolver import link_fetcher
 
 INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
@@ -328,3 +341,214 @@ def test_same_request_id_in_another_trip_is_new_item(
 
     assert (first.status_code, second.status_code) == (201, 201)
     assert second.json()["trip_id"] == other_trip_id
+
+
+def _add_member(client: TestClient, db_session: Session, trip_id: str) -> dict[str, str]:
+    headers, user_id = _register_device(client)
+    db_session.add(
+        TripMember(trip_id=UUID(trip_id), user_id=user_id, nickname="일행", role=Role.MEMBER)
+    )
+    db_session.commit()
+    return headers
+
+
+def _set_status(
+    db_session: Session, share_id: str, status: ShareStatus, candidate_id: UUID | None = None
+) -> None:
+    share = db_session.get(SharedItem, UUID(share_id))
+    assert share is not None
+    share.status = status
+    share.candidate_id = candidate_id
+    db_session.commit()
+
+
+def _add_candidate(db_session: Session, trip_id: str) -> UUID:
+    trip = db_session.get(Trip, UUID(trip_id))
+    assert trip is not None
+    place = Place(
+        provider=Provider.KAKAO, provider_place_id="12345678", name="○○커피", lat=35.16, lng=129.16
+    )
+    db_session.add(place)
+    db_session.flush()
+    candidate = Candidate(
+        trip_id=trip.id, place_id=place.id, added_by=trip.host_user_id, categories=["CAFE"]
+    )
+    db_session.add(candidate)
+    db_session.commit()
+    return candidate.id
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"url": INSTAGRAM + "?igsh=second"},
+        {"url": "HTTPS://WWW.INSTAGRAM.COM:443/p/XXXXXXXX/?utm_source=ig"},
+        {"text": f"이 집 어때요? {INSTAGRAM}?igsh=third"},
+    ],
+)
+def test_same_link_returns_existing_item(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    fields: dict[str, str],
+) -> None:
+    first = _share(client, trip_id, auth_headers, url=INSTAGRAM + "?igsh=first")
+    member_headers = _add_member(client, db_session, trip_id)
+
+    again = _share(client, trip_id, member_headers, **fields)
+
+    assert first.status_code == 201
+    assert again.status_code == 200
+    assert again.json() == first.json() | {"duplicate": True}
+    assert _share_count(db_session) == 1
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ShareStatus.RECEIVED, ShareStatus.NEEDS_CONFIRMATION, ShareStatus.NEEDS_INPUT],
+)
+def test_same_link_returns_unconfirmed_item_without_candidate(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    status: ShareStatus,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()["share_id"]
+    _set_status(db_session, share_id, status)
+
+    again = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    assert again.status_code == 200
+    body = again.json()
+    assert (body["share_id"], body["status"], body["candidate_id"]) == (share_id, status, None)
+    assert body["duplicate"] is True
+
+
+def test_same_link_returns_confirmed_item_with_candidate(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()["share_id"]
+    candidate_id = _add_candidate(db_session, trip_id)
+    _set_status(db_session, share_id, ShareStatus.CONFIRMED, candidate_id)
+
+    again = _share(client, trip_id, auth_headers, url=INSTAGRAM + "?igsh=again")
+
+    assert again.status_code == 200
+    body = again.json()
+    assert (body["share_id"], body["status"], body["duplicate"]) == (share_id, "CONFIRMED", True)
+    assert body["candidate_id"] == str(candidate_id)
+
+
+def test_discarded_link_is_saved_as_new_item(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM).json()["share_id"]
+    _set_status(db_session, share_id, ShareStatus.DISCARDED)
+
+    again = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    assert again.status_code == 201
+    assert again.json()["share_id"] != share_id
+    assert (again.json()["status"], again.json()["duplicate"]) == ("RECEIVED", False)
+    assert _share_count(db_session) == 2
+
+
+def test_same_link_in_another_trip_is_new_item(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    trip_payload: dict[str, str],
+) -> None:
+    other = client.post("/v1/trips", json=trip_payload, headers=auth_headers)
+    other_trip_id = other.json()["trip"]["trip_id"]
+
+    first = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    second = _share(client, other_trip_id, auth_headers, url=INSTAGRAM)
+
+    assert (first.status_code, second.status_code) == (201, 201)
+
+
+@pytest.mark.parametrize(
+    ("lookup", "fields", "duplicate"),
+    [
+        ("find_kept_by_link", {"url": INSTAGRAM}, True),
+        ("find_by_client_request_id", {"text": "○○커피"}, False),
+    ],
+)
+def test_unique_conflict_returns_item_saved_by_other_request(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    lookup: str,
+    fields: dict[str, str],
+    duplicate: bool,
+) -> None:
+    """다른 요청이 조회와 저장 사이에 같은 항목을 먼저 저장해 유니크 제약에 걸린 경우."""
+    request_id = str(uuid4())
+    first = _share(client, trip_id, auth_headers, client_request_id=request_id, **fields)
+    original = getattr(share_repo, lookup)
+    calls = 0
+
+    def miss_first_lookup(*args: Any) -> SharedItem | None:
+        nonlocal calls
+        calls += 1
+        return None if calls == 1 else original(*args)
+
+    monkeypatch.setattr(share_repo, lookup, miss_first_lookup)
+    second_id = request_id if not duplicate else str(uuid4())
+    second = _share(client, trip_id, auth_headers, client_request_id=second_id, **fields)
+
+    assert calls == 2
+    assert second.status_code == 200
+    assert second.json() == first.json() | {"duplicate": duplicate}
+    assert _share_count(db_session) == 1
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_DATABASE_URL"),
+    reason="SQLite는 쓰기를 한 연결씩만 받아 동시 저장을 재현하지 못한다",
+)
+@pytest.mark.parametrize(
+    ("same_request_id", "fields", "duplicate"),
+    [(False, {"url": INSTAGRAM}, True), (True, {"text": "○○커피"}, False)],
+)
+def test_concurrent_first_saves_keep_one_item(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    same_request_id: bool,
+    fields: dict[str, str],
+    duplicate: bool,
+) -> None:
+    """두 요청이 모두 기존 항목을 찾지 못한 뒤 동시에 저장한다(PostgreSQL)."""
+    barrier = threading.Barrier(2, timeout=10)
+    add_share = share_repo.add_share
+
+    def add_after_both_looked_up(db: Session, share: SharedItem) -> None:
+        barrier.wait()
+        add_share(db, share)
+
+    monkeypatch.setattr(share_repo, "add_share", add_after_both_looked_up)
+    request_ids = [str(uuid4())] * 2 if same_request_id else [str(uuid4()), str(uuid4())]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(
+            executor.map(
+                lambda request_id: _share(
+                    client, trip_id, auth_headers, client_request_id=request_id, **fields
+                ),
+                request_ids,
+            )
+        )
+
+    assert sorted(response.status_code for response in responses) == [200, 201]
+    assert len({response.json()["share_id"] for response in responses}) == 1
+    saved_again = next(response for response in responses if response.status_code == 200)
+    assert saved_again.json()["duplicate"] is duplicate
+    assert _share_count(db_session) == 1

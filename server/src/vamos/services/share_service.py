@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from vamos.core.errors import APIError, ErrorCode
@@ -31,8 +32,9 @@ def create_share(
     """공유 항목을 RECEIVED로 저장한다.
 
     공백만 있는 url과 text는 값이 없는 것으로 본다. 입력을 먼저 검사하고 권한을 확인한다.
-    같은 여행방에 같은 client_request_id로 만든 항목이 있으면 응답을 받지 못한 앱의
-    재전송이므로 그 항목을 돌려준다(D22).
+    기존 항목은 D22의 순서로 찾는다. 같은 여행방에 같은 client_request_id로 만든 항목이 있으면
+    응답을 받지 못한 앱의 재전송이므로 그 항목을 돌려준다. 다음으로 정규화 링크가 같고 버리지
+    않은 항목이 있으면 그 항목을 duplicate로 돌려준다.
     """
     url = _validate_url(url)
     text = text or None
@@ -40,26 +42,50 @@ def create_share(
         raise APIError(ErrorCode.INVALID_INPUT, field="text")
     require_trip_member(db, trip_id, user_id)
 
-    resent = share_repo.find_by_client_request_id(db, trip_id, client_request_id)
-    if resent is not None:
-        return SaveResult(resent, created=False, duplicate=False)
-
     source_url = url if url is not None else source_parser.find_first_url(text or "")
+    normalized_url = None if source_url is None else source_parser.normalize_url(source_url)
+    existing = _find_existing(db, trip_id, client_request_id, normalized_url)
+    if existing is not None:
+        return existing
+
     now = utc_now()
     share = SharedItem(
         trip_id=trip_id,
         shared_by=user_id,
         client_request_id=client_request_id,
         source_url=source_url,
-        normalized_url=None if source_url is None else source_parser.normalize_url(source_url),
+        normalized_url=normalized_url,
         source_type=_source_type(source_url),
         shared_text=text,
         created_at=now,
         updated_at=now,
     )
-    share_repo.add_share(db, share)
-    db.commit()
+    try:
+        share_repo.add_share(db, share)
+        db.commit()
+    except IntegrityError:
+        # 같은 요청 ID나 같은 링크를 다른 요청이 먼저 저장했다. 유니크 제약이 막은 항목을
+        # 다시 찾아 돌려준다. 찾지 못하면 다른 제약 위반이므로 그대로 올린다.
+        db.rollback()
+        existing = _find_existing(db, trip_id, client_request_id, normalized_url)
+        if existing is None:
+            raise
+        return existing
     return SaveResult(share, created=True, duplicate=False)
+
+
+def _find_existing(
+    db: Session, trip_id: UUID, client_request_id: UUID, normalized_url: str | None
+) -> SaveResult | None:
+    resent = share_repo.find_by_client_request_id(db, trip_id, client_request_id)
+    if resent is not None:
+        return SaveResult(resent, created=False, duplicate=False)
+    if normalized_url is None:
+        return None
+    same_link = share_repo.find_kept_by_link(db, trip_id, normalized_url)
+    if same_link is not None:
+        return SaveResult(same_link, created=False, duplicate=True)
+    return None
 
 
 def _validate_url(url: str | None) -> str | None:
