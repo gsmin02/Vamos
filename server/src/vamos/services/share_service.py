@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.repositories import share_repo
 from vamos.repositories.models import SharedItem, SourceType, utc_now
@@ -19,10 +20,17 @@ def create_share(
     url: str | None,
     text: str | None,
 ) -> SharedItem:
-    """공유 항목을 RECEIVED로 저장한다."""
+    """공유 항목을 RECEIVED로 저장한다.
+
+    공백만 있는 url과 text는 값이 없는 것으로 본다. 입력을 먼저 검사하고 권한을 확인한다.
+    """
+    url = _validate_url(url)
+    text = text or None
+    if url is None and text is None:
+        raise APIError(ErrorCode.INVALID_INPUT, field="text")
     require_trip_member(db, trip_id, user_id)
 
-    source_url = url if url is not None else _first_url(text)
+    source_url = url if url is not None else source_parser.find_first_url(text or "")
     now = utc_now()
     share = SharedItem(
         trip_id=trip_id,
@@ -40,8 +48,14 @@ def create_share(
     return share
 
 
-def _first_url(text: str | None) -> str | None:
-    return None if text is None else source_parser.find_first_url(text)
+def _validate_url(url: str | None) -> str | None:
+    """앞뒤 공백을 지운 링크. http/https 절대 주소가 아니거나 2048자를 넘으면 400이다."""
+    if url is None or not url.strip():
+        return None
+    try:
+        return source_parser.validate_url(url)
+    except source_parser.InvalidUrlError:
+        raise APIError(ErrorCode.INVALID_URL, field="url") from None
 
 
 def _source_type(source_url: str | None) -> SourceType:

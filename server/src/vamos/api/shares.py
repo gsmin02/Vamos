@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
 from vamos.core.auth import CurrentUserId
@@ -17,10 +17,19 @@ from vamos.services import share_service
 router = APIRouter(prefix="/v1", tags=["shares"])
 
 
+def _strip(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+ShareText = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=r"^[^\x00]*$")
+]
+
+
 class ShareCreate(BaseModel):
-    client_request_id: UUID
+    client_request_id: Annotated[UUID, BeforeValidator(_strip)]
     url: str | None = None
-    text: str | None = None
+    text: ShareText | None = None
 
 
 class UserRef(BaseModel):

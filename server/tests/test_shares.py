@@ -162,3 +162,119 @@ def test_share_requires_membership(
     assert (missing.status_code, missing.json()["error"]["code"]) == (404, "NOT_FOUND")
     assert (anonymous.status_code, anonymous.json()["error"]["code"]) == (401, "UNAUTHORIZED")
     assert _share_count(db_session) == 0
+
+
+def _error(response: httpx2.Response) -> tuple[int, str, str | None]:
+    error = response.json()["error"]
+    return response.status_code, error["code"], error["field"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "여기 가 보자",
+        "www.instagram.com/p/XXXXXXXX/",
+        "ftp://example.com/place",
+        "https://user:secret@example.com/place",
+        "https://",
+        "https://example.com/" + "a" * 2029,  # 2049자
+    ],
+)
+def test_share_rejects_url_that_is_not_link(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session, url: str
+) -> None:
+    response = _share(client, trip_id, auth_headers, url=url, text="○○커피")
+
+    assert _error(response) == (400, "INVALID_URL", "url")
+    assert response.json()["error"]["message"] == "링크를 찾지 못했어요. 장소명을 입력해 주세요."
+    assert _share_count(db_session) == 0
+
+
+def test_share_accepts_url_up_to_2048_characters(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    url = "https://example.com/" + "a" * 2028
+    assert len(url) == 2048
+
+    response = _share(client, trip_id, auth_headers, url=f"  {url}\n")
+
+    assert response.status_code == 201
+    assert response.json()["source_url"] == url
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"url": None, "text": None},
+        {"url": "", "text": ""},
+        {"url": "  ", "text": " \n\t"},
+    ],
+)
+def test_share_rejects_empty_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    fields: dict[str, Any],
+) -> None:
+    response = _share(client, trip_id, auth_headers, **fields)
+
+    assert _error(response) == (422, "INVALID_INPUT", "text")
+    assert _share_count(db_session) == 0
+
+
+@pytest.mark.parametrize("character", ["가", "😀"])
+def test_share_text_length_counts_code_points(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    character: str,
+) -> None:
+    accepted = _share(client, trip_id, auth_headers, text=f"  {character * 2000}  ")
+    rejected = _share(client, trip_id, auth_headers, text=character * 2001)
+
+    assert accepted.status_code == 201
+    assert accepted.json()["shared_text"] == character * 2000
+    assert _error(rejected) == (422, "INVALID_INPUT", "text")
+    assert _share_count(db_session) == 1
+
+
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"client_request_id": None}, "client_request_id"),
+        ({"client_request_id": "0f8e"}, "client_request_id"),
+        ({"client_request_id": 123}, "client_request_id"),
+        ({"client_request_id": ""}, "client_request_id"),
+        ({"url": 123}, "url"),
+        ({"text": ["○○커피"]}, "text"),
+        ({"text": "○○\x00커피"}, "text"),
+    ],
+)
+def test_share_rejects_invalid_fields(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    fields: dict[str, Any],
+    field: str,
+) -> None:
+    body = {"client_request_id": str(uuid4()), "text": "○○커피"} | fields
+    response = client.post(f"/v1/trips/{trip_id}/shares", json=body, headers=auth_headers)
+
+    assert _error(response) == (422, "INVALID_INPUT", field)
+    assert _share_count(db_session) == 0
+
+
+def test_share_requires_client_request_id(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    response = client.post(
+        f"/v1/trips/{trip_id}/shares", json={"text": "○○커피"}, headers=auth_headers
+    )
+    padded = _share(client, trip_id, auth_headers, client_request_id=f" {uuid4()} ", text="○○커피")
+
+    assert _error(response) == (422, "INVALID_INPUT", "client_request_id")
+    assert padded.status_code == 201
