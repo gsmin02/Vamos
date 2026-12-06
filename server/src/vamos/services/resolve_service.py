@@ -281,7 +281,7 @@ def _resolve(
 def _kakao_place_id(url: str) -> str | None:
     """카카오맵 링크의 장소 ID. 장소 페이지 경로, 지도 링크 경로나 itemId 파라미터에서 읽는다.
 
-    단축 링크(kko.to)는 리다이렉트를 따라가야 ID가 보이므로 읽지 않는다(D42).
+    단축 링크(kko.to)는 리다이렉트를 따라가야 ID가 보이므로 읽지 않는다(D43).
     """
     parts = urlsplit(url)
     host = (parts.hostname or "").removesuffix(".")
