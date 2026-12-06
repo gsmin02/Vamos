@@ -1,0 +1,31 @@
+// 장소 확인(S6)과 미확인 목록에 보여 주는 값 목록(api.md 4장)의 한국어 이름.
+
+import type { Category, Clue, SourceType } from '@/api/types';
+
+/** 범주 이름. 표시 순서도 이 순서다(api.md 4장). */
+export const CATEGORY_LABELS: Record<Category, string> = {
+  FOOD: '맛집',
+  CAFE: '카페·디저트',
+  SIGHT: '관광·산책',
+  CULTURE: '체험·문화',
+  SHOP: '쇼핑',
+  STAY: '숙소',
+  ETC: '기타',
+};
+
+export const CATEGORIES = Object.keys(CATEGORY_LABELS) as Category[];
+
+/** 어디서 온 공유 항목인지. "{이름}에서 찾았어요"처럼 쓴다. */
+export const SOURCE_LABELS: Record<SourceType, string> = {
+  INSTAGRAM: '인스타그램 링크',
+  NAVER_BLOG: '네이버 블로그 링크',
+  NAVER_MAP: '네이버 지도 링크',
+  KAKAO_MAP: '카카오맵 링크',
+  SCREENSHOT: '스크린샷',
+  OTHER: '공유한 내용',
+};
+
+/** 단서 하나를 "○○커피 · 해운대점 · 부산"처럼 잇는다. 없는 값은 뺀다. */
+export function clueText(clue: Clue): string {
+  return [clue.name, clue.branch, clue.region].filter(Boolean).join(' · ');
+}
