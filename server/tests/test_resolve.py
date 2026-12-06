@@ -1217,7 +1217,15 @@ def test_search_accepts_query_of_1_to_100_characters(
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"query": None}, {"query": ""}, {"query": "   "}, {"query": "가" * 101}, {"query": 1}],
+    [
+        {},
+        {"query": None},
+        {"query": ""},
+        {"query": "   "},
+        {"query": "가" * 101},
+        {"query": 1},
+        {"query": "바모스\x00커피"},
+    ],
 )
 def test_search_rejects_invalid_query(
     client: TestClient,

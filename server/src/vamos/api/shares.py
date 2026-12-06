@@ -74,7 +74,13 @@ class ShareList(BaseModel):
 
 class ShareSearch(BaseModel):
     query: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_LENGTH)
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=MAX_QUERY_LENGTH,
+            pattern=r"^[^\x00]*$",  # ShareText와 같게 NUL을 받지 않는다.
+        ),
     ]
 
 
