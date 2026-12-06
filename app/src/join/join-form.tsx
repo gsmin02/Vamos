@@ -3,12 +3,15 @@ import { useCallback, useRef, useState } from 'react';
 import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { joinTrip } from '@/api/endpoints';
-import { errorGuidance, INVITE_EXPIRED_GUIDANCE } from '@/api/error-guidance';
+import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Trip } from '@/api/types';
 import { trimTripText } from '@/trips/create-trip-validation';
 
 import { NICKNAME_RULE, validateNickname } from './nickname';
+
+// 서버의 INVITE_EXPIRED 응답과 같은 문구를 쓰도록 공용 안내 표에서 가져온다.
+const INVITE_EXPIRED_GUIDANCE = errorGuidance(new ApiError('INVITE_EXPIRED', '', null));
 
 export function ExpiredInvite() {
   const router = useRouter();

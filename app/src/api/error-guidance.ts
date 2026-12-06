@@ -5,7 +5,6 @@
 import { ApiError, type ClientErrorCode, type ErrorCode } from './errors';
 
 const RETRY_LATER = '잠시 후 다시 시도해 주세요.';
-export const INVITE_EXPIRED_GUIDANCE = '만료된 초대예요. 방장에게 새 초대 링크를 요청해 주세요.';
 
 const GUIDANCE: Record<ErrorCode | ClientErrorCode, string> = {
   INVALID_URL: '링크를 찾지 못했어요. 장소명을 입력해 주세요.',
@@ -23,7 +22,7 @@ const GUIDANCE: Record<ErrorCode | ClientErrorCode, string> = {
   NICKNAME_TAKEN: '이미 쓰는 닉네임이에요. 다른 닉네임을 입력해 주세요.',
   CANDIDATE_LOCKED: '확정된 후보는 의사를 바꿀 수 없어요.',
   INVALID_STATE: '이미 처리된 항목이에요.',
-  INVITE_EXPIRED: INVITE_EXPIRED_GUIDANCE,
+  INVITE_EXPIRED: '만료된 초대예요. 방장에게 새 초대 링크를 요청해 주세요.',
   RATE_LIMITED: RETRY_LATER,
   INTERNAL_ERROR: RETRY_LATER,
   EXTERNAL_UNAVAILABLE: '지금은 장소를 찾을 수 없어요. 나중에 다시 시도해 주세요.',
