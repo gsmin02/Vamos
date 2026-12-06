@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Button, Pressable, Text, TextInput, View } from 'react-native';
 
 import type { CandidatePatch, Category } from '@/api/types';
@@ -6,6 +5,7 @@ import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { checkReason, REASON_MAX } from '@/resolve/text';
 
 import { styles } from './styles';
+import { useDraft } from './use-draft';
 
 type Props = {
   categories: Category[];
@@ -15,17 +15,18 @@ type Props = {
   onSave: (patch: CandidatePatch) => void;
 };
 
+function sameCategories(a: Category[], b: Category[]) {
+  return a.length === b.length && a.every((category, index) => category === b[index]);
+}
+
 export function CandidateEditor({ categories, reason, disabled, saving, onSave }: Props) {
-  const [selected, setSelected] = useState(categories);
-  const [reasonText, setReasonText] = useState(reason ?? '');
+  const [selected, setSelected] = useDraft(categories, sameCategories);
+  const [reasonText, setReasonText] = useDraft(reason ?? '');
   const checkedReason = checkReason(reasonText);
   const validCategories = selected.length >= 1 && selected.length <= 3;
   const patch: CandidatePatch = {};
 
-  if (
-    selected.length !== categories.length ||
-    selected.some((category, index) => category !== categories[index])
-  ) {
+  if (!sameCategories(selected, categories)) {
     patch.categories = selected;
   }
   if ('reason' in checkedReason && checkedReason.reason !== reason) {

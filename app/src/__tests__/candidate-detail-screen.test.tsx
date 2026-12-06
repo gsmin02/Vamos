@@ -507,13 +507,47 @@ it('저장 완료 후 조회가 포커스 복귀 직후의 느린 조회보다 �
   await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
   await testRouter.push('/other');
   await testRouter.back(`/candidates/${ID}`);
-  expect(screen.getByLabelText('후보 정보 불러오는 중')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('후보 정보 불러오는 중')).toBeNull();
 
   await act(() => write.resolve(jsonResponse(200, edited)));
   expect(await screen.findByRole('checkbox', { name: '쇼핑' })).toBeChecked();
   await act(() => stale.resolve(jsonResponse(200, candidate)));
   expect(screen.getByRole('checkbox', { name: '쇼핑' })).toBeChecked();
   expect(requestLines(requests)).toEqual([GET, PATCH, GET, GET]);
+});
+
+it('포커스를 되찾아 다시 읽어도 손댄 초안은 남기고 손대지 않은 값만 새로 반영한다', async () => {
+  const latest = { ...candidate, reason: '다른 멤버가 고친 추천 이유' };
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [candidate, latest].map((detail) => jsonResponse(200, detail)),
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '어려워요' }));
+  await fireEvent.press(screen.getByRole('radio', { name: '예산' }));
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+
+  expect(await screen.findByDisplayValue(latest.reason)).toBeOnTheScreen();
+  expect(requestLines(requests)).toEqual([GET, GET]);
+  expect(screen.getByRole('radio', { name: '어려워요' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '예산' })).toBeChecked();
+  expect(screen.getByRole('button', { name: '후보 정보 저장' })).toBeDisabled();
+});
+
+it('포커스 복귀 조회가 실패해도 화면과 초안을 유지하고 안내한다', async () => {
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, candidate), jsonResponse(500, {})],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '상관없어요' }));
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+
+  expect(await screen.findByRole('alert')).toBeOnTheScreen();
+  expect(requestLines(requests)).toEqual([GET, GET]);
+  expect(screen.getByText(candidate.place.name)).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '상관없어요' })).toBeChecked();
+  expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
 });
 
 it('어려워요 초안을 쓰는 중 후보 정보를 저장해도 어려워요 초안이 남는다', async () => {

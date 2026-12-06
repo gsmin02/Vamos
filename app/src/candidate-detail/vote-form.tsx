@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Button, Pressable, Text, TextInput, View } from 'react-native';
 
 import type { Choice, HardReason, MyVote, VoteRequest } from '@/api/types';
@@ -6,6 +5,7 @@ import { codePointLength } from '@/resolve/text';
 import { trimTripText } from '@/trips/create-trip-validation';
 
 import { styles } from './styles';
+import { useDraft } from './use-draft';
 import { CHOICE_LABELS, HARD_REASON_LABELS } from './vote-labels';
 
 const CHOICES = Object.keys(CHOICE_LABELS) as Choice[];
@@ -22,9 +22,9 @@ type Props = {
 };
 
 export function VoteForm({ myVote, disabled, locked, saving, onSave }: Props) {
-  const [choice, setChoice] = useState(myVote?.choice ?? null);
-  const [hardReason, setHardReason] = useState(myVote?.hard_reason ?? null);
-  const [memoText, setMemoText] = useState(myVote?.memo ?? '');
+  const [choice, setChoice] = useDraft(myVote?.choice ?? null);
+  const [hardReason, setHardReason] = useDraft(myVote?.hard_reason ?? null);
+  const [memoText, setMemoText] = useDraft(myVote?.memo ?? '');
   const memo = trimTripText(memoText);
   const memoLength = codePointLength(memo);
   const readOnly = disabled || locked;

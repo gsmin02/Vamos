@@ -25,44 +25,46 @@ const pendingSaves = new Map<string, PendingSave>();
 export function useCandidateDetail(candidateId: string) {
   const [state, setState] = useState<DetailState>({ kind: 'loading' });
   const [saving, setSaving] = useState<SaveKind | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [voteLocked, setVoteLocked] = useState(false);
   const watchSave = useRef<((pending: PendingSave) => void) | null>(null);
   const formKeys = useRef<FormKeys>({ candidate: 0, vote: 0 });
   const begin = useLatestRequest();
 
-  /** background면 지금 화면과 작성 중인 입력을 그대로 둔 채 다시 읽는다. */
-  const load = useCallback(
-    (background = false) => {
-      const isCurrent = begin();
-      if (!background) {
+  const load = useCallback(() => {
+    const isCurrent = begin();
+    // 같은 후보를 이미 보여 주고 있으면 화면과 작성 중인 입력을 그대로 둔 채 다시 읽는다.
+    const shown = (current: DetailState) =>
+      current.kind === 'ready' && current.detail.candidate_id === candidateId;
+    setState((current) => (shown(current) ? current : { kind: 'loading' }));
+    return getCandidate(candidateId).then(
+      (detail) => {
+        if (!isCurrent()) return;
         setVoteLocked(false);
-        setState({ kind: 'loading' });
-      }
-      return getCandidate(candidateId).then(
-        (detail) => {
-          if (isCurrent()) setState({ kind: 'ready', detail, keys: { ...formKeys.current } });
-        },
-        (error: unknown) => {
-          if (isCurrent()) setState({ kind: 'failed', message: errorGuidance(error) });
-        },
-      );
-    },
-    [begin, candidateId],
-  );
+        setErrorMessage(null);
+        setState({ kind: 'ready', detail, keys: { ...formKeys.current } });
+      },
+      (error: unknown) => {
+        if (!isCurrent()) return;
+        const message = errorGuidance(error);
+        setErrorMessage(message);
+        setState((current) => (shown(current) ? current : { kind: 'failed', message }));
+      },
+    );
+  }, [begin, candidateId]);
 
   useFocusEffect(
     useCallback(() => {
       function watch(pending: PendingSave) {
         setSaving(pending.kind);
-        setSaveError(null);
+        setErrorMessage(null);
         void pending.outcome.then((outcome) => {
           if (watchSave.current !== watch) return;
           if (outcome.success) {
             // 복귀 직후 조회가 저장 전 상태를 읽었어도 이 조회로 교체한다.
             // 저장한 폼만 새 값으로 초기화하고, 다시 읽을 때까지 저장 잠금을 유지한다.
             formKeys.current[pending.kind] += 1;
-            void load(true).then(() => {
+            void load().then(() => {
               if (watchSave.current === watch) setSaving(null);
             });
             return;
@@ -76,7 +78,7 @@ export function useCandidateDetail(candidateId: string) {
           ) {
             setVoteLocked(true);
           } else {
-            setSaveError(errorGuidance(outcome.error));
+            setErrorMessage(errorGuidance(outcome.error));
           }
         });
       }
@@ -108,5 +110,5 @@ export function useCandidateDetail(candidateId: string) {
     watch(pending);
   }
 
-  return { state, load, save, saving, saveError, voteLocked };
+  return { state, load, save, saving, errorMessage, voteLocked };
 }

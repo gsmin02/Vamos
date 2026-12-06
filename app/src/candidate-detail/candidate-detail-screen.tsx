@@ -32,7 +32,7 @@ function safeSourceUrl(value: string | null): string | null {
 }
 
 export function CandidateDetailScreen({ candidateId }: { candidateId: string }) {
-  const { state, load, save, saving, saveError, voteLocked } = useCandidateDetail(candidateId);
+  const { state, load, save, saving, errorMessage, voteLocked } = useCandidateDetail(candidateId);
   const [linkError, setLinkError] = useState<string | null>(null);
 
   if (state.kind === 'loading') {
@@ -116,9 +116,9 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         hard_reasons={detail.hard_reasons}
         hard_memos={detail.hard_memos}
       />
-      {saveError && (
+      {errorMessage && (
         <Text accessibilityRole="alert" style={styles.error}>
-          {saveError}
+          {errorMessage}
         </Text>
       )}
     </ScrollView>
