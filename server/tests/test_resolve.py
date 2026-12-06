@@ -1,0 +1,327 @@
+"""기본 해석과 재검색(S-06) 테스트. 외부 호출은 fake 장소 검색과 가짜 링크 조회로 바꾼다."""
+
+from collections.abc import Callable, Sequence
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
+from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
+from vamos.api import shares
+from vamos.core.regions import REGIONS
+from vamos.repositories import share_repo
+from vamos.repositories.models import Role, SharedItem, ShareStatus, TripMember
+from vamos.resolver.link_fetcher import LinkMetadata
+
+NAVER_BLOG = "https://blog.naver.com/vamos/1"
+INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
+BUSAN = REGIONS["BUSAN"]
+
+
+class RecordingPlaceSearch:
+    """fake 장소 검색을 감싸 검색어와 지역을 기록한다."""
+
+    def __init__(self, places: Sequence[PlaceSuggestion] = FAKE_PLACES) -> None:
+        self._provider = FakePlaceSearchProvider(places)
+        self.calls: list[tuple[str, SearchRegion]] = []
+
+    def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        self.calls.append((query, region))
+        return self._provider.search(query, region)
+
+
+class StubLinkFetcher:
+    """정해 둔 메타데이터를 돌려주고 조회한 링크를 기록한다."""
+
+    def __init__(self, metadata: LinkMetadata | None = None) -> None:
+        self.metadata = metadata or LinkMetadata(title=None)
+        self.calls: list[str] = []
+
+    def fetch(self, url: str) -> LinkMetadata:
+        self.calls.append(url)
+        return self.metadata
+
+
+@pytest.fixture
+def place_search(app: FastAPI) -> RecordingPlaceSearch:
+    provider = RecordingPlaceSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+    return provider
+
+
+@pytest.fixture
+def link_fetcher(app: FastAPI) -> StubLinkFetcher:
+    fetcher = StubLinkFetcher()
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    return fetcher
+
+
+def _place(
+    place_id: str,
+    name: str,
+    road_address: str | None = "부산 해운대구 바모스로 11",
+    lat: float = 35.1587,
+    lng: float = 129.1604,
+) -> PlaceSuggestion:
+    return PlaceSuggestion(
+        provider_place_id=place_id,
+        name=name,
+        address=None,
+        road_address=road_address,
+        lat=lat,
+        lng=lng,
+        category_group_code="CE7",
+        place_url=f"https://place.map.kakao.com/{place_id}",
+    )
+
+
+def _use_places(app: FastAPI, places: Sequence[PlaceSuggestion]) -> RecordingPlaceSearch:
+    provider = RecordingPlaceSearch(places)
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+    return provider
+
+
+def _register_device(client: TestClient) -> tuple[dict[str, str], UUID]:
+    response = client.post("/v1/devices")
+    assert response.status_code == 201
+    device = response.json()
+    return {"Authorization": f"Bearer {device['device_token']}"}, UUID(device["user_id"])
+
+
+def _share(client: TestClient, trip_id: str, headers: dict[str, str], **fields: Any) -> str:
+    body = {"client_request_id": str(uuid4()), **fields}
+    response = client.post(f"/v1/trips/{trip_id}/shares", json=body, headers=headers)
+    assert response.status_code == 201
+    return str(response.json()["share_id"])
+
+
+def _resolve(
+    client: TestClient, share_id: str, headers: dict[str, str], **params: str
+) -> httpx2.Response:
+    return client.post(f"/v1/shares/{share_id}/resolve", params=params, headers=headers)
+
+
+def _error(response: httpx2.Response) -> tuple[int, str, str | None]:
+    error = response.json()["error"]
+    return response.status_code, error["code"], error["field"]
+
+
+def _suggestion(place: PlaceSuggestion) -> dict[str, Any]:
+    return place.model_dump(mode="json")
+
+
+def _stored(db_session: Session, share_id: str) -> SharedItem:
+    db_session.expire_all()
+    share = db_session.get(SharedItem, UUID(share_id))
+    assert share is not None
+    return share
+
+
+def _add_member(client: TestClient, db_session: Session, trip_id: str) -> dict[str, str]:
+    headers, user_id = _register_device(client)
+    db_session.add(
+        TripMember(trip_id=UUID(trip_id), user_id=user_id, nickname="일행", role=Role.MEMBER)
+    )
+    db_session.commit()
+    return headers
+
+
+# 1. 기본 해석
+
+
+def test_resolve_searches_clue_in_trip_region(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 해운대점 {NAVER_BLOG}")
+
+    response = _resolve(client, share_id, auth_headers)
+
+    assert response.status_code == 200
+    clue = {"name": "바모스커피", "branch": "해운대점", "region": None}
+    assert response.json() == {
+        "share_id": share_id,
+        "status": "NEEDS_CONFIRMATION",
+        "source_type": "NAVER_BLOG",
+        "query": "바모스커피 해운대점",
+        "clues": [clue],
+        "suggestions": [_suggestion(FAKE_PLACES[0])],
+        "fail_reason": None,
+    }
+    assert link_fetcher.calls == [NAVER_BLOG]
+    assert place_search.calls == [("바모스커피 해운대점", BUSAN)]
+    share = _stored(db_session, share_id)
+    assert (share.status, share.clues, share.fail_reason) == (
+        ShareStatus.NEEDS_CONFIRMATION,
+        [clue],
+        None,
+    )
+
+
+def test_resolve_reads_clues_from_link_metadata(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    link_fetcher.metadata = LinkMetadata(title="여행 기록", description="📍바모스 전망대")
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"]) == ("NEEDS_CONFIRMATION", "바모스 전망대")
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[2])]
+    share = _stored(db_session, share_id)
+    assert share.meta_title == "여행 기록"
+    listed = client.get(f"/v1/trips/{trip_id}/shares", headers=auth_headers).json()["shares"]
+    assert listed[0]["meta_title"] == "여행 기록"
+    assert listed[0]["clues"] == [{"name": "바모스 전망대", "branch": None, "region": None}]
+
+
+def test_resolve_returns_at_most_five_suggestions(
+    client: TestClient, app: FastAPI, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    class ManyResults:
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            return [_place(str(number), f"바모스커피 {number}호점") for number in range(7)]
+
+    app.dependency_overrides[shares.get_place_search] = ManyResults
+    app.dependency_overrides[shares.get_link_fetcher] = StubLinkFetcher
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [item["provider_place_id"] for item in body["suggestions"]] == list("01234")
+
+
+def test_resolve_uses_region_name_for_trip_without_region_code(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    trip = {"name": "남쪽 여행", "region_name": "바모스섬", "nickname": "서윤"}
+    response = client.post("/v1/trips", json=trip, headers=auth_headers)
+    trip_id = str(response.json()["trip"]["trip_id"])
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+
+    _resolve(client, share_id, auth_headers)
+
+    assert place_search.calls == [("바모스커피", SearchRegion("바모스섬"))]
+
+
+def test_resolve_searches_place_name_of_map_share_without_fetching_link(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """지도 앱 공유는 장소명으로 검색하고 공유 주소와 같은 결과를 앞에 둔다(설계서 10.2)."""
+    haeundae = _place("1", "바모스커피", road_address="부산 해운대구 바모스로 11")
+    suyeong = _place("2", "바모스커피", road_address="부산 수영구 바모스로 44")
+    place_search = _use_places(app, [haeundae, suyeong])
+    text = "[네이버 지도]\n바모스커피\n부산 수영구  바모스로 44\nhttps://naver.me/abcd"
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert body["source_type"] == "NAVER_MAP"
+    assert body["query"] == "바모스커피"
+    assert body["clues"] == [{"name": "바모스커피", "branch": None, "region": None}]
+    assert body["suggestions"] == [_suggestion(suyeong), _suggestion(haeundae)]
+    assert place_search.calls == [("바모스커피", BUSAN)]
+    assert link_fetcher.calls == []
+
+
+def test_resolve_searches_next_clue_when_first_has_no_result(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    text = f"📍없는가게 #바모스국밥 {NAVER_BLOG}"
+    share_id = _share(client, trip_id, auth_headers, text=text)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert [query for query, _ in place_search.calls] == ["없는가게", "바모스국밥"]
+    assert body["query"] == "바모스국밥"
+    assert [clue["name"] for clue in body["clues"]] == ["없는가게", "바모스국밥"]
+    assert body["suggestions"] == [_suggestion(FAKE_PLACES[1])]
+
+
+def test_resolve_requires_membership(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    outsider_headers, _ = _register_device(client)
+
+    assert _error(_resolve(client, share_id, outsider_headers)) == (403, "NOT_A_MEMBER", None)
+    assert _error(_resolve(client, str(uuid4()), auth_headers)) == (404, "NOT_FOUND", None)
+    assert _error(_resolve(client, share_id, {})) == (401, "UNAUTHORIZED", None)
+    malformed = _resolve(client, "not-a-uuid", auth_headers)
+    assert _error(malformed) == (422, "INVALID_INPUT", "share_id")
+    assert place_search.calls == []
+    assert link_fetcher.calls == []
+    assert _stored(db_session, share_id).status == ShareStatus.RECEIVED
+
+
+def test_member_resolves_share_of_other_member(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    member_headers = _add_member(client, db_session, trip_id)
+
+    response = _resolve(client, share_id, member_headers)
+
+    assert response.json()["status"] == "NEEDS_CONFIRMATION"
+
+
+def test_resolve_checks_membership_before_locking_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    outsider_headers, _ = _register_device(client)
+    locked: list[UUID] = []
+    get_share_for_update: Callable[[Session, UUID], SharedItem | None] = (
+        share_repo.get_share_for_update
+    )
+
+    def record_lock(db: Session, locked_id: UUID) -> SharedItem | None:
+        locked.append(locked_id)
+        return get_share_for_update(db, locked_id)
+
+    monkeypatch.setattr(share_repo, "get_share_for_update", record_lock)
+
+    assert _error(_resolve(client, share_id, outsider_headers)) == (403, "NOT_A_MEMBER", None)
+    assert locked == []
+    assert _resolve(client, share_id, auth_headers).status_code == 200
+    assert locked == [UUID(share_id)]
