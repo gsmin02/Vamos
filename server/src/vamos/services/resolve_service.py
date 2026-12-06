@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from time import monotonic
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -31,6 +32,8 @@ from vamos.resolver.link_fetcher import LinkFetchError, LinkMetadataFetcher
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
 RESOLVE_BUDGET_SECONDS = 5.0  # 기본 해석의 시간 예산(NFR-001)
+
+ResolveMode = Literal["rule", "ai"]
 
 # 장소 검색을 기다리는 시간을 예산으로 끊기 위한 스레드. 링크 조회의 동시 실행 상한과 같다.
 _SEARCH_POOL = ThreadPoolExecutor(max_workers=16)
@@ -78,15 +81,19 @@ def resolve_share(
     *,
     place_search: PlaceSearchProvider,
     link_fetcher: LinkMetadataFetcher,
+    mode: ResolveMode = "rule",
     clock: Callable[[], float] = monotonic,
     budget_seconds: float = RESOLVE_BUDGET_SECONDS,
 ) -> Resolution:
     """출처 판별 → 지도 앱 텍스트 해석 → 메타데이터 조회 → 단서 추출 → 지역 범위 검색.
 
     전체 해석이 시간 예산을 넘기면 결과를 버리고 NEEDS_INPUT(EXTERNAL_TIMEOUT)이다(NFR-001).
+    AI 재해석(mode=ai)은 LLM(X-01)이 없으므로 항목을 바꾸지 않고 422 AI_NO_RESULT다(D25).
     """
     deadline = clock() + budget_seconds
     share_input = _read_share(db, share_id, user_id)
+    if mode == "ai":
+        raise APIError(ErrorCode.AI_NO_RESULT)
     budgeted_search = _BudgetedPlaceSearch(place_search, clock, deadline)
     outcome = _resolve(share_input, budgeted_search, link_fetcher)
     if clock() > deadline:

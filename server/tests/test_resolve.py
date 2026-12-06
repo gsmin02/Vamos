@@ -866,3 +866,70 @@ def test_resolve_stops_waiting_for_place_search_at_budget(
         "EXTERNAL_TIMEOUT",
     )
     assert _stored(db_session, share_id).fail_reason == "EXTERNAL_TIMEOUT"
+
+
+# 7. LLM이 없을 때의 AI 재해석
+
+
+def _snapshot(db_session: Session, share_id: str) -> tuple[Any, ...]:
+    share = _stored(db_session, share_id)
+    return share.status, share.clues, share.fail_reason, share.meta_title, share.updated_at
+
+
+@pytest.mark.parametrize(
+    "text", [f"📍바모스커피 해운대점 {NAVER_BLOG}", f"📍없는가게 {NAVER_BLOG}"]
+)
+def test_ai_mode_without_llm_keeps_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    text: str,
+) -> None:
+    """FR-007, D25. 규칙 기반 결과의 상태·단서·fail_reason을 그대로 둔다."""
+    share_id = _share(client, trip_id, auth_headers, text=text)
+    assert _resolve(client, share_id, auth_headers, mode="rule").status_code == 200
+    before = _snapshot(db_session, share_id)
+    place_search.calls.clear()
+    link_fetcher.calls.clear()
+
+    response = _resolve(client, share_id, auth_headers, mode="ai")
+
+    assert _error(response) == (422, "AI_NO_RESULT", None)
+    assert response.json()["error"]["message"] == "AI도 찾지 못했어요. 직접 검색해 주세요."
+    assert _snapshot(db_session, share_id) == before
+    assert (place_search.calls, link_fetcher.calls) == ([], [])
+
+
+def test_ai_mode_checks_membership_first(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+    outsider_headers, _ = _register_device(client)
+
+    response = _resolve(client, share_id, outsider_headers, mode="ai")
+
+    assert _error(response) == (403, "NOT_A_MEMBER", None)
+
+
+@pytest.mark.parametrize("mode", ["AI", "llm", ""])
+def test_resolve_rejects_unknown_mode(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    mode: str,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피")
+
+    response = _resolve(client, share_id, auth_headers, mode=mode)
+
+    assert _error(response) == (422, "INVALID_INPUT", "mode")
+    assert place_search.calls == []
