@@ -6,6 +6,7 @@
 
 import re
 import sqlite3
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
@@ -43,7 +44,10 @@ _RESOLVABLE = frozenset(
 _MAX_SAVE_RETRIES = 3
 
 # 장소 검색을 기다리는 시간을 예산으로 끊기 위한 스레드. 링크 조회의 동시 실행 상한과 같다.
-_SEARCH_POOL = ThreadPoolExecutor(max_workers=16)
+_SEARCH_WORKERS = 16
+_SEARCH_POOL = ThreadPoolExecutor(max_workers=_SEARCH_WORKERS)
+# 스레드가 모두 쓰이고 있으면 대기열에서 예산을 다 쓰지 않고 바로 실패하게 자리를 센다.
+_SEARCH_SLOTS = threading.BoundedSemaphore(_SEARCH_WORKERS)
 
 _PLACE_ID = re.compile("[0-9]+")
 _PLACE_PATH = re.compile("/([0-9]+)/?")
@@ -157,12 +161,28 @@ class _BudgetedPlaceSearch:
         remaining = self._deadline - self._clock()
         if remaining <= 0:
             raise PlaceSearchError("Resolve time budget exceeded")
-        future = _SEARCH_POOL.submit(self._provider.search, query, region)
+        slots = _SEARCH_SLOTS
+        if not slots.acquire(blocking=False):
+            raise PlaceSearchError("Place search pool is full")
+        try:
+            future = _SEARCH_POOL.submit(self._search_and_release, slots, query, region)
+        except BaseException:
+            slots.release()
+            raise
         try:
             return future.result(timeout=remaining)
         except TimeoutError:
-            future.cancel()
+            if future.cancel():
+                slots.release()  # 실행되지 않은 작업은 자리를 직접 돌려준다.
             raise PlaceSearchError("Resolve time budget exceeded") from None
+
+    def _search_and_release(
+        self, slots: threading.BoundedSemaphore, query: str, region: SearchRegion
+    ) -> list[PlaceSuggestion]:
+        try:
+            return self._provider.search(query, region)
+        finally:
+            slots.release()
 
 
 def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:

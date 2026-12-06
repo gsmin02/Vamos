@@ -880,6 +880,58 @@ def test_resolve_stops_waiting_for_place_search_at_budget(
     assert _stored(db_session, share_id).fail_reason == "EXTERNAL_TIMEOUT"
 
 
+def test_resolve_does_not_wait_when_search_pool_is_full(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """검색 스레드가 모두 쓰이고 있으면 예산만큼 기다리지 않고 바로 EXTERNAL_TIMEOUT이다."""
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+    user_id = _stored(db_session, share_id).shared_by
+    db_session.rollback()
+    full = threading.BoundedSemaphore(1)
+    full.acquire()
+    monkeypatch.setattr(resolve_service, "_SEARCH_SLOTS", full)
+    provider = RecordingPlaceSearch()
+
+    started = monotonic()
+    resolution = resolve_service.resolve_share(
+        db_session,
+        UUID(share_id),
+        user_id,
+        place_search=provider,
+        link_fetcher=StubLinkFetcher(),
+        budget_seconds=5.0,
+    )
+
+    assert monotonic() - started < 1
+    assert (resolution.status, resolution.fail_reason) == (
+        ShareStatus.NEEDS_INPUT,
+        "EXTERNAL_TIMEOUT",
+    )
+    assert provider.calls == []
+
+
+def test_search_slot_is_released_after_search(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+) -> None:
+    """검색이 끝나면 스레드 자리를 돌려줘 다음 해석이 검색할 수 있다."""
+    monkeypatch.setattr(resolve_service, "_SEARCH_SLOTS", threading.BoundedSemaphore(1))
+    share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
+
+    for _ in range(2):
+        assert _resolve(client, share_id, auth_headers).json()["status"] == "NEEDS_CONFIRMATION"
+
+    assert len(place_search.calls) == 2
+
+
 # 7. LLM이 없을 때의 AI 재해석
 
 
