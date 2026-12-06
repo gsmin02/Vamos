@@ -1,10 +1,13 @@
 """공유 항목 저장. 외부 호출 없이 DB에만 저장한다(api.md 7.10, NFR-002)."""
 
+import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
+from time import sleep
 from uuid import UUID
 
-from sqlalchemy.exc import IntegrityError
+from psycopg.errors import UniqueViolation
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.core.errors import APIError, ErrorCode
@@ -12,6 +15,9 @@ from vamos.core.permissions import require_trip_member
 from vamos.repositories import share_repo
 from vamos.repositories.models import SharedItem, ShareStatus, SourceType, utc_now
 from vamos.resolver import source_parser
+
+_MAX_SAVE_RETRIES = 3
+_LINK_INDEX = "uq_shared_items_trip_id_normalized_url_hash"
 
 
 @dataclass(frozen=True)
@@ -41,38 +47,63 @@ def create_share(
     text = text or None
     if url is None and text is None:
         raise APIError(ErrorCode.INVALID_INPUT, field="text")
-    require_trip_member(db, trip_id, user_id)
-
     source_url = url if url is not None else source_parser.find_first_url(text or "")
     normalized_url = None if source_url is None else source_parser.normalize_url(source_url)
-    existing = _find_existing(db, trip_id, client_request_id, normalized_url)
-    if existing is not None:
-        return existing
 
-    now = utc_now()
-    share = SharedItem(
-        trip_id=trip_id,
-        shared_by=user_id,
-        client_request_id=client_request_id,
-        source_url=source_url,
-        normalized_url=normalized_url,
-        source_type=_source_type(source_url),
-        shared_text=text,
-        created_at=now,
-        updated_at=now,
-    )
-    try:
-        share_repo.add_share(db, share)
-        db.commit()
-    except IntegrityError:
-        # 같은 요청 ID나 같은 링크를 다른 요청이 먼저 저장했다. 유니크 제약이 막은 항목을
-        # 다시 찾아 돌려준다. 찾지 못하면 다른 제약 위반이므로 그대로 올린다.
-        db.rollback()
-        existing = _find_existing(db, trip_id, client_request_id, normalized_url)
-        if existing is None:
-            raise
-        return existing
-    return SaveResult(share, created=True, duplicate=False)
+    retries = 0
+    while True:
+        try:
+            require_trip_member(db, trip_id, user_id)
+            existing = _find_existing(db, trip_id, client_request_id, normalized_url)
+            if existing is not None:
+                return existing
+
+            now = utc_now()
+            share = SharedItem(
+                trip_id=trip_id,
+                shared_by=user_id,
+                client_request_id=client_request_id,
+                source_url=source_url,
+                normalized_url=normalized_url,
+                source_type=_source_type(source_url),
+                shared_text=text,
+                created_at=now,
+                updated_at=now,
+            )
+            share_repo.add_share(db, share)
+            db.commit()
+            return SaveResult(share, created=True, duplicate=False)
+        except OperationalError as error:
+            # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
+            db.rollback()
+            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
+                raise
+            sleep(0.01 * 2**retries)
+        except IntegrityError as error:
+            db.rollback()
+            original = error.orig
+            if not isinstance(original, UniqueViolation) and (
+                getattr(original, "sqlite_errorcode", None) != sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            ):
+                raise
+            existing = _find_existing(db, trip_id, client_request_id, normalized_url)
+            if existing is not None:
+                return existing
+            # PostgreSQL에서 충돌을 낸 활성 링크가 재조회 전에 버려질 수 있다.
+            if not (
+                retries < _MAX_SAVE_RETRIES
+                and isinstance(original, UniqueViolation)
+                and original.diag.constraint_name == _LINK_INDEX
+            ):
+                raise
+            db.rollback()
+        retries += 1
+
+
+def _is_sqlite_busy(error: OperationalError) -> bool:
+    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
+    code = getattr(error.orig, "sqlite_errorcode", 0)
+    return (code & 0xFF) == sqlite3.SQLITE_BUSY
 
 
 def _find_existing(
@@ -104,10 +135,14 @@ def discard_share(db: Session, share_id: UUID, user_id: UUID) -> SharedItem:
 
     확정된 항목은 후보와 연결되어 있어 버릴 수 없다(409 INVALID_STATE).
     """
+    trip_id = share_repo.get_share_trip_id(db, share_id)
+    if trip_id is None:
+        raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, trip_id, user_id)
+
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
-    require_trip_member(db, share.trip_id, user_id)
     if share.status == ShareStatus.CONFIRMED:
         raise APIError(ErrorCode.INVALID_STATE)
     if share.status != ShareStatus.DISCARDED:

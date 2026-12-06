@@ -15,9 +15,13 @@ def add_share(db: Session, share: SharedItem) -> None:
     db.flush()
 
 
+def get_share_trip_id(db: Session, share_id: UUID) -> UUID | None:
+    return db.scalar(select(SharedItem.trip_id).where(SharedItem.id == share_id))
+
+
 def get_share_for_update(db: Session, share_id: UUID) -> SharedItem | None:
     """상태를 바꿀 공유 항목. 트랜잭션이 끝날 때까지 다른 상태 변경을 기다리게 한다."""
-    return db.get(SharedItem, share_id, with_for_update=True)
+    return db.get(SharedItem, share_id, with_for_update=True, populate_existing=True)
 
 
 def get_sharer_nickname(db: Session, share: SharedItem) -> str:

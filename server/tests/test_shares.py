@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
@@ -185,6 +186,48 @@ def test_share_requires_membership(
 def _error(response: httpx2.Response) -> tuple[int, str, str | None]:
     error = response.json()["error"]
     return response.status_code, error["code"], error["field"]
+
+
+def test_unauthenticated_share_rejects_invalid_body_with_401(
+    client: TestClient, trip_id: str
+) -> None:
+    response = client.post(
+        f"/v1/trips/{trip_id}/shares", content="{", headers={"Content-Type": "application/json"}
+    )
+
+    assert _error(response) == (401, "UNAUTHORIZED", None)
+
+
+def test_share_checks_body_format_before_link(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    response = _share(client, trip_id, auth_headers, client_request_id="invalid", url="https://")
+
+    assert _error(response) == (422, "INVALID_INPUT", "client_request_id")
+
+
+@pytest.mark.parametrize("missing_trip", [False, True])
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"url": "https://"}, (400, "INVALID_URL", "url")),
+        ({"url": " ", "text": " "}, (422, "INVALID_INPUT", "text")),
+    ],
+)
+def test_share_checks_input_before_membership(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    missing_trip: bool,
+    fields: dict[str, str],
+    error: tuple[int, str, str],
+) -> None:
+    if missing_trip:
+        trip_id = str(uuid4())
+    else:
+        auth_headers, _ = _register_device(client)
+
+    assert _error(_share(client, trip_id, auth_headers, **fields)) == error
 
 
 @pytest.mark.parametrize(
@@ -516,10 +559,6 @@ def test_unique_conflict_returns_item_saved_by_other_request(
     assert _share_count(db_session) == 1
 
 
-@pytest.mark.skipif(
-    not os.environ.get("TEST_DATABASE_URL"),
-    reason="SQLite는 쓰기를 한 연결씩만 받아 동시 저장을 재현하지 못한다",
-)
 @pytest.mark.parametrize(
     ("same_request_id", "fields", "duplicate"),
     [(False, {"url": INSTAGRAM}, True), (True, {"text": "○○커피"}, False)],
@@ -534,12 +573,19 @@ def test_concurrent_first_saves_keep_one_item(
     fields: dict[str, str],
     duplicate: bool,
 ) -> None:
-    """두 요청이 모두 기존 항목을 찾지 못한 뒤 동시에 저장한다(PostgreSQL)."""
+    """두 요청이 모두 기존 항목을 찾지 못한 뒤 동시에 저장한다."""
     barrier = threading.Barrier(2, timeout=10)
+    count_lock = threading.Lock()
+    insert_calls = 0
     add_share = share_repo.add_share
 
     def add_after_both_looked_up(db: Session, share: SharedItem) -> None:
-        barrier.wait()
+        nonlocal insert_calls
+        with count_lock:
+            insert_calls += 1
+            first_attempt = insert_calls <= 2
+        if first_attempt:
+            barrier.wait()
         add_share(db, share)
 
     monkeypatch.setattr(share_repo, "add_share", add_after_both_looked_up)
@@ -560,6 +606,50 @@ def test_concurrent_first_saves_keep_one_item(
     saved_again = next(response for response in responses if response.status_code == 200)
     assert saved_again.json()["duplicate"] is duplicate
     assert _share_count(db_session) == 1
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_DATABASE_URL"), reason="PostgreSQL 부분 유니크 인덱스 경합"
+)
+def test_concurrent_save_retries_when_conflicting_link_is_discarded(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_id = uuid4()
+    add_share = share_repo.add_share
+    first_attempt = True
+    responses = []
+
+    def add_while_other_request_saves_and_discards(db: Session, share: SharedItem) -> None:
+        nonlocal first_attempt
+        if share.client_request_id != request_id or not first_attempt:
+            add_share(db, share)
+            return
+
+        first_attempt = False
+        first = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+        responses.append(first)
+        try:
+            add_share(db, share)
+        except IntegrityError:
+            responses.append(_discard(client, first.json()["share_id"], auth_headers))
+            raise
+
+    monkeypatch.setattr(share_repo, "add_share", add_while_other_request_saves_and_discards)
+    second = _share(client, trip_id, auth_headers, client_request_id=str(request_id), url=INSTAGRAM)
+
+    assert [response.status_code for response in [*responses, second]] == [201, 200, 201]
+    first_id = responses[0].json()["share_id"]
+    second_id = second.json()["share_id"]
+    assert second_id != first_id
+    assert second.json()["duplicate"] is False
+    assert dict(db_session.execute(select(SharedItem.id, SharedItem.status)).all()) == {
+        UUID(first_id): ShareStatus.DISCARDED,
+        UUID(second_id): ShareStatus.RECEIVED,
+    }
 
 
 @pytest.fixture
@@ -748,6 +838,29 @@ def test_discard_requires_membership(
     share = db_session.get(SharedItem, UUID(share_id))
     assert share is not None
     assert share.status == ShareStatus.RECEIVED
+
+
+def test_discard_checks_membership_before_locking_share(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="○○커피").json()["share_id"]
+    outsider_headers, _ = _register_device(client)
+    get_share_for_update = share_repo.get_share_for_update
+    locked_shares = []
+
+    def record_lock(db: Session, share_id: UUID) -> SharedItem | None:
+        locked_shares.append(share_id)
+        return get_share_for_update(db, share_id)
+
+    monkeypatch.setattr(share_repo, "get_share_for_update", record_lock)
+
+    assert _error(_discard(client, share_id, outsider_headers)) == (403, "NOT_A_MEMBER", None)
+    assert locked_shares == []
+    assert _discard(client, share_id, auth_headers).status_code == 200
+    assert locked_shares == [UUID(share_id)]
 
 
 def test_discard_confirmed_share_is_invalid_state(
