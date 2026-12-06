@@ -14,7 +14,7 @@ import { AppState, Text, type AppStateStatus } from 'react-native';
 
 import ShareScreen from '@/app/share';
 import { getDeviceToken } from '@/auth/device-token';
-import { readOutbox } from '@/share/outbox';
+import { addToOutbox, readOutbox } from '@/share/outbox';
 import { fakeFetch, jsonResponse, type RecordedRequest } from '@/test-utils/fake-fetch';
 import { items as secureItems } from '@/test-utils/fake-secure-store';
 
@@ -239,6 +239,50 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
     expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
     expect(readOutbox().items).toMatchObject([{ url: 'hello', rejection: 'INVALID_URL' }]);
+  });
+});
+
+describe('S5 공유 받기: 임시 보관함 재전송 범위 (D41)', () => {
+  it('S5가 보이는 동안 앱이 다시 활성화되면 남은 요청을 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [new TypeError('offline'), jsonResponse(201, share())],
+    });
+    addToOutbox(TRIP_ID, { url: LINK });
+    await openFromShareMenu();
+    expect(await screen.findByText('연결되면 자동으로 저장할게요.')).toBeOnTheScreen();
+
+    await shareFromMenu();
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    const [first, retried] = shareBodies(requests);
+    expect(retried).toEqual(first);
+    expect(readOutbox().items).toEqual([]);
+  });
+
+  it('S5 밖에서는 앱이 다시 활성화돼도 보내지 않고, S5로 돌아오면 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await renderRouter(
+      {
+        _layout: () => <Stack />,
+        index: () => <Text>여행방 목록</Text>,
+        share: ShareScreen,
+      },
+      { initialUrl: '/' },
+    );
+    await testRouter.push('/share');
+    await screen.findByRole('radio', { name: TRIP.name });
+    await testRouter.back('/');
+    addToOutbox(TRIP_ID, { url: LINK });
+
+    await shareFromMenu();
+    expect(shareBodies(requests)).toHaveLength(0);
+
+    await testRouter.push('/share');
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
   });
 });
 

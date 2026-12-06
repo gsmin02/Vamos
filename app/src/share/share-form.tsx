@@ -159,14 +159,17 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         if (incoming) setDraft((current) => incomingDraft(incoming, current.tripId));
       };
       receive();
-      const appState = AppState.addEventListener('change', (state) => {
-        if (state === 'active') receive();
-      });
       const subscription = startOutboxSync(showResult, (failed) => {
         setOutbox(readOutbox());
         setStorageFailed(failed);
       });
       sync.current = subscription;
+      // 보관함은 S5가 보이는 동안에만 보낸다. 앱으로 돌아오면 남은 요청도 다시 보낸다(D41).
+      const appState = AppState.addEventListener('change', (state) => {
+        if (state !== 'active') return;
+        receive();
+        subscription.flush();
+      });
       return () => {
         sync.current = null;
         appState.remove();
