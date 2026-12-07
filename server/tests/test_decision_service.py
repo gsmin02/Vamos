@@ -8,6 +8,7 @@ from vamos.repositories.models import Candidate, CandidateStatus, Choice, HardRe
 from vamos.services.decision_service import ResultEntry, aggregate_results
 
 T0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+MEMBERS = [uuid4() for _ in range(4)]  # 여행방 멤버 4명
 
 
 # --- 집계 함수(DB 없음) ---
@@ -30,13 +31,19 @@ def _candidate(
     )
 
 
-def _votes(candidate: Candidate, *choices: Choice | tuple[Choice, HardReason]) -> list[Vote]:
+def _votes(
+    candidate: Candidate,
+    *choices: Choice | tuple[Choice, HardReason],
+    voters: Sequence[UUID] = MEMBERS,
+) -> list[Vote]:
+    """choices를 voters가 차례로 남긴 의사."""
     votes = []
-    for value in choices:
+    for user_id, value in zip(voters, choices, strict=False):
         choice, reason = value if isinstance(value, tuple) else (value, None)
         votes.append(
-            Vote(candidate_id=candidate.id, user_id=uuid4(), choice=choice, hard_reason=reason)
+            Vote(candidate_id=candidate.id, user_id=user_id, choice=choice, hard_reason=reason)
         )
+    assert len(votes) == len(choices)
     return votes
 
 
@@ -49,7 +56,7 @@ def test_want_without_hard_is_agreeable() -> None:
     candidate = _candidate()
     votes = _votes(candidate, Choice.WANT, Choice.WANT, Choice.NEUTRAL)
 
-    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, member_count=3)
+    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, MEMBERS)
 
     [entry] = results.agreeable
     assert (entry.candidate, entry.name) == (candidate, "카페")
@@ -81,7 +88,7 @@ def test_groups_sort_by_want_then_neutral_then_created_at_then_id() -> None:
     ]
     candidates = [same_time_second, early, more_neutral, same_time_first, late_more_want]
 
-    results = aggregate_results(candidates, names, votes, member_count=4)
+    results = aggregate_results(candidates, names, votes, MEMBERS)
 
     assert _names(results.agreeable) == [
         "가고 싶어요 2",
@@ -99,7 +106,7 @@ def test_only_neutral_or_no_votes_is_low_interest() -> None:
     names = {all_neutral.id: "전원 상관없어요", no_votes.id: "의사 없음"}
     votes = _votes(all_neutral, Choice.NEUTRAL, Choice.NEUTRAL, Choice.NEUTRAL)
 
-    results = aggregate_results([no_votes, all_neutral], names, votes, member_count=3)
+    results = aggregate_results([no_votes, all_neutral], names, votes, MEMBERS)
 
     assert _names(results.low_interest) == ["전원 상관없어요", "의사 없음"]
     assert results.agreeable == results.needs_discussion == []
@@ -123,7 +130,7 @@ def test_any_hard_needs_discussion_with_reasons() -> None:
         ),
     ]
 
-    results = aggregate_results([reasons, popular], names, votes, member_count=4)
+    results = aggregate_results([reasons, popular], names, votes, MEMBERS)
 
     assert results.agreeable == results.low_interest == []
     first, second = results.needs_discussion
@@ -142,6 +149,36 @@ def test_confirmed_candidates_stay_in_their_group() -> None:
     confirmed = _candidate(status=CandidateStatus.CONFIRMED)
     votes = _votes(confirmed, Choice.WANT)
 
-    results = aggregate_results([confirmed], {confirmed.id: "확정"}, votes, member_count=1)
+    results = aggregate_results([confirmed], {confirmed.id: "확정"}, votes, MEMBERS)
 
     assert [entry.candidate.status for entry in results.agreeable] == [CandidateStatus.CONFIRMED]
+
+
+def test_one_want_of_four_members_is_agreeable_with_three_not_voted() -> None:
+    """TC-21: 멤버 4명 중 1명만 가고 싶어요 → 합의 가능, 의사 1명, 미투표 3명."""
+    candidate = _candidate()
+    votes = _votes(candidate, Choice.WANT)
+
+    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, MEMBERS)
+
+    assert results.member_count == 4
+    [entry] = results.agreeable
+    assert (entry.votes.voted, entry.votes.not_voted) == (1, 3)
+
+
+def test_votes_of_non_members_are_not_counted() -> None:
+    """지금 멤버가 아닌 사용자(빠진 멤버)의 의사는 인원과 사유에서 모두 뺀다."""
+    candidate = _candidate()
+    former = uuid4()
+    votes = [
+        *_votes(candidate, Choice.WANT),
+        *_votes(candidate, (Choice.HARD, HardReason.DIET), voters=[former]),
+    ]
+
+    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, MEMBERS[:2])
+
+    assert results.member_count == 2
+    [entry] = results.agreeable
+    assert (entry.votes.want, entry.votes.hard) == (1, 0)
+    assert (entry.votes.voted, entry.votes.not_voted) == (1, 1)
+    assert entry.hard_reasons == []

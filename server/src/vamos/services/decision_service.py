@@ -4,7 +4,7 @@
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -30,6 +30,7 @@ class ResultEntry:
 class TripResults:
     """묶음별 후보. 묶음 안은 api.md 9장의 순서다."""
 
+    member_count: int
     agreeable: list[ResultEntry]
     needs_discussion: list[ResultEntry]
     low_interest: list[ResultEntry]
@@ -54,16 +55,19 @@ def aggregate_results(
     candidates: Iterable[Candidate],
     names: Mapping[UUID, str],
     votes: Iterable[Vote],
-    *,
-    member_count: int,
+    member_ids: Collection[UUID],
 ) -> TripResults:
     """후보마다 의사를 세어 묶음으로 나누고 묶음 안을 정렬한다.
 
-    names는 후보 ID별 장소 이름이다. 한 후보의 인원과 사유는 같은 votes에서 센다.
+    names는 후보 ID별 장소 이름, member_ids는 지금 여행방 멤버다. member_ids에 없는 사용자의
+    의사는 세지 않으므로 voted는 member_count를 넘지 않는다. 한 후보의 인원과 사유는 같은
+    votes에서 센다.
     """
+    members = frozenset(member_ids)
     by_candidate: defaultdict[UUID, list[Vote]] = defaultdict(list)
     for vote in votes:
-        by_candidate[vote.candidate_id].append(vote)
+        if vote.user_id in members:
+            by_candidate[vote.candidate_id].append(vote)
     groups: dict[ResultGroup, list[ResultEntry]] = {
         "agreeable": [],
         "needs_discussion": [],
@@ -74,11 +78,12 @@ def aggregate_results(
         entry = ResultEntry(
             candidate=candidate,
             name=names[candidate.id],
-            votes=count_votes(candidate_votes, member_count),
+            votes=count_votes(candidate_votes, len(members)),
             hard_reasons=count_hard_reasons(candidate_votes),
         )
         groups[classify(entry.votes)].append(entry)
     return TripResults(
+        member_count=len(members),
         agreeable=sorted(groups["agreeable"], key=_sort_key),
         needs_discussion=sorted(groups["needs_discussion"], key=_sort_key),
         low_interest=sorted(groups["low_interest"], key=_sort_key),
