@@ -190,15 +190,15 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 ### S-09 의사 표시 `server`
 
-- [ ] 의사 표시 저장·변경, 후보마다 한 사람 하나 — `PUT /v1/candidates/{candidate_id}/vote` (FR-015, US-04)
-- [ ] 예외: 어려워요에 사유 없음 422 `HARD_REASON_REQUIRED`, 메모 100자 초과 422 `INVALID_INPUT` (FR-016, TC-14)
-- [ ] 예외: 확정된 후보 409 `CANDIDATE_LOCKED` (FR-018, TC-15)
+- [x] 의사 표시 저장·변경, 후보마다 한 사람 하나 — `PUT /v1/candidates/{candidate_id}/vote` (FR-015, US-04)
+- [x] 예외: 어려워요에 사유 없음 422 `HARD_REASON_REQUIRED`, 메모 100자 초과 422 `INVALID_INPUT` (FR-016, TC-14)
+- [x] 예외: 확정된 후보 409 `CANDIDATE_LOCKED` (FR-018, TC-15)
 
 ### S-10 집계 결과 `server`
 
-- [ ] 집계 규칙: 합의 가능·조율 필요·관심 낮음과 묶음 안 정렬 (FR-017, TC-04~TC-07)
-- [ ] 참여 현황: 의사를 밝힌 인원과 미투표 인원 (FR-017, TC-21)
-- [ ] 집계 결과 API — `GET /v1/trips/{trip_id}/results` (FR-017)
+- [x] 집계 규칙: 합의 가능·조율 필요·관심 낮음과 묶음 안 정렬 (FR-017, TC-04~TC-07)
+- [x] 참여 현황: 의사를 밝힌 인원과 미투표 인원 (FR-017, TC-21)
+- [x] 집계 결과 API — `GET /v1/trips/{trip_id}/results` (FR-017)
 
 ### S-11 방장 확정 `server`
 
