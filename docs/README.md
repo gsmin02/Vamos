@@ -202,7 +202,7 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 ### S-11 방장 확정 `server`
 
-- [ ] 확정·확정 취소 — `POST·DELETE /v1/candidates/{candidate_id}/confirm` (FR-018)
+- [x] 확정·확정 취소 — `POST·DELETE /v1/candidates/{candidate_id}/confirm` (FR-018)
 - [ ] 예외: 일행의 확정 시도 403 `HOST_ONLY` (TC-16, NFR-005)
 - [ ] 범주별 확정 목록 — `GET /v1/trips/{trip_id}/decisions` (FR-018)
 

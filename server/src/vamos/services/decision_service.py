@@ -1,10 +1,10 @@
-"""의사 집계 결과(api.md 6.15, 7.20, 9장, 설계서 10.3).
+"""의사 집계 결과(api.md 6.15, 7.20, 9장, 설계서 10.3)와 방장 확정(api.md 7.21, 8.2).
 
 집계 함수는 DB 없이 쓸 수 있다. 개인의 의사, 작성자, 메모는 결과에 싣지 않는다(D16).
 """
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -12,10 +12,18 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.repositories import candidate_repo
-from vamos.repositories.models import Candidate, HardReason, Vote
-from vamos.services.candidate_service import VoteCounts, count_hard_reasons, count_votes
+from vamos.repositories.models import Candidate, CandidateStatus, HardReason, Vote, utc_now
+from vamos.services.candidate_service import (
+    CandidateView,
+    VoteCounts,
+    _retry_sqlite_busy,
+    count_hard_reasons,
+    count_votes,
+    summarize_candidates,
+)
 
 ResultGroup = Literal["agreeable", "needs_discussion", "low_interest"]
 
@@ -112,3 +120,40 @@ def get_results(db: Session, trip_id: UUID, user_id: UUID) -> TripResults:
     places = candidate_repo.get_places(db, {candidate.place_id for candidate in candidates})
     names = {candidate.id: places[candidate.place_id].name for candidate in candidates}
     return aggregate_results(candidates, names, votes, member_ids)
+
+
+def set_confirmed[Result](
+    db: Session,
+    candidate_id: UUID,
+    user_id: UUID,
+    *,
+    confirmed: bool,
+    build_response: Callable[[CandidateView], Result],
+) -> Result:
+    """방장 확정(confirmed=True)과 확정 취소(False)(api.md 7.21, 8.2).
+
+    후보 행을 잠근 뒤 멤버십을 다시 본다. 후보가 없으면 404, 멤버가 아니면 403이다. 이미 그
+    상태면 바꾸지 않고 200이다. 다시 확정해도 처음 확정한 시각과 사람이 남는다. 의사 묶음과
+    관계없이 확정한다. 저장한 값에서 응답을 조립한 뒤 커밋한다.
+    """
+
+    def save() -> Result:
+        candidate = candidate_repo.get_candidate_for_update(db, candidate_id)
+        if candidate is None:
+            raise APIError(ErrorCode.NOT_FOUND)
+        require_trip_member(db, candidate.trip_id, user_id)
+        if confirmed and candidate.status != CandidateStatus.CONFIRMED:
+            candidate.status = CandidateStatus.CONFIRMED
+            candidate.confirmed_at = utc_now()
+            candidate.confirmed_by = user_id
+        elif not confirmed and candidate.status != CandidateStatus.ACTIVE:
+            candidate.status = CandidateStatus.ACTIVE
+            candidate.confirmed_at = None
+            candidate.confirmed_by = None
+        db.flush()
+        [summary] = summarize_candidates(db, candidate.trip_id, user_id, [candidate])
+        response = build_response(summary)
+        db.commit()
+        return response
+
+    return _retry_sqlite_busy(db, save)
