@@ -444,6 +444,66 @@ describe('S6 장소 확인: 다시 해도 안 되는 오류와 호출 한도', (
     },
   );
 
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+    ['INVALID_STATE', 409, '이미 처리된 항목이에요.'],
+  ] as const)(
+    '재검색이 %s로 실패하면 다시 검색과 저장을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(searchShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+      await choosePlace('○○커피 1점');
+      await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '다시 검색' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+      expect(screen.queryByRole('radio', { name: '○○커피 1점' })).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+  ] as const)(
+    '저장이 %s로 실패하면 다시 검색과 저장을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(confirmShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+      await choosePlace('○○커피 1점');
+      await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '다시 검색' })).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it('저장이 INVALID_STATE로 실패해도 다시 검색해 이어서 저장할 수 있다 (api.md 8.1)', async () => {
+    // 다른 멤버의 재검색으로 항목이 NEEDS_INPUT이 되어도 다시 검색하면 확정할 수 있다.
+    jest
+      .mocked(confirmShare)
+      .mockRejectedValueOnce(new ApiError('INVALID_STATE', '', 409))
+      .mockResolvedValueOnce(created);
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved({ suggestions: [suggestion('3')] }));
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('이미 처리된 항목이에요.');
+    expect(screen.queryByRole('button', { name: '돌아가기' })).toBeNull();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+    await choosePlace('○○커피 3점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
+  });
+
   it('해석이 호출 한도에 걸리면 Retry-After만큼 기다리라고 안내한다', async () => {
     jest
       .mocked(resolveShare)

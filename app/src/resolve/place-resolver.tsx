@@ -25,9 +25,11 @@ const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 �
 
 // 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
 const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER', 'INVALID_STATE'];
+// 확정의 INVALID_STATE는 항목이 NEEDS_INPUT으로 바뀐 때도 오므로 다시 검색하면 이어 갈 수 있다(api.md 8.1).
+const FINAL_CONFIRM_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER'];
 
-function isFinalError(error: unknown): boolean {
-  return error instanceof ApiError && FINAL_ERRORS.includes(error.code);
+function isFinalError(error: unknown, codes = FINAL_ERRORS): boolean {
+  return error instanceof ApiError && codes.includes(error.code);
 }
 
 /** 호출 한도에 걸렸으면 Retry-After만큼 기다리라고 안내한다(api.md 3장). */
@@ -115,7 +117,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         if (!isCurrent()) return;
         searchPending.current = false;
         setSearching(false);
-        setQueryError(failureGuidance(error));
+        if (isFinalError(error)) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+        } else {
+          setQueryError(failureGuidance(error));
+        }
       },
     );
   }
@@ -147,7 +153,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       (error: unknown) => {
         confirmPending.current = false;
         setSaving(false);
-        setSaveError(failureGuidance(error));
+        if (isFinalError(error, FINAL_CONFIRM_ERRORS)) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+        } else {
+          setSaveError(failureGuidance(error));
+        }
       },
     );
   }
