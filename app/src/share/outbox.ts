@@ -36,6 +36,11 @@ export function addToOutbox(
   return item;
 }
 
+/** 사용자가 포기한 거절 항목을 보관함에서 지운다. */
+export function removeFromOutbox(requestId: string): void {
+  updateOutbox((items) => items.filter((saved) => saved.client_request_id !== requestId));
+}
+
 type Pass = {
   run: Promise<SendResult[]>;
   onResult?: (result: SendResult) => void;

@@ -24,6 +24,7 @@ import { isShareIntentPath, takeIncomingShare, type IncomingShare } from './inco
 import {
   addToOutbox,
   readOutbox,
+  removeFromOutbox,
   startOutboxSync,
   type OutboxItem,
   type SendResult,
@@ -331,6 +332,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     sync.current?.flush();
   }
 
+  function remove(item: OutboxItem) {
+    try {
+      removeFromOutbox(item.client_request_id);
+      setStorageFailed(false);
+    } catch {
+      setStorageFailed(true);
+    }
+    setOutbox(readOutbox());
+  }
+
   /** 같은 흐름에서 만든 여행방을 고른다. 작성 중인 입력은 그대로 둔다. */
   async function tripCreated({ trip, invite }: CreateTripResponse) {
     await saveRecentInvite(trip.trip_id, invite);
@@ -424,6 +435,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         keyboardType={mode === 'link' ? 'url' : 'default'}
         style={styles.input}
       />
+      {mode === 'link' && sharedText ? (
+        // 링크와 함께 받은 글은 저장할 때 단서로 같이 보낸다(D42). 보내기 전에 보고 지울 수 있게 한다.
+        <View style={styles.card}>
+          <Text style={styles.label}>함께 받은 글</Text>
+          <Text style={styles.hint} numberOfLines={3}>
+            {sharedText}
+          </Text>
+          <Button title="함께 받은 글 지우기" onPress={() => changeDraft({ sharedText: null })} />
+        </View>
+      ) : null}
       {draft.noLink ? (
         <Text accessibilityRole="alert" style={styles.hint}>
           링크를 찾지 못했어요. 장소명으로 검색할게요.
@@ -529,6 +550,12 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
                   setDraft(editDraft(item));
                 }}
                 disabled={input.length > 0 || editing !== undefined}
+              />
+              <Button
+                title="삭제"
+                color="#b3261e"
+                accessibilityLabel={`${label} 삭제`}
+                onPress={() => remove(item)}
               />
             </View>
           );

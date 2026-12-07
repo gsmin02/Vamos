@@ -343,6 +343,21 @@ describe('S5 공유 받기: 링크가 아닌 입력', () => {
     expect(screen.getByLabelText('장소명')).toHaveDisplayValue('둘째 링크');
   });
 
+  it('거절된 요청은 보관함에서 삭제할 수 있다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(404, { error: { code: 'NOT_FOUND', message: '없음', field: null } })],
+    });
+    addToOutbox(TRIP_ID, { url: LINK });
+    await renderShareScreen();
+
+    await fireEvent.press(await screen.findByRole('button', { name: `${LINK} 삭제` }));
+
+    expect(screen.queryByRole('button', { name: `${LINK} 수정하기` })).toBeNull();
+    expect(readOutbox().items).toEqual([]);
+    expect(shareBodies(requests)).toHaveLength(1);
+  });
+
   it('링크 탭에 붙여넣은 공백 든 장소명은 링크 없이도 text로 보낸다 (D42)', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
