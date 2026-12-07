@@ -21,7 +21,8 @@ from uuid import uuid4
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
@@ -178,17 +179,37 @@ def _error(response: httpx2.Response) -> tuple[int, str]:
     return response.status_code, response.json()["error"]["code"]
 
 
-def test_tables_cover_every_registered_endpoint(app: FastAPI) -> None:
-    """앱의 OpenAPI 문서에 있는 경로가 권한 표와 공개 표에 하나씩 있다."""
-    registered = {
-        (method.upper(), path)
-        for path, operations in app.openapi()["paths"].items()
-        for method in operations
+def _registered_endpoints(app: FastAPI) -> set[tuple[str, str]]:
+    """앱에 등록된 API 경로의 (메서드, 경로) 집합.
+
+    OpenAPI 문서는 include_in_schema=False 경로를 빼므로 include_router로 붙인 라우터까지
+    펼쳐 라우트를 직접 모은다. FastAPI 문서 경로(/docs 등)는 APIRoute가 아니어서 빠진다.
+    """
+    return {
+        (method, context.path)
+        for context in iter_route_contexts(app.routes)
+        if isinstance(context.original_route, APIRoute) and context.path is not None
+        for method in context.methods or ()
     }
 
+
+def test_registered_endpoints_include_routes_hidden_from_openapi(app: FastAPI) -> None:
+    """include_in_schema=False로 OpenAPI 문서에서 빠진 경로도 표 대조 대상에 든다."""
+    hidden = APIRouter()
+
+    @hidden.get("/v1/trips/{trip_id}/hidden", include_in_schema=False)
+    def hidden_endpoint(trip_id: str) -> None: ...
+
+    app.include_router(hidden)
+
+    assert ("GET", "/v1/trips/{trip_id}/hidden") in _registered_endpoints(app)
+
+
+def test_tables_cover_every_registered_endpoint(app: FastAPI) -> None:
+    """앱에 등록된 API 경로가 권한 표와 공개 표에 하나씩 있다."""
     tabled = [(e.method, e.path) for e in ENDPOINTS] + list(PUBLIC_ENDPOINTS)
     assert len(tabled) == len(set(tabled))
-    assert set(tabled) == registered
+    assert set(tabled) == _registered_endpoints(app)
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS, ids=str)
