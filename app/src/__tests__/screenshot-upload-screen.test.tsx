@@ -295,6 +295,26 @@ describe('S5 스크린샷 올리기 (FR-008, US-06)', () => {
     await fireEvent.press(chooseButton());
 
     expect(await screen.findByRole('alert')).toHaveTextContent('15초 뒤에 다시 시도해 주세요.');
+    expect(screen.getByRole('button', { name: '같은 이미지 다시 올리기' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '장소명 입력하기' })).toBeNull();
+  });
+
+  it.each([
+    ['여행방이 없으면(NOT_FOUND)', new ApiError('NOT_FOUND', '', 404), '찾을 수 없어요.'],
+    [
+      '여행방 멤버가 아니면(NOT_A_MEMBER)',
+      new ApiError('NOT_A_MEMBER', '', 403),
+      '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.',
+    ],
+  ])('%s 안내하고 같은 이미지 다시 올리기를 두지 않는다 (D49)', async (_case, error, guidance) => {
+    jest.mocked(uploadScreenshot).mockRejectedValueOnce(error);
+    await renderShareScreen();
+    await fireEvent.press(chooseButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(guidance);
+    expect(screen.queryByRole('button', { name: '같은 이미지 다시 올리기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '장소명 입력하기' })).toBeNull();
+    expect(screen).toHavePathname('/share');
   });
 
   it('이미지 고르기를 취소하면 아무것도 올리지 않는다', async () => {
