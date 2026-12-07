@@ -1,10 +1,18 @@
 """후보 의사 표시(S-09) 테스트."""
 
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import UTC, datetime
+from threading import Barrier, Event, Lock
+from time import monotonic, sleep
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Connection, Engine, event, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
@@ -199,3 +207,244 @@ def test_vote_accepts_null_and_trims_hard_memo(
     assert response.json()["memo"] == stored_memo
     [saved] = _vote_rows(db_session, candidate_id)
     assert saved.memo == stored_memo
+
+
+def _confirm_candidate(connection: Connection, candidate_id: UUID) -> None:
+    connection.execute(
+        update(Candidate)
+        .where(Candidate.id == candidate_id)
+        .values(
+            status=CandidateStatus.CONFIRMED,
+            confirmed_by=Candidate.added_by,
+            confirmed_at=datetime.now(UTC),
+        )
+    )
+
+
+def test_vote_error_precedence(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+) -> None:
+    stranger, _ = _register_device(client)
+    url = f"/v1/candidates/{candidate_id}/vote"
+    missing_url = f"/v1/candidates/{uuid4()}/vote"
+    valid = {"choice": "WANT"}
+    assert client.put(url, json=valid, headers=auth_headers).status_code == 200
+    with db_engine.begin() as connection:
+        _confirm_candidate(connection, candidate_id)
+
+    cases = [
+        (missing_url, None, {}, 401, "UNAUTHORIZED"),
+        (missing_url, stranger, {}, 422, "INVALID_INPUT"),
+        (missing_url, stranger, {"choice": "HARD"}, 422, "HARD_REASON_REQUIRED"),
+        (missing_url, stranger, valid, 404, "NOT_FOUND"),
+        (url, stranger, {}, 422, "INVALID_INPUT"),
+        (url, stranger, valid, 403, "NOT_A_MEMBER"),
+        (url, auth_headers, {"choice": "HARD"}, 422, "HARD_REASON_REQUIRED"),
+        (url, auth_headers, {"choice": "NEUTRAL"}, 409, "CANDIDATE_LOCKED"),
+    ]
+    for path, headers, payload, status, code in cases:
+        response = client.put(path, json=payload, headers=headers)
+        assert response.status_code == status
+        assert response.json()["error"]["code"] == code
+
+    [saved] = _vote_rows(db_session, candidate_id)
+    assert saved.choice == Choice.WANT
+
+
+@pytest.mark.parametrize("same_user", [True, False], ids=["same-user", "different-members"])
+def test_concurrent_puts_serialize_votes_and_counts(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    member: tuple[dict[str, str], UUID],
+    same_user: bool,
+) -> None:
+    ready = Barrier(2, timeout=10)
+    lock = Lock()
+    first_connections: set[Connection] = set()
+
+    def synchronize_candidate_reads(*args: Any) -> None:
+        if "from candidates" not in args[2].lower():
+            return
+        with lock:
+            if len(first_connections) == 2:
+                return
+            first_connections.add(args[0])
+        ready.wait()
+
+    # PG에서는 잠금을 얻기 전, SQLite에서는 두 읽기 트랜잭션이 열린 뒤 만난다.
+    cursor_event = (
+        "after_cursor_execute" if db_engine.dialect.name == "sqlite" else "before_cursor_execute"
+    )
+    url = f"/v1/candidates/{candidate_id}/vote"
+    second_headers = auth_headers if same_user else member[0]
+    event.listen(db_engine, cursor_event, synchronize_candidate_reads)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            want = pool.submit(client.put, url, json={"choice": "WANT"}, headers=auth_headers)
+            neutral = pool.submit(
+                client.put, url, json={"choice": "NEUTRAL"}, headers=second_headers
+            )
+            responses = [want.result(timeout=15), neutral.result(timeout=15)]
+    finally:
+        event.remove(db_engine, cursor_event, synchronize_candidate_reads)
+
+    assert len(first_connections) == 2
+    assert [response.status_code for response in responses] == [200, 200]
+    counts = [response.json()["votes"] for response in responses]
+    stored_choices = [vote.choice for vote in _vote_rows(db_session, candidate_id)]
+    if same_user:
+        assert [(row["voted"], row["not_voted"]) for row in counts] == [(1, 1), (1, 1)]
+        assert [(row["want"], row["neutral"]) for row in counts] == [(1, 0), (0, 1)]
+        assert len(stored_choices) == 1
+    else:
+        first, second = sorted(counts, key=lambda row: row["voted"])
+        assert (first["voted"], first["not_voted"]) == (1, 1)
+        assert second == {"want": 1, "neutral": 1, "hard": 0, "voted": 2, "not_voted": 0}
+        assert sorted(stored_choices) == [Choice.NEUTRAL, Choice.WANT]
+
+
+def test_confirmation_wins_over_concurrent_vote(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+) -> None:
+    is_sqlite = db_engine.dialect.name == "sqlite"
+    if is_sqlite:
+        assert db_engine.url.database is not None
+        with closing(sqlite3.connect(db_engine.url.database, autocommit=True)) as connection:
+            assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+    before_vote = Event()
+    confirmation_committed = Event()
+    candidate_reads: list[str] = []
+    vote_pid: int | None = None
+
+    def wait_for_confirmation(*args: Any) -> None:
+        nonlocal vote_pid
+        statement = args[2].lower()
+        if "from candidates" not in statement:
+            return
+        candidate_reads.append(statement)
+        if len(candidate_reads) == 1:
+            if not is_sqlite:
+                vote_pid = args[0].connection.driver_connection.info.backend_pid
+            before_vote.set()
+            if is_sqlite:
+                assert confirmation_committed.wait(10)
+
+    cursor_event = "after_cursor_execute" if is_sqlite else "before_cursor_execute"
+    event.listen(db_engine, cursor_event, wait_for_confirmation)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with db_engine.begin() as writer:
+                _confirm_candidate(writer, candidate_id)
+                result = pool.submit(
+                    client.put,
+                    f"/v1/candidates/{candidate_id}/vote",
+                    headers=auth_headers,
+                    json={"choice": "WANT"},
+                )
+                assert before_vote.wait(10)
+                if not is_sqlite:
+                    # 확정 트랜잭션에 실제로 막힌 것을 확인한 뒤 커밋한다.
+                    assert vote_pid is not None
+                    blocked_by_writer = text(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids(:vote_pid))"
+                    )
+                    deadline = monotonic() + 10
+                    while not writer.scalar(blocked_by_writer, {"vote_pid": vote_pid}):
+                        assert monotonic() < deadline
+                        sleep(0.01)
+            confirmation_committed.set()
+            response = result.result(timeout=15)
+    finally:
+        event.remove(db_engine, cursor_event, wait_for_confirmation)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "CANDIDATE_LOCKED"
+    if is_sqlite:
+        # 확정 전 읽기에서 쓰려다 SQLITE_BUSY_SNAPSHOT으로 되돌아와 다시 읽는다.
+        assert len(candidate_reads) == 2
+    else:
+        [statement] = candidate_reads
+        assert "for update" in statement
+    assert _vote_rows(db_session, candidate_id) == []
+
+
+def test_vote_recovers_from_duplicate_key_in_savepoint(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    member: tuple[dict[str, str], UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers, user_id = member
+    db_session.add(Vote(candidate_id=candidate_id, user_id=user_id, choice=Choice.WANT))
+    db_session.commit()
+    get_row = Session.get
+    lookups = 0
+
+    def miss_first_lookup(session: Session, entity: Any, ident: Any, **kwargs: Any) -> Any:
+        nonlocal lookups
+        if entity is Vote:
+            lookups += 1
+            if lookups == 1:
+                # 삽입의 실제 PK 충돌이 일어나도록 첫 조회만 이전 상태를 돌려준다.
+                return None
+        return get_row(session, entity, ident, **kwargs)
+
+    monkeypatch.setattr(Session, "get", miss_first_lookup)
+    response = client.put(
+        f"/v1/candidates/{candidate_id}/vote", headers=headers, json={"choice": "NEUTRAL"}
+    )
+
+    assert response.status_code == 200
+    assert lookups == 2
+    assert response.json()["votes"]["voted"] == 1
+    [saved] = _vote_rows(db_session, candidate_id)
+    assert saved.choice == Choice.NEUTRAL
+
+
+@pytest.mark.parametrize(
+    ("error_code", "attempts"),
+    [(sqlite3.SQLITE_BUSY, 4), (sqlite3.SQLITE_ERROR, 1)],
+    ids=["busy", "other-operational-error"],
+)
+def test_vote_retries_only_sqlite_busy(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    candidate_id: UUID,
+    db_engine: Engine,
+    error_code: int,
+    attempts: int,
+) -> None:
+    reads = 0
+
+    def fail_candidate_read(*args: Any) -> None:
+        if "from candidates" not in args[2].lower():
+            return
+        nonlocal reads
+        reads += 1
+        original = sqlite3.OperationalError("test database error")
+        original.sqlite_errorcode = error_code
+        raise OperationalError(args[2], args[3], original)
+
+    event.listen(db_engine, "before_cursor_execute", fail_candidate_read)
+    try:
+        response = client.put(
+            f"/v1/candidates/{candidate_id}/vote", headers=auth_headers, json={"choice": "WANT"}
+        )
+    finally:
+        event.remove(db_engine, "before_cursor_execute", fail_candidate_read)
+
+    assert response.status_code == 500
+    assert reads == attempts

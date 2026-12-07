@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.repositories import candidate_repo, vote_repo
-from vamos.repositories.models import Choice, HardReason, Vote
+from vamos.repositories.models import CandidateStatus, Choice, HardReason, Vote
 from vamos.services.candidate_service import VoteCounts, count_votes
 
 _MAX_SAVE_RETRIES = 3
@@ -56,6 +56,8 @@ def save_vote[Result](
             if candidate is None:
                 raise APIError(ErrorCode.NOT_FOUND)
             require_trip_member(db, candidate.trip_id, user_id)
+            if candidate.status != CandidateStatus.ACTIVE:
+                raise APIError(ErrorCode.CANDIDATE_LOCKED)
             vote = vote_repo.upsert_vote(
                 db, candidate_id, user_id, choice=choice, hard_reason=hard_reason, memo=memo
             )
