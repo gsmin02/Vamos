@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from vamos.adapters.cache import CachedPlaceSearch
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchError, PlaceSuggestion, SearchRegion
@@ -34,6 +35,7 @@ from vamos.repositories.models import (
     Trip,
     TripMember,
 )
+from vamos.services import candidate_service
 
 BUSAN = REGIONS["BUSAN"]
 COFFEE = FAKE_PLACES[0]  # 바모스커피 해운대점(fake-1, CE7)
@@ -42,6 +44,8 @@ COFFEE_QUERY = "바모스커피 해운대점"
 
 class RecordingPlaceSearch:
     """fake 장소 검색을 감싸 검색어와 지역을 기록한다."""
+
+    allows_place_persistence = True
 
     def __init__(self, places: Sequence[PlaceSuggestion] = FAKE_PLACES) -> None:
         self._provider = FakePlaceSearchProvider(places)
@@ -507,7 +511,11 @@ def test_concurrent_merges_into_existing_candidate_count_every_source(
     """출처가 1개인 기존 후보에 두 요청이 동시에 병합한다.
 
     후보 행을 잠가 병합을 줄 세우므로 응답의 source_count는 2와 3이고 최종 출처는 3개다(D45).
-    출처를 세기 전에 잠시 멈춰, 잠그지 않으면 두 요청이 서로의 출처를 세지 못하게 한다.
+    두 요청은 첫 쓰기 전(Place 조회)에서 서로를 기다려, 두 DB 모두에서 병합 트랜잭션이 겹친다.
+    PostgreSQL에서는 출처를 세기 전에도 잠시 멈춰 후보 행 잠금으로 병합이 직렬화되는지 확인한다.
+    SQLite에서는 이 멈춤을 두지 않는다. `db.flush()`가 공유 항목 UPDATE로 RESERVED 잠금을 먼저
+    잡으므로, 그 뒤에 멈추면 다른 요청의 쓰기가 busy handler 없이 곧바로 SQLITE_BUSY를 받는다.
+    0.3초 멈춤은 `retry_sqlite_busy`의 재시도 예산(약 70ms)을 넘겨 500을 낸다.
     """
     member_headers, _ = _add_member(client, db_session, trip_id)
     first = _resolved_share(client, trip_id, auth_headers)
@@ -518,12 +526,27 @@ def test_concurrent_merges_into_existing_candidate_count_every_source(
     ]
     provider = BarrierPlaceSearch()
     app.dependency_overrides[shares.get_place_search] = lambda: provider
+    both_reading = threading.Barrier(2, timeout=10)
+    find_lock = threading.Lock()
+    find_calls = 0
+    find_place = candidate_repo.find_place
     count_sources = candidate_repo.count_confirmed_sources
 
+    def find_after_both_reading(db: Session, source: Provider, place_id: str) -> Place | None:
+        nonlocal find_calls
+        with find_lock:
+            find_calls += 1
+            first_attempt = find_calls <= 2
+        if first_attempt:
+            both_reading.wait()
+        return find_place(db, source, place_id)
+
     def count_after_pause(db: Session, counted_id: UUID) -> int:
-        time.sleep(0.3)
+        if db.get_bind().dialect.name == "postgresql":
+            time.sleep(0.3)
         return count_sources(db, counted_id)
 
+    monkeypatch.setattr(candidate_repo, "find_place", find_after_both_reading)
     monkeypatch.setattr(candidate_repo, "count_confirmed_sources", count_after_pause)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -861,6 +884,8 @@ def test_place_not_in_search_result_is_not_found(
 
 
 class FailingPlaceSearch:
+    allows_place_persistence = False
+
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         raise PlaceSearchError("Kakao Local request failed")
 
@@ -896,6 +921,7 @@ def test_place_search_failure_is_unavailable_and_keeps_share(
     assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("place_saved", [False, True], ids=["new_place", "existing_place"])
 def test_kakao_response_is_not_saved_as_new_place(
     app: FastAPI,
@@ -905,6 +931,7 @@ def test_kakao_response_is_not_saved_as_new_place(
     db_session: Session,
     place_search: RecordingPlaceSearch,
     place_saved: bool,
+    wrapped: bool,
 ) -> None:
     """D45. Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다.
 
@@ -925,7 +952,7 @@ def test_kakao_response_is_not_saved_as_new_place(
         "road_address_name": "카카오 응답의 도로명 주소",
         "x": "129.1",
         "y": "35.1",
-        "category_group_code": "CE7",
+        "category_group_code": "FD6",
         "place_url": COFFEE.place_url,
     }
 
@@ -934,8 +961,9 @@ def test_kakao_response_is_not_saved_as_new_place(
 
     with httpx2.Client(transport=httpx2.MockTransport(respond)) as kakao_client:
         provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
-        app.dependency_overrides[shares.get_place_search] = lambda: provider
-        response = _confirm(client, share_id, auth_headers, categories=["CAFE"])
+        search = CachedPlaceSearch(provider, None) if wrapped else provider
+        app.dependency_overrides[shares.get_place_search] = lambda: search
+        response = _confirm(client, share_id, auth_headers)
 
     if not place_saved:
         assert _error(response) == (503, "EXTERNAL_UNAVAILABLE", None)
@@ -945,6 +973,8 @@ def test_kakao_response_is_not_saved_as_new_place(
     assert response.status_code == 201
     [place] = db_session.scalars(select(Place))
     assert place.name == COFFEE.name
+    [candidate] = _candidates(db_session)
+    assert candidate.categories == ["CAFE"]
     assert _stored(db_session, share_id).status == ShareStatus.CONFIRMED
 
 
@@ -1140,3 +1170,62 @@ def test_concurrent_confirms_of_same_share_confirm_once(
     share = _stored(db_session, share_id)
     assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate.id)
     assert _place_count(db_session) == 1
+
+
+def test_unmarked_provider_cannot_add_place(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+) -> None:
+    share_id = _resolved_share(client, trip_id, auth_headers)
+
+    class UnmarkedProvider:
+        def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+            return [COFFEE]
+
+    app.dependency_overrides[shares.get_place_search] = UnmarkedProvider
+    assert _error(_confirm(client, share_id, auth_headers)) == (503, "EXTERNAL_UNAVAILABLE", None)
+    assert _stored(db_session, share_id).status == ShareStatus.NEEDS_CONFIRMATION
+    assert _place_count(db_session) == 0
+
+
+@pytest.mark.parametrize(("autoflush", "reason"), [(False, None), (True, "  ")])
+def test_direct_confirmation_flushes_sources_and_normalizes_reason(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    autoflush: bool,
+    reason: str | None,
+) -> None:
+    share_id = UUID(_resolved_share(client, trip_id, auth_headers))
+    user_id = _host_id(db_session, trip_id)
+    db_session.autoflush = autoflush
+    result = candidate_service.confirm_share(
+        db_session,
+        share_id,
+        user_id,
+        provider="KAKAO",
+        provider_place_id=COFFEE.provider_place_id,
+        query=COFFEE_QUERY,
+        categories=None,
+        reason=reason,
+        place_search=FakePlaceSearchProvider(),
+    )
+    assert result.source_count == 1
+    [candidate] = _candidates(db_session)
+    assert candidate.reason is None
+
+
+def test_existing_place_category_takes_precedence_over_fake_suggestion(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, db_session: Session
+) -> None:
+    share_id = _resolved_share(client, trip_id, auth_headers)
+    fields = COFFEE.model_dump(exclude={"provider", "category_hint", "category_group_code"})
+    db_session.add(Place(provider=Provider.KAKAO, category_group_code="FD6", **fields))
+    db_session.commit()
+    assert _confirm(client, share_id, auth_headers).status_code == 201
+    [candidate] = _candidates(db_session)
+    assert candidate.categories == ["FOOD"]

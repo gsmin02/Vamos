@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime
 from time import monotonic
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -14,9 +14,9 @@ from vamos.adapters.cache import CachedPlaceSearch, LinkMetadataCache, PlaceSear
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
+from vamos.adapters.place_search_lifespan import PlaceSearchPool
 from vamos.core.auth import CurrentUserId
 from vamos.core.rate_limit import RateLimitedUserId
-from vamos.repositories import share_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType
 from vamos.resolver.link_fetcher import LinkMetadataFetcher, build_link_metadata_fetcher
@@ -134,13 +134,18 @@ def get_place_search(request: Request) -> PlaceSearchProvider:
 def get_cached_place_search(
     request: Request, provider: Annotated[PlaceSearchProvider, Depends(get_place_search)]
 ) -> PlaceSearchProvider:
-    # D33과 D45는 Kakao Local의 실시간 조회와 원래 제공자 인스턴스를 요구한다.
+    # Kakao Local은 캐시 없이 매번 조회한다(D33).
     if isinstance(provider, KakaoLocalPlaceSearchProvider):
         return provider
     cache: PlaceSearchCache | None = None
     if type(provider) is FakePlaceSearchProvider or getattr(provider, "cacheable", False) is True:
         cache = request.app.state.place_search_cache
     return CachedPlaceSearch(provider, cache)
+
+
+def get_search_pool(request: Request) -> PlaceSearchPool | None:
+    pool: PlaceSearchPool | None = getattr(request.app.state, "search_pool", None)
+    return pool
 
 
 def get_link_metadata_cache(request: Request) -> LinkMetadataCache:
@@ -170,8 +175,24 @@ def resolve_result(resolution: resolve_service.Resolution) -> ResolveResult:
     )
 
 
-def share_fields(share: SharedItem, nickname: str) -> Share:
-    return Share(
+class _ShareFields(TypedDict):
+    share_id: UUID
+    trip_id: UUID
+    status: ShareStatus
+    source_type: SourceType
+    source_url: str | None
+    shared_text: str | None
+    meta_title: str | None
+    clues: list[Clue]
+    fail_reason: FailReason | None
+    candidate_id: UUID | None
+    shared_by: UserRef
+    created_at: datetime
+    updated_at: datetime
+
+
+def share_fields(share: SharedItem, nickname: str) -> _ShareFields:
+    return _ShareFields(
         share_id=share.id,
         trip_id=share.trip_id,
         status=share.status,
@@ -207,9 +228,7 @@ def create_share(
     )
     if not result.created:
         response.status_code = status.HTTP_200_OK
-    nickname = share_repo.get_sharer_nickname(db, result.share)
-    share = share_fields(result.share, nickname)
-    return SavedShare(**share.model_dump(), duplicate=result.duplicate)
+    return SavedShare(**share_fields(result.share, result.nickname), duplicate=result.duplicate)
 
 
 @router.get("/trips/{trip_id}/shares")
@@ -221,15 +240,15 @@ def list_shares(
 ) -> ShareList:
     """status는 여러 번 줄 수 있다. 없으면 DISCARDED를 뺀 전체다(api.md 7.11)."""
     shares = share_service.list_shares(db, trip_id, user_id, statuses)
-    return ShareList(shares=[share_fields(share, nickname) for share, nickname in shares])
+    return ShareList(shares=[Share(**share_fields(share, nickname)) for share, nickname in shares])
 
 
 @router.post("/shares/{share_id}/discard")
 def discard_share(
     share_id: UUID, user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]
 ) -> Share:
-    share = share_service.discard_share(db, share_id, user_id)
-    return share_fields(share, share_repo.get_sharer_nickname(db, share))
+    share, nickname = share_service.discard_share(db, share_id, user_id)
+    return Share(**share_fields(share, nickname))
 
 
 @router.post("/shares/{share_id}/resolve")
@@ -241,6 +260,7 @@ def resolve_share(
     link_fetcher: Annotated[LinkMetadataFetcher, Depends(get_link_fetcher)],
     link_cache: Annotated[LinkMetadataCache, Depends(get_link_metadata_cache)],
     clock: Annotated[Callable[[], float], Depends(get_resolve_clock)],
+    search_pool: Annotated[PlaceSearchPool | None, Depends(get_search_pool)],
     mode: resolve_service.ResolveMode = "rule",
 ) -> ResolveResult:
     """기본 해석. 장소를 찾지 못해도 오류가 아니라 NEEDS_INPUT으로 응답한다(api.md 7.13)."""
@@ -253,6 +273,7 @@ def resolve_share(
         link_cache=link_cache,
         mode=mode,
         clock=clock,
+        search_pool=search_pool,
     )
     return resolve_result(resolution)
 
@@ -290,7 +311,7 @@ def confirm_share(
         provider_place_id=request.provider_place_id,
         query=request.query,
         categories=request.categories,
-        reason=request.reason or None,
+        reason=request.reason,
         place_search=place_search,
     )
     if result.merged:

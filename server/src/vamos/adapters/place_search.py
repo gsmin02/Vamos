@@ -23,6 +23,10 @@ _KAKAO_CATEGORIES: dict[str, Category] = {
 }
 
 
+def category_hint(category_group_code: str | None) -> list[Category]:
+    return [_KAKAO_CATEGORIES.get(category_group_code or "", "ETC")]
+
+
 @dataclass(frozen=True)
 class Rect:
     """검색용 사각 범위. 경도와 위도(WGS84)의 최솟값과 최댓값이다."""
@@ -63,7 +67,7 @@ class PlaceSuggestion(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def category_hint(self) -> list[Category]:
-        return [_KAKAO_CATEGORIES.get(self.category_group_code or "", "ETC")]
+        return category_hint(self.category_group_code)
 
 
 class PlaceSearchError(Exception):
@@ -71,6 +75,11 @@ class PlaceSearchError(Exception):
 
 
 class PlaceSearchProvider(Protocol):
+    @property
+    def allows_place_persistence(self) -> bool:
+        """검색 결과로 새 Place를 저장해도 되는지 나타낸다(D33, D45)."""
+        return False
+
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         """region 안에서 query로 장소를 찾아 최대 MAX_RESULTS개를 돌려준다.
 

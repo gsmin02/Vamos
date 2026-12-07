@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
     Candidate,
+    CandidateStatus,
     Place,
     Provider,
     SharedItem,
@@ -74,6 +75,29 @@ def count_confirmed_sources(db: Session, candidate_id: UUID) -> int:
 def list_trip_candidates(db: Session, trip_id: UUID) -> Sequence[Candidate]:
     """여행방의 모든 후보(ACTIVE와 CONFIRMED)."""
     return db.scalars(select(Candidate).where(Candidate.trip_id == trip_id)).all()
+
+
+def list_confirmed_candidates(db: Session, trip_id: UUID) -> Sequence[Candidate]:
+    """여행방의 확정 후보. 확정한 순이고, 같으면 등록한 순 → 후보 ID 순이다."""
+    statement = (
+        select(Candidate)
+        .where(Candidate.trip_id == trip_id, Candidate.status == CandidateStatus.CONFIRMED)
+        .order_by(Candidate.confirmed_at, Candidate.created_at, Candidate.id)
+    )
+    return db.scalars(statement).all()
+
+
+def list_confirmed_shares(db: Session, candidate_ids: Collection[UUID]) -> Sequence[SharedItem]:
+    """후보들로 확정된 공유 항목(출처). 공유한 사람이 여행방에서 빠져도 남는다. 등록순이다."""
+    statement = (
+        select(SharedItem)
+        .where(
+            SharedItem.candidate_id.in_(candidate_ids),
+            SharedItem.status == ShareStatus.CONFIRMED,
+        )
+        .order_by(SharedItem.created_at, SharedItem.id)
+    )
+    return db.scalars(statement).all()
 
 
 def get_places(db: Session, place_ids: Collection[UUID]) -> dict[UUID, Place]:

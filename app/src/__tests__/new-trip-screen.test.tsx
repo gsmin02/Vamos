@@ -7,6 +7,7 @@ import {
   waitFor,
 } from 'expo-router/testing-library';
 import { userEvent } from '@testing-library/react-native';
+import { Stack } from 'expo-router';
 import { Text } from 'react-native';
 import { createTrip, getTrip, listRegions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
@@ -21,6 +22,7 @@ jest.mock('@/api/endpoints', () => ({
   listRegions: jest.fn(),
 }));
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const created: CreateTripResponse = {
   trip: {
@@ -50,6 +52,11 @@ const created: CreateTripResponse = {
     expires_at: '2099-12-31T10:00:00Z',
   },
 };
+
+/** 보안 저장소에 둔 초대 링크. 값 앞의 설치 표식(UUID:)을 뗀다. */
+function storedInvites() {
+  return [...items.values()].map((value) => JSON.parse(value.slice(value.indexOf(':') + 1)));
+}
 
 async function openForm() {
   await renderRouter(
@@ -92,9 +99,82 @@ describe('여행방 만들기', () => {
 
     expect(screen).toHavePathname('/');
     expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
-    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+    expect(storedInvites()).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
+  });
+
+  it('생성 중 다른 화면이 위에 열려도 늦은 응답이 화면을 바꾸지 않고 돌아오면 다시 만들 수 있다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+
+    await act(() => response.resolve(created));
+
+    expect(screen).toHavePathname('/other');
+    expect([...items.values()]).toHaveLength(1);
+    await testRouter.back('/trips/new');
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
+    expect(screen.getByLabelText('여행방 이름')).toBeEnabled();
+    expect(screen.getByText(/이전에 요청한 여행방을 만들었어요/)).toBeOnTheScreen();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(createTrip).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`));
+  });
+
+  it('생성 중 다른 화면에 갔다가 응답 전에 돌아오면 이전 요청의 응답으로 이동하지 않는다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+    await testRouter.back('/trips/new');
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
+
+    await act(() => response.resolve(created));
+
+    expect(screen).toHavePathname('/trips/new');
+    expect(screen.getByText(/이전에 요청한 여행방을 만들었어요/)).toBeOnTheScreen();
+    expect([...items.values()]).toHaveLength(1);
+  });
+
+  it('생성 중 다른 화면에 간 사이 실패한 요청은 돌아온 화면에 오류를 남기지 않는다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+
+    await act(() => response.reject(new ApiError('INTERNAL_ERROR', 'failed', 500)));
+    await testRouter.back('/trips/new');
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
   });
 
   it('서버가 지우는 공백을 제외하면 한 글자인 닉네임은 거절한다', async () => {
@@ -142,6 +222,70 @@ describe('여행방 만들기', () => {
     expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ nickname: '\ufeff빛' }));
   });
 
+  it('여행방 이름·직접 입력 지역·닉네임의 NUL 문자는 서버처럼 거절하고 요청하지 않는다', async () => {
+    await openForm();
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '부산\u0000여행');
+    await fireEvent.press(await screen.findByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('지역 이름'), '울\u0000릉도');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '서\u0000윤');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+
+    expect(createTrip).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(
+      '여행방 이름에 쓸 수 없는 문자가 있어요.',
+    );
+    expect(screen.getByLabelText('지역 이름 오류', { exact: false })).toHaveTextContent(
+      '지역 이름에 쓸 수 없는 문자가 있어요.',
+    );
+    expect(screen.getByLabelText('내 닉네임 오류', { exact: false })).toHaveTextContent(
+      '닉네임에 쓸 수 없는 문자가 있어요.',
+    );
+  });
+
+  it.each([
+    ['여행방 이름', '부산 여행'],
+    ['지역 이름', '울릉도'],
+    ['시작일 (선택)', '2027-03-01'],
+    ['종료일 (선택)', '2027-03-02'],
+    ['내 닉네임', '서윤'],
+  ])('%s을 고치면 그 입력란의 오류만 지운다', async (label, value) => {
+    const labels = ['여행방 이름', '지역 이름', '시작일 (선택)', '종료일 (선택)', '내 닉네임'];
+    await openForm();
+    await fireEvent.press(await screen.findByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '2027-02-30');
+    await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '2027-02-31');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '서');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    for (const each of labels) {
+      expect(screen.getByLabelText(`${each} 오류`, { exact: false })).toBeOnTheScreen();
+    }
+
+    await fireEvent.changeText(screen.getByLabelText(label), value);
+
+    expect(screen.queryByLabelText(`${label} 오류`, { exact: false })).toBeNull();
+    for (const other of labels.filter((each) => each !== label)) {
+      expect(screen.getByLabelText(`${other} 오류`, { exact: false })).toBeOnTheScreen();
+    }
+  });
+
+  it('만드는 중에는 지역 다시 불러오기를 누를 수 없다', async () => {
+    jest.mocked(listRegions).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
+    jest.mocked(createTrip).mockReturnValueOnce(new Promise(() => undefined));
+    await openForm();
+    await screen.findByRole('button', { name: '지역 다시 불러오기' });
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '여행');
+    await fireEvent.press(screen.getByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('지역 이름'), '울릉도');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '여행자');
+    await act(async () => {
+      void fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    });
+
+    expect(screen.getByRole('button', { name: '지역 다시 불러오기' })).toBeDisabled();
+    await fireEvent.press(screen.getByRole('button', { name: '지역 다시 불러오기' }));
+    expect(listRegions).toHaveBeenCalledTimes(1);
+  });
+
   it('지역 목록 조회가 실패하면 안내하고 다시 조회한다', async () => {
     jest.mocked(listRegions).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
     await openForm();
@@ -161,7 +305,7 @@ describe('여행방 만들기', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
     expect(screen).toHavePathname('/trips/new');
     await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
-    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText('https://api.test/i/fake••••')).toBeOnTheScreen();
     expect(createTrip).toHaveBeenCalledTimes(2);
   });
 
@@ -183,9 +327,9 @@ describe('여행방 만들기', () => {
       end_date: '2026-12-22',
       nickname: '서윤',
     });
-    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText('https://api.test/i/fake••••')).toBeOnTheScreen();
     expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`);
-    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+    expect(storedInvites()).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
   });
@@ -243,6 +387,23 @@ describe('여행방 만들기', () => {
     await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '2028-02-29');
     await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
     expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ name, nickname: '빛☀' }));
+  });
+
+  it('입력란 오류는 HTTP 상태가 아니라 오류 코드 INVALID_INPUT으로 정한다(api.md 3장)', async () => {
+    jest
+      .mocked(createTrip)
+      .mockRejectedValueOnce(new ApiError('INVALID_INPUT', '서버 내부 문구', 400, 'name'))
+      .mockRejectedValueOnce(new ApiError('INVALID_STATE', '서버 내부 문구', 422, 'name'));
+    await openForm();
+    await fillRequiredFields();
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(await screen.findByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(
+      '입력값을 확인해 주세요.',
+    );
+
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(screen.queryByLabelText('여행방 이름 오류', { exact: false })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('이미 처리된 항목이에요.');
   });
 
   it.each([

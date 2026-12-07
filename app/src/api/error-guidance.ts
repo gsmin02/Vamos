@@ -30,7 +30,14 @@ const GUIDANCE: Record<ErrorCode | ClientErrorCode, string> = {
   UNEXPECTED_RESPONSE: RETRY_LATER,
 };
 
-/** 화면에 보여 줄 오류 안내 문구. ApiError가 아닌 오류(앱 내부 오류)는 다시 시도하도록 안내한다. */
+/**
+ * 화면에 보여 줄 오류 안내 문구. ApiError가 아닌 오류(앱 내부 오류)는 다시 시도하도록 안내한다.
+ * 호출 한도에 걸렸고 Retry-After가 있으면 기다릴 초를 알린다(api.md 3장).
+ */
 export function errorGuidance(error: unknown): string {
-  return error instanceof ApiError ? GUIDANCE[error.code] : RETRY_LATER;
+  if (!(error instanceof ApiError)) return RETRY_LATER;
+  if (error.code === 'RATE_LIMITED' && error.retryAfter) {
+    return `${error.retryAfter}초 뒤에 다시 시도해 주세요.`;
+  }
+  return GUIDANCE[error.code];
 }

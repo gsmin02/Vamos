@@ -40,6 +40,27 @@ describe('API 기본 주소', () => {
     expect(apiBaseUrl()).toBe('http://10.0.2.2:8000');
   });
 
+  it('앞뒤 공백을 지운 뒤 끝의 /를 뗀다', () => {
+    setApiBaseUrlEnv(' https://vamos-dev.example.com/ \n');
+
+    expect(apiBaseUrl()).toBe('https://vamos-dev.example.com');
+  });
+
+  it('공백뿐인 값은 비어 있는 것으로 보고 로컬 서버 주소를 쓴다', () => {
+    setApiBaseUrlEnv('   ');
+
+    expect(apiBaseUrl()).toBe('http://localhost:8000');
+  });
+
+  it.each(['/', ' / ', '///'])(
+    '슬래시뿐인 값 %j은 비어 있는 것으로 보고 로컬 서버 주소를 쓴다',
+    (value) => {
+      setApiBaseUrlEnv(value);
+
+      expect(apiBaseUrl()).toBe('http://localhost:8000');
+    },
+  );
+
   it('값이 없거나 비어 있으면 로컬 서버 주소를 쓴다', () => {
     setApiBaseUrlEnv(undefined);
     expect(apiBaseUrl()).toBe('http://localhost:8000');

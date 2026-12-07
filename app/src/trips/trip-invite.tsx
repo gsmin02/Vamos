@@ -1,20 +1,64 @@
 import * as Clipboard from 'expo-clipboard';
+import { useCanGoBack, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Button, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
 import { getTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { Role } from '@/api/types';
 
-import { loadRecentInvite, useRecentInviteReissue, type RecentInvite } from './recent-invite';
+import {
+  forgetRecentInvite,
+  loadRecentInvite,
+  useRecentInviteReissue,
+  type RecentInvite,
+} from './recent-invite';
 
 type InviteState =
   | { name: string; role: Role; invite: RecentInvite | null; storageError: boolean }
-  | { error: string }
+  | { error: string; code: string | null }
   | null;
+
+// 여행방이 없거나 멤버가 아니다. 다시 조회해도 같다(api.md 3장).
+const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER'];
 
 function isActive(invite: RecentInvite | null): invite is RecentInvite {
   return invite !== null && !!invite.url && Date.parse(invite.expires_at) > Date.now();
+}
+
+/** 화면에 보일 링크. 화면 캡처로 새지 않도록 토큰(마지막 경로)은 앞 4자만 남기고 가린다. 복사·공유는 전체 링크를 쓴다. */
+function maskedUrl(url: string): string {
+  return url.replace(/([^/]{0,4})[^/]*$/, '$1••••');
+}
+
+/** 만료 예정 시각을 기기 시간대의 YYYY-MM-DD HH:MM으로 안내한다. */
+function expiryText(expiresAt: string): string {
+  const date = new Date(expiresAt);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}까지 쓸 수 있어요.`;
+}
+
+/** 다시 조회해도 같은 오류(없는 여행방, 멤버 아님)를 안내하고 이전 화면이나 여행방 목록으로 나가게 한다(api.md 3장). */
+export function TripUnavailable({ message }: { message: string }) {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  return (
+    <View style={styles.content}>
+      <Text style={styles.error} accessibilityRole="alert">
+        {message}
+      </Text>
+      {canGoBack ? <Button title="이전 화면으로" onPress={() => router.back()} /> : null}
+      <Button
+        title="여행방 목록으로"
+        onPress={() => {
+          if (router.canDismiss()) router.dismissAll();
+          router.replace('/');
+        }}
+      />
+    </View>
+  );
 }
 
 export function TripInvite({ tripId }: { tripId: string }) {
@@ -39,7 +83,12 @@ export function TripInvite({ tripId }: { tripId: string }) {
         if (active) setState({ name: trip.name, role: trip.my_role, ...stored });
       })
       .catch((error: unknown) => {
-        if (active) setState({ error: errorGuidance(error) });
+        // 다시 등록해 신원이 바뀐 기기처럼 이 여행방에 들어갈 수 없으면 이전 신원의 링크를 남기지 않는다(D30).
+        const code = error instanceof ApiError ? error.code : null;
+        if (code !== null && FINAL_ERRORS.includes(code)) {
+          void forgetRecentInvite(tripId);
+        }
+        if (active) setState({ error: errorGuidance(error), code });
       });
     return () => {
       active = false;
@@ -50,6 +99,9 @@ export function TripInvite({ tripId }: { tripId: string }) {
     return <ActivityIndicator accessibilityLabel="초대 정보 불러오는 중" style={styles.loading} />;
   }
   if ('error' in state) {
+    if (state.code !== null && FINAL_ERRORS.includes(state.code)) {
+      return <TripUnavailable message={state.error} />;
+    }
     return (
       <View style={styles.content}>
         <Text style={styles.error} accessibilityRole="alert">
@@ -113,7 +165,8 @@ export function TripInvite({ tripId }: { tripId: string }) {
         <>
           {activeInvite ? (
             <View style={styles.card}>
-              <Text style={styles.text}>{activeInvite.url}</Text>
+              <Text style={styles.text}>{maskedUrl(activeInvite.url)}</Text>
+              <Text style={styles.text}>{expiryText(activeInvite.expires_at)}</Text>
               <Button
                 title="링크 복사"
                 disabled={reissuing}
@@ -125,11 +178,11 @@ export function TripInvite({ tripId }: { tripId: string }) {
                 onPress={() => sendInviteLink('share')}
               />
             </View>
-          ) : (
+          ) : invite || !storageError ? (
             <Text style={styles.text}>
               {invite ? '초대 링크가 만료됐어요.' : '기기에 저장된 초대 링크가 없어요.'}
             </Text>
-          )}
+          ) : null}
           <View style={styles.card}>
             <Text style={styles.text}>새 링크를 발급하면 이전 링크는 사용할 수 없어요.</Text>
             <Button
@@ -140,7 +193,9 @@ export function TripInvite({ tripId }: { tripId: string }) {
           </View>
           {storageError ? (
             <Text accessibilityRole="alert" style={styles.error}>
-              기기 보안 저장소에 접근하지 못했어요.
+              {activeInvite
+                ? '기기 보안 저장소에 접근하지 못했어요. 앱을 닫으면 이 링크가 사라질 수 있어요. 그때는 초대 링크를 다시 발급해 주세요.'
+                : '기기 보안 저장소에 접근하지 못해 저장된 초대 링크를 불러오지 못했어요. 초대 링크를 다시 발급해 주세요.'}
             </Text>
           ) : null}
           {feedback ? (

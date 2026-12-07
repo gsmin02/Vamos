@@ -89,6 +89,10 @@ class CachedPlaceSearch:
         self._cache = cache
         self._provider_name = "fake" if isinstance(provider, FakePlaceSearchProvider) else "other"
 
+    @property
+    def allows_place_persistence(self) -> bool:
+        return getattr(self._provider, "allows_place_persistence", False) is True
+
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         cache = self._cache
         if cache is None:
