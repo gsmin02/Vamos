@@ -302,12 +302,12 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   );
 
   const { mode, input, sharedText, editing } = draft;
-  // 읽은 목록에 없는 여행방(잘못된 주소, 나간 여행방)은 고르지 않은 것으로 본다.
+  // 목록을 읽는 동안에는 주소의 여행방이 내 여행방인지 모르므로 고르지 않은 것으로 본다.
+  // 읽은 목록에 없는 여행방(잘못된 주소, 나간 여행방)도 고르지 않은 것으로 본다.
   // 목록을 읽지 못했으면 연결 없이도 보관할 수 있게 그대로 쓴다(D39).
   const tripId =
-    tripsState !== null &&
-    'trips' in tripsState &&
-    !tripsState.trips.some((trip) => trip.trip_id === draft.tripId)
+    tripsState === null ||
+    ('trips' in tripsState && !tripsState.trips.some((trip) => trip.trip_id === draft.tripId))
       ? null
       : draft.tripId;
   const value = input.trim();

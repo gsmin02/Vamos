@@ -277,6 +277,51 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
   });
 
+  it('여행방 목록을 읽는 동안에는 주소의 여행방으로 저장하지 않고, 멤버임을 확인하면 저장한다', async () => {
+    const trips = Promise.withResolvers<Response>();
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [trips.promise],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen, 'shares/[shareId]': ShareDetailStub },
+      { initialUrl: `/share?tripId=${TRIP_ID}` },
+    );
+    expect(screen.getByLabelText('여행방 불러오는 중')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    const save = screen.getByRole('button', { name: '저장' });
+    expect(save).toBeDisabled();
+    await pressTwiceInOneFrame(save);
+    expect(shareBodies(requests)).toEqual([]);
+    expect(readOutbox().items).toEqual([]);
+
+    await act(() => trips.resolve(jsonResponse(200, { trips: [TRIP] })));
+    expect(await screen.findByRole('radio', { name: TRIP.name })).toBeChecked();
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+  });
+
+  it('여행방 목록을 읽지 못하면 주소의 여행방으로 보관해 둔다 (D39)', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [new TypeError('offline')],
+      [SHARES]: [new TypeError('Network request failed')],
+    });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen },
+      { initialUrl: `/share?tripId=${TRIP_ID}` },
+    );
+    await screen.findByRole('button', { name: '다시 시도' });
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('연결되면 자동으로 저장할게요.')).toBeOnTheScreen();
+    expect(readOutbox().items).toEqual([expect.objectContaining({ trip_id: TRIP_ID, url: LINK })]);
+  });
+
   it('주소에 여행방이 여러 개면 미리 고르지 않는다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
     await renderRouter(
