@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -16,7 +16,7 @@ from vamos.repositories import share_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType
 from vamos.resolver.link_fetcher import LinkMetadataFetcher, build_link_metadata_fetcher
-from vamos.services import resolve_service, share_service
+from vamos.services import candidate_service, resolve_service, share_service
 from vamos.services.resolve_service import MAX_QUERY_LENGTH
 
 router = APIRouter(prefix="/v1", tags=["shares"])
@@ -72,16 +72,43 @@ class ShareList(BaseModel):
     shares: list[Share]
 
 
+SearchQuery = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_QUERY_LENGTH,
+        pattern=r"^[^\x00]*$",  # ShareText와 같게 NUL을 받지 않는다.
+    ),
+]
+
+
 class ShareSearch(BaseModel):
-    query: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True,
-            min_length=1,
-            max_length=MAX_QUERY_LENGTH,
-            pattern=r"^[^\x00]*$",  # ShareText와 같게 NUL을 받지 않는다.
-        ),
-    ]
+    query: SearchQuery
+
+
+ProviderPlaceId = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[^\x00]*$"),
+]
+Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=200, pattern=r"^[^\x00]*$")
+]
+
+
+class ShareConfirm(BaseModel):
+    provider: Annotated[Literal["KAKAO"], BeforeValidator(_strip)]
+    provider_place_id: ProviderPlaceId
+    query: SearchQuery
+    # 값 검사는 INVALID_CATEGORY로 알리도록 서비스가 한다(D45).
+    categories: list[Any] | None = None
+    reason: Reason | None = None
+
+
+class Confirmation(BaseModel):
+    candidate_id: UUID
+    merged: bool
+    source_count: int
 
 
 class ResolveResult(BaseModel):
@@ -220,3 +247,31 @@ def search_share(
         db, share_id, user_id, request.query, place_search=place_search
     )
     return resolve_result(resolution)
+
+
+@router.post("/shares/{share_id}/confirm", status_code=status.HTTP_201_CREATED)
+def confirm_share(
+    share_id: UUID,
+    request: ShareConfirm,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+    response: Response,
+) -> Confirmation:
+    """새 후보면 201, 같은 장소의 기존 후보에 출처를 더했으면 200이다(api.md 7.15)."""
+    result = candidate_service.confirm_share(
+        db,
+        share_id,
+        user_id,
+        provider=request.provider,
+        provider_place_id=request.provider_place_id,
+        query=request.query,
+        categories=request.categories,
+        reason=request.reason or None,
+        place_search=place_search,
+    )
+    if result.merged:
+        response.status_code = status.HTTP_200_OK
+    return Confirmation(
+        candidate_id=result.candidate_id, merged=result.merged, source_count=result.source_count
+    )
