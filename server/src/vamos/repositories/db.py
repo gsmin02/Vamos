@@ -1,10 +1,13 @@
 """DB 연결과 세션. 접속 주소는 설정의 DATABASE_URL이다."""
 
-from collections.abc import Iterator
+import sqlite3
+from collections.abc import Callable, Iterator
 from functools import cache
+from time import sleep
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.core.config import Settings
@@ -39,3 +42,23 @@ def get_session() -> Iterator[Session]:
     """FastAPI 의존성. 요청마다 세션을 열고 요청이 끝나면 닫는다. 커밋은 서비스가 한다."""
     with Session(get_engine()) as session:
         yield session
+
+
+def is_sqlite_busy(error: OperationalError) -> bool:
+    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
+    code = getattr(error.orig, "sqlite_errorcode", 0)
+    return (code & 0xFF) == sqlite3.SQLITE_BUSY
+
+
+def retry_sqlite_busy[Result](db: Session, operation: Callable[[], Result]) -> Result:
+    """SQLite가 잠겨 있으면 트랜잭션을 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
+    retries = 0
+    while True:
+        try:
+            return operation()
+        except OperationalError as error:
+            db.rollback()
+            if retries == 3 or not is_sqlite_busy(error):
+                raise
+            sleep(0.01 * 2**retries)
+            retries += 1

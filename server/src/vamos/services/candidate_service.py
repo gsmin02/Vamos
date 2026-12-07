@@ -9,27 +9,27 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from time import sleep
 from typing import Literal, cast, get_args
 from uuid import UUID
 
 import psycopg
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import (
     Category,
     PlaceSearchError,
     PlaceSearchProvider,
     PlaceSuggestion,
     SearchRegion,
+    category_hint,
 )
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
-from vamos.core.regions import REGIONS
+from vamos.core.regions import search_region
 from vamos.repositories import candidate_repo, share_repo
+from vamos.repositories.db import retry_sqlite_busy
 from vamos.repositories.models import (
     Candidate,
     CandidateStatus,
@@ -45,7 +45,6 @@ from vamos.repositories.models import (
 
 _MAX_CATEGORIES = 3  # 범주는 1~3개다(설계서 13.2).
 _CATEGORIES = frozenset(get_args(Category))
-_MAX_SAVE_RETRIES = 3
 _PG_UNIQUE_VIOLATION = "23505"
 
 
@@ -91,6 +90,7 @@ def confirm_share(
     두 경우 모두 공유 항목을 바꾸지 않는다. 검색 오류도 저장 단계에서 행을 잠가 멤버십과 상태를
     다시 본 뒤에 알린다. 검색 중에 바뀐 항목은 403·409가 먼저다(D45).
     """
+    reason = (reason.strip() or None) if reason is not None else None
     chosen = None if categories is None else _validate_categories(categories)
     region = _read_region(db, share_id, user_id)
     found: PlaceSuggestion | ErrorCode
@@ -108,7 +108,7 @@ def confirm_share(
             ErrorCode.PLACE_NOT_FOUND,
         )
     # Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다(D33, D45).
-    may_add_place = not isinstance(place_search, KakaoLocalPlaceSearchProvider)
+    may_add_place = getattr(place_search, "allows_place_persistence", False) is True
     return _save(db, share_id, user_id, found, chosen, reason, may_add_place)
 
 
@@ -135,7 +135,7 @@ def _read_region(db: Session, share_id: UUID, user_id: UUID) -> SearchRegion:
         raise APIError(ErrorCode.NOT_FOUND)
     require_trip_member(db, share.trip_id, user_id)
     _require_needs_confirmation(share)
-    region = _search_region(db.get_one(Trip, share.trip_id))
+    region = search_region(db.get_one(Trip, share.trip_id))
     db.rollback()
     return region
 
@@ -144,12 +144,6 @@ def _require_needs_confirmation(share: SharedItem) -> None:
     """확인 대기(NEEDS_CONFIRMATION) 항목만 확정할 수 있다(api.md 8.1)."""
     if share.status != ShareStatus.NEEDS_CONFIRMATION:
         raise APIError(ErrorCode.INVALID_STATE)
-
-
-def _search_region(trip: Trip) -> SearchRegion:
-    """목록의 지역은 사각 범위로, 직접 입력한 지역은 이름으로 검색한다(D36, D38)."""
-    region = REGIONS.get(trip.region_code or "")
-    return region if region is not None else SearchRegion(trip.region_name)
 
 
 def _save(
@@ -161,30 +155,9 @@ def _save(
     reason: str | None,
     may_add_place: bool,
 ) -> ConfirmResult:
-    return _retry_sqlite_busy(
+    return retry_sqlite_busy(
         db, lambda: _save_once(db, share_id, user_id, found, categories, reason, may_add_place)
     )
-
-
-def _retry_sqlite_busy[Result](db: Session, operation: Callable[[], Result]) -> Result:
-    """SQLite가 잠겨 있으면 트랜잭션을 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
-    retries = 0
-    while True:
-        try:
-            return operation()
-        except OperationalError as error:
-            # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
-            db.rollback()
-            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
-                raise
-            sleep(0.01 * 2**retries)
-            retries += 1
-
-
-def _is_sqlite_busy(error: OperationalError) -> bool:
-    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
-    code = getattr(error.orig, "sqlite_errorcode", 0)
-    return (code & 0xFF) == sqlite3.SQLITE_BUSY
 
 
 def _save_once(
@@ -208,8 +181,6 @@ def _save_once(
     _require_needs_confirmation(share)
     if isinstance(found, ErrorCode):
         raise APIError(found)
-    if categories is None:
-        categories = found.category_hint
     trip_id = share.trip_id
     place = _find_or_add_place(db, found, may_add_place)
     place_id = place.id
@@ -224,7 +195,9 @@ def _save_once(
             trip_id=trip_id,
             place_id=place_id,
             added_by=user_id,
-            categories=list(categories),
+            categories=list(categories)
+            if categories is not None
+            else category_hint(place.category_group_code),
             reason=reason,
             status=CandidateStatus.ACTIVE,
         )
@@ -240,6 +213,7 @@ def _save_once(
     share.status = ShareStatus.CONFIRMED
     share.candidate_id = candidate_id
     share.fail_reason = None
+    db.flush()
     source_count = candidate_repo.count_confirmed_sources(db, candidate_id)
     db.commit()
     return ConfirmResult(candidate_id, merged=merged, source_count=source_count)
@@ -563,4 +537,4 @@ def update_candidate[Result](
         db.commit()
         return response
 
-    return _retry_sqlite_busy(db, save)
+    return retry_sqlite_busy(db, save)

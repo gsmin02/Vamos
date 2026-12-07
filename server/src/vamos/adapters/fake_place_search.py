@@ -132,6 +132,8 @@ class FakePlaceSearchProvider:
     지역은 Kakao 구현처럼 지역 이름의 낱말도 포함해야 한다.
     """
 
+    allows_place_persistence: bool = True
+
     def __init__(self, places: Sequence[PlaceSuggestion] = FAKE_PLACES) -> None:
         self._places = tuple(places)
 
