@@ -494,7 +494,7 @@ def _add_source(
             source_type=SourceType.INSTAGRAM if url else SourceType.OTHER,
             shared_text=None if url else "장소명",
             status=status,
-            candidate_id=candidate.id if status == ShareStatus.CONFIRMED else None,
+            candidate_id=candidate.id,
             created_at=created_at,
         )
     )
@@ -552,6 +552,7 @@ def test_decisions_return_decided_candidate(
     _add_source(db_session, decided, host_id, url="https://blog.naver.com/b", share_id=later)
     _add_source(db_session, decided, former, url=None, created_at=T0 - timedelta(hours=1))
     _add_source(db_session, decided, host_id, url="https://www.instagram.com/p/a", share_id=earlier)
+    # 후보와 연결된 채 버린 항목도 출처가 아니다(상태로 거른다).
     _add_source(db_session, decided, host_id, url="https://x.com/1", status=ShareStatus.DISCARDED)
 
     response = _decisions(client, trip_id, auth_headers)
