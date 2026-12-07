@@ -343,6 +343,22 @@ describe('S5 공유 받기: 링크가 아닌 입력', () => {
     expect(screen.getByLabelText('장소명')).toHaveDisplayValue('둘째 링크');
   });
 
+  it('링크 탭에 붙여넣은 공백 든 장소명은 링크 없이도 text로 보낸다 (D42)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), '○○커피 해운대점');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.stringMatching(UUID), url: null, text: '○○커피 해운대점' },
+    ]);
+  });
+
   it('INVALID_URL이면 장소명 검색을 안내하고, 입력한 글자를 장소명으로 옮겨 저장할 수 있다 (TC-11)', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],

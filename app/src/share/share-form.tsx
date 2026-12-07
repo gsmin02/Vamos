@@ -52,9 +52,9 @@ type Draft = {
   editing?: OutboxItem;
 };
 
-// 공백이 든 입력은 링크 하나가 아니다. 그 안에 링크가 있으면 서버가 글에서 찾는다(api.md 7.10).
-function isTextWithLink(value: string): boolean {
-  return /\s/.test(value) && /https?:\/\//i.test(value);
+// 공백이 든 입력은 링크 하나가 아니므로 text로 보낸다. 그 안에 링크가 있으면 서버가 글에서 찾는다(api.md 7.10, D42).
+function isText(value: string): boolean {
+  return /\s/.test(value);
 }
 
 /** 자동 탭 선택용 후보 검사. 실제 링크 추출과 검사는 서버가 한다(api.md 7.10). */
@@ -116,7 +116,7 @@ function tripSummary(trip: Trip): TripSummary {
 }
 
 function shareRequest(mode: Mode, value: string, sharedText?: string | null) {
-  if (mode === 'place' || isTextWithLink(value)) return { text: value };
+  if (mode === 'place' || isText(value)) return { text: value };
   return { url: value, text: sharedText ?? null };
 }
 
