@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator
 from sqlalchemy.orm import Session
 
 from vamos.api.candidates import VoteCounts, vote_counts
@@ -16,9 +16,15 @@ from vamos.services import candidate_service, vote_service
 router = APIRouter(prefix="/v1", tags=["votes"])
 
 
+def _strip(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
 class VoteInput(BaseModel):
-    choice: Choice
-    hard_reason: HardReason | None = None
+    """앞뒤 공백을 지운 뒤 허용값인지 본다(api.md 1장). 메모는 vote_service가 다듬는다."""
+
+    choice: Annotated[Choice, BeforeValidator(_strip)]
+    hard_reason: Annotated[HardReason | None, BeforeValidator(_strip)] = None
     memo: str | None = None
 
 
