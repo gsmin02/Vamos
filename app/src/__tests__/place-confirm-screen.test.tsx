@@ -303,6 +303,21 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
     );
   });
 
+  it('한 프레임 안에 범주 두 개를 더 눌러도 3개까지만 고른다', async () => {
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(category('맛집'));
+
+    await pressInOneFrame(category('쇼핑'), category('숙소'));
+
+    expect(category('숙소')).not.toBeChecked();
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    expect(confirmShare).toHaveBeenCalledWith(
+      'share-1',
+      expect.objectContaining({ categories: ['CAFE', 'FOOD', 'SHOP'] }),
+    );
+  });
+
   it('추천 범주가 3개를 넘거나 비어 있으면 앞의 3개 또는 기타를 기본값으로 쓴다', async () => {
     jest.mocked(resolveShare).mockResolvedValueOnce(
       resolved({

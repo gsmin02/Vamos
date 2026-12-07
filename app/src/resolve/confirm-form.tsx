@@ -33,10 +33,13 @@ export function ConfirmForm({ categoryHint, disabled, saving, error, onSubmit }:
 
   function toggle(category: Category) {
     // 고른 순서를 지킨다. 첫 범주가 확정 목록의 묶음이 된다(D17).
+    // 칩 잠금은 다시 그린 뒤에 걸리므로 한 프레임 안의 연타도 여기서 3개까지만 받는다.
     setCategories((current) =>
       current.includes(category)
         ? current.filter((item) => item !== category)
-        : [...current, category],
+        : current.length >= CATEGORY_MAX
+          ? current
+          : [...current, category],
     );
   }
 
