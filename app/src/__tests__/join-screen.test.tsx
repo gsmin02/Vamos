@@ -155,8 +155,25 @@ describe('초대 딥링크', () => {
     expect(requestLines(requests)).toEqual([join]);
   });
 
-  it.each(['a%2Fb%3Fc', 'invite-token%20', 'a%252Fb', 'invite%252Dtoken'])(
-    '발급 형식에 맞지 않는 토큰은 참여 요청 없이 만료로 안내한다 (%s)',
+  it.each([
+    ['패딩 =', 'abc=', 'abc%3D'],
+    ['인코딩한 패딩 =', 'abc%3D', 'abc%3D'],
+    ['마침표와 물결표', 'a.b~c', 'a.b~c'],
+  ])(
+    '앱은 토큰 형식을 해석하지 않으므로 경로에 안전한 새 형식(%s)도 참여를 요청한다(api.md 6.3)',
+    async (_case, token, sent) => {
+      const join = `POST /v1/invites/${sent}/join`;
+      const requests = fakeFetch(BASE_URL, { [join]: [jsonResponse(201, trip)] });
+      await openDeepLink(`vamos://join/${token}`);
+
+      await submitNickname('지우');
+
+      expect(requestLines(requests)).toEqual([join]);
+    },
+  );
+
+  it.each(['a%2Fb%3Fc', 'invite-token%20', 'a%252Fb', 'invite%252Dtoken', 'a%01b', 'a%5Cb'])(
+    '경로를 나누거나 이중 인코딩·공백·제어 문자가 든 토큰은 참여 요청 없이 만료로 안내한다 (%s)',
     async (token) => {
       const requests = fakeFetch(BASE_URL);
       await openDeepLink(`vamos://join/${token}`);

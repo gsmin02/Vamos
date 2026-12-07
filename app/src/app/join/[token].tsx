@@ -2,8 +2,9 @@ import { Stack, useRoute, useRouter } from 'expo-router';
 
 import { ExpiredInvite, JoinForm } from '@/join/join-form';
 
-// 서버의 secrets.token_urlsafe가 발급하는 토큰에 쓰이는 문자다.
-const INVITE_TOKEN = /^[A-Za-z0-9_-]+$/;
+// 앱은 토큰 형식을 해석하지 않는다(api.md 6.3). 경로를 나누거나(/, \, ?, #) 이중 인코딩(%)·공백·제어 문자가
+// 든 값만 막고, 나머지는 서버가 판단하게 보낸다.
+const UNSAFE_TOKEN = /[/\\?#%\p{White_Space}\p{Cc}]/u;
 
 // 초대 딥링크 vamos://join/{token}이 여는 화면이다. 초대 안내 페이지(GET /i/{token})가 이 주소로 앱을 연다.
 export default function JoinScreen() {
@@ -15,7 +16,7 @@ export default function JoinScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: true, title: '여행방 참여' }} />
-      {typeof token === 'string' && INVITE_TOKEN.test(token) ? (
+      {typeof token === 'string' && token !== '' && !UNSAFE_TOKEN.test(token) ? (
         <JoinForm
           // 토큰이 바뀌면 입력과 진행 중인 요청을 이전 초대와 섞지 않도록 폼을 새로 만든다.
           key={token}
