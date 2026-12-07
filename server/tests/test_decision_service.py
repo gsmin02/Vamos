@@ -1,10 +1,30 @@
 """집계 결과(S-10) 테스트. 집계 함수는 DB 없이 검증한다."""
 
-from collections.abc import Sequence
+import sqlite3
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
-from vamos.repositories.models import Candidate, CandidateStatus, Choice, HardReason, Vote
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, delete, event, insert, update
+from sqlalchemy.orm import Session
+
+from vamos.repositories.models import (
+    Candidate,
+    CandidateStatus,
+    Choice,
+    HardReason,
+    Place,
+    Provider,
+    Role,
+    Trip,
+    TripMember,
+    User,
+    Vote,
+)
 from vamos.services.decision_service import ResultEntry, aggregate_results
 
 T0 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
@@ -182,3 +202,394 @@ def test_votes_of_non_members_are_not_counted() -> None:
     assert (entry.votes.want, entry.votes.hard) == (1, 0)
     assert (entry.votes.voted, entry.votes.not_voted) == (1, 1)
     assert entry.hard_reasons == []
+
+
+# --- 집계 결과 API. 후보와 의사 표시는 DB에 직접 넣는다. ---
+
+
+@pytest.fixture
+def host_id(db_session: Session, trip_id: str) -> UUID:
+    db_session.expire_on_commit = False  # 커밋한 행을 다시 읽어 앱의 쓰기를 막지 않는다.
+    trip = db_session.get(Trip, UUID(trip_id))
+    assert trip is not None
+    host = trip.host_user_id
+    db_session.rollback()  # 읽기 트랜잭션을 끝내 앱의 쓰기를 막지 않는다.
+    return host
+
+
+def _register_device(client: TestClient) -> tuple[dict[str, str], UUID]:
+    response = client.post("/v1/devices")
+    assert response.status_code == 201
+    device = response.json()
+    return {"Authorization": f"Bearer {device['device_token']}"}, UUID(device["user_id"])
+
+
+def _add_member(client: TestClient, db_session: Session, trip_id: str, nickname: str) -> UUID:
+    _, user_id = _register_device(client)
+    db_session.add(
+        TripMember(trip_id=UUID(trip_id), user_id=user_id, nickname=nickname, role=Role.MEMBER)
+    )
+    db_session.commit()
+    return user_id
+
+
+def _add_candidate(
+    db_session: Session,
+    trip_id: str,
+    added_by: UUID,
+    *,
+    name: str,
+    categories: Sequence[str] = ("FOOD",),
+    created_at: datetime = T0,
+    status: CandidateStatus = CandidateStatus.ACTIVE,
+) -> Candidate:
+    place = Place(
+        provider=Provider.KAKAO,
+        provider_place_id=f"place-{uuid4().hex[:8]}",
+        name=name,
+        lat=35.158,
+        lng=129.16,
+    )
+    db_session.add(place)
+    db_session.flush()
+    confirmed = status == CandidateStatus.CONFIRMED
+    candidate = Candidate(
+        trip_id=UUID(trip_id),
+        place_id=place.id,
+        added_by=added_by,
+        categories=list(categories),
+        reason="추천 이유",
+        status=status,
+        confirmed_by=added_by if confirmed else None,
+        confirmed_at=T0 + timedelta(days=1) if confirmed else None,
+        created_at=created_at,
+    )
+    db_session.add(candidate)
+    db_session.commit()
+    return candidate
+
+
+def _vote(
+    db_session: Session,
+    candidate: Candidate,
+    user_id: UUID,
+    choice: Choice,
+    hard_reason: HardReason | None = None,
+    memo: str | None = None,
+) -> None:
+    db_session.add(
+        Vote(
+            candidate_id=candidate.id,
+            user_id=user_id,
+            choice=choice,
+            hard_reason=hard_reason,
+            memo=memo,
+            updated_at=T0,
+        )
+    )
+    db_session.commit()
+
+
+def _results(client: TestClient, trip_id: object, headers: dict[str, str]) -> httpx2.Response:
+    return client.get(f"/v1/trips/{trip_id}/results", headers=headers)
+
+
+def _ok(response: httpx2.Response) -> dict[str, Any]:
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _group_names(body: dict[str, Any], group: str) -> list[str]:
+    return [item["name"] for item in body[group]]
+
+
+def _error(response: httpx2.Response) -> tuple[int, str]:
+    return response.status_code, response.json()["error"]["code"]
+
+
+@pytest.fixture
+def statements(db_engine: Engine) -> Iterator[list[str]]:
+    """앱이 실행한 SQL 문."""
+    executed: list[str] = []
+
+    def record(*args: Any) -> None:
+        executed.append(args[2])
+
+    event.listen(db_engine, "before_cursor_execute", record)
+    yield executed
+    event.remove(db_engine, "before_cursor_execute", record)
+
+
+def test_results_of_trip_without_candidates(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    body = _ok(_results(client, trip_id, auth_headers))
+
+    assert body == {"member_count": 1, "agreeable": [], "needs_discussion": [], "low_interest": []}
+
+
+def test_results_groups_active_and_confirmed_candidates_anonymously(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    friend = _add_member(client, db_session, trip_id, "민준")
+    cafe = _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="바모스커피",
+        categories=("CAFE", "SHOP"),
+        status=CandidateStatus.CONFIRMED,
+    )
+    sashimi = _add_candidate(db_session, trip_id, friend, name="바모스횟집")
+    _add_candidate(db_session, trip_id, host_id, name="바모스서점", categories=("SHOP",))
+    _vote(db_session, cafe, host_id, Choice.WANT)
+    _vote(db_session, cafe, friend, Choice.NEUTRAL)
+    _vote(db_session, sashimi, host_id, Choice.WANT)
+    _vote(db_session, sashimi, friend, Choice.HARD, HardReason.DIET, "해산물 알레르기")
+
+    response = _results(client, trip_id, auth_headers)
+
+    body = _ok(response)
+    assert body["member_count"] == 2
+    assert body["agreeable"] == [
+        {
+            "candidate_id": str(cafe.id),
+            "name": "바모스커피",
+            "categories": ["CAFE", "SHOP"],
+            "status": "CONFIRMED",
+            "want": 1,
+            "neutral": 1,
+            "hard": 0,
+            "voted": 2,
+            "not_voted": 0,
+            "hard_reasons": [],
+        }
+    ]
+    [discussion] = body["needs_discussion"]
+    assert (discussion["name"], discussion["status"]) == ("바모스횟집", "ACTIVE")
+    assert (discussion["want"], discussion["hard"], discussion["not_voted"]) == (1, 1, 0)
+    assert discussion["hard_reasons"] == [{"reason": "DIET", "count": 1}]
+    [low] = body["low_interest"]
+    assert (low["name"], low["voted"], low["not_voted"]) == ("바모스서점", 0, 2)
+    # 누가 무엇을 골랐는지, 메모, 등록한 사람은 싣지 않는다(D16).
+    for absent in ("해산물 알레르기", "민준", "서윤", str(host_id), str(friend), "추천 이유"):
+        assert absent not in response.text
+
+
+def test_results_count_only_current_members_of_this_trip(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+    trip_payload: dict[str, str],
+) -> None:
+    left = _add_member(client, db_session, trip_id, "떠난 멤버")
+    outsider = User(device_token_hash=uuid4().hex)
+    db_session.add(outsider)
+    db_session.commit()
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스커피")
+    _vote(db_session, candidate, host_id, Choice.WANT)
+    _vote(db_session, candidate, left, Choice.HARD, HardReason.BUDGET)
+    _vote(db_session, candidate, outsider.id, Choice.HARD, HardReason.SCHEDULE)
+    db_session.execute(
+        delete(TripMember).where(TripMember.trip_id == UUID(trip_id), TripMember.user_id == left)
+    )
+    db_session.commit()
+    other_headers, _ = _register_device(client)
+    other_trip = client.post("/v1/trips", json=trip_payload, headers=other_headers)
+    assert other_trip.status_code == 201
+    other_trip_id = other_trip.json()["trip"]["trip_id"]
+    _add_candidate(db_session, other_trip_id, outsider.id, name="다른 여행방 후보")
+
+    body = _ok(_results(client, trip_id, auth_headers))
+
+    assert body["member_count"] == 1
+    assert _group_names(body, "agreeable") == ["바모스커피"]
+    [item] = body["agreeable"]
+    assert (item["want"], item["hard"], item["voted"], item["not_voted"]) == (1, 0, 1, 0)
+    assert item["hard_reasons"] == []
+    assert body["needs_discussion"] == body["low_interest"] == []
+
+
+def test_results_sort_each_group(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    friend = _add_member(client, db_session, trip_id, "민준")
+    early = _add_candidate(db_session, trip_id, host_id, name="먼저 등록", created_at=T0)
+    neutral = _add_candidate(
+        db_session, trip_id, host_id, name="상관없어요 많음", created_at=T0 + timedelta(hours=1)
+    )
+    want = _add_candidate(
+        db_session, trip_id, host_id, name="가고 싶어요 많음", created_at=T0 + timedelta(hours=2)
+    )
+    _vote(db_session, early, host_id, Choice.WANT)
+    _vote(db_session, neutral, host_id, Choice.WANT)
+    _vote(db_session, neutral, friend, Choice.NEUTRAL)
+    _vote(db_session, want, host_id, Choice.WANT)
+    _vote(db_session, want, friend, Choice.WANT)
+
+    body = _ok(_results(client, trip_id, auth_headers))
+
+    assert _group_names(body, "agreeable") == ["가고 싶어요 많음", "상관없어요 많음", "먼저 등록"]
+
+
+def test_results_queries_do_not_grow_with_candidates(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+    statements: list[str],
+) -> None:
+    friend = _add_member(client, db_session, trip_id, "민준")
+
+    def add_voted_candidate(name: str) -> None:
+        candidate = _add_candidate(db_session, trip_id, host_id, name=name)
+        _vote(db_session, candidate, host_id, Choice.WANT)
+        _vote(db_session, candidate, friend, Choice.HARD, HardReason.DIET)
+
+    add_voted_candidate("후보 1")
+    statements.clear()
+    _ok(_results(client, trip_id, auth_headers))
+    one = len(statements)
+
+    add_voted_candidate("후보 2")
+    add_voted_candidate("후보 3")
+    statements.clear()
+    body = _ok(_results(client, trip_id, auth_headers))
+
+    assert len(body["needs_discussion"]) == 3
+    assert len(statements) == one
+
+
+def _allow_sqlite_writer_during_read(engine: Engine) -> None:
+    """SQLite를 WAL 모드로 바꿔 앱이 읽는 동안 다른 연결이 커밋할 수 있게 한다."""
+    if engine.dialect.name == "sqlite":
+        assert engine.url.database is not None
+        with sqlite3.connect(engine.url.database, autocommit=True) as connection:
+            assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        connection.close()
+
+
+def test_results_read_votes_once_during_a_concurrent_vote_change(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """의사는 한 번만 읽는다. 읽은 뒤 바뀐 의사가 인원과 사유 중 한쪽에만 섞이지 않는다."""
+    _allow_sqlite_writer_during_read(db_engine)
+    friend = _add_member(client, db_session, trip_id, "민준")
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스횟집")
+    candidate_id = candidate.id
+    _vote(db_session, candidate, host_id, Choice.WANT)
+    _vote(db_session, candidate, friend, Choice.HARD, HardReason.DIET)
+    vote_reads = 0
+
+    def change_after_read(*args: Any) -> None:
+        nonlocal vote_reads
+        sql = args[2].lower()
+        if sql.startswith("select") and "from votes" in sql:
+            vote_reads += 1
+            if vote_reads == 1:
+                with db_engine.begin() as writer:
+                    writer.execute(
+                        update(Vote)
+                        .where(Vote.candidate_id == candidate_id, Vote.user_id == friend)
+                        .values(choice=Choice.WANT, hard_reason=None)
+                    )
+
+    event.listen(db_engine, "after_cursor_execute", change_after_read)
+    try:
+        response = _results(client, trip_id, auth_headers)
+    finally:
+        event.remove(db_engine, "after_cursor_execute", change_after_read)
+
+    body = _ok(response)
+    assert vote_reads == 1
+    assert body["agreeable"] == body["low_interest"] == []
+    [item] = body["needs_discussion"]
+    assert (item["want"], item["hard"]) == (1, 1)
+    assert item["hard_reasons"] == [{"reason": "DIET", "count": 1}]
+
+
+def test_results_never_count_more_voters_than_members(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """멤버 목록을 읽은 뒤 들어와 의사를 남긴 멤버는 이번 결과의 인원에 넣지 않는다."""
+    _allow_sqlite_writer_during_read(db_engine)
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스커피")
+    candidate_id = candidate.id
+    member_reads = 0
+
+    def join_after_member_read(*args: Any) -> None:
+        nonlocal member_reads
+        sql = args[2].lower()
+        if not (sql.startswith("select") and "from trip_members" in sql and "order by" in sql):
+            return
+        member_reads += 1
+        if member_reads == 1:
+            newcomer = uuid4()
+            with db_engine.begin() as writer:
+                writer.execute(insert(User).values(id=newcomer, device_token_hash="새 기기"))
+                writer.execute(
+                    insert(TripMember).values(
+                        trip_id=UUID(trip_id),
+                        user_id=newcomer,
+                        nickname="새 멤버",
+                        role=Role.MEMBER,
+                        joined_at=T0,
+                    )
+                )
+                writer.execute(
+                    insert(Vote).values(
+                        candidate_id=candidate_id,
+                        user_id=newcomer,
+                        choice=Choice.HARD,
+                        hard_reason=HardReason.BUDGET,
+                        updated_at=T0,
+                    )
+                )
+
+    event.listen(db_engine, "after_cursor_execute", join_after_member_read)
+    try:
+        response = _results(client, trip_id, auth_headers)
+    finally:
+        event.remove(db_engine, "after_cursor_execute", join_after_member_read)
+
+    body = _ok(response)
+    assert member_reads == 1
+    assert body["member_count"] == 1
+    [item] = body["low_interest"]
+    assert (item["hard"], item["voted"], item["not_voted"]) == (0, 0, 1)
+    assert item["hard_reasons"] == []
+
+
+def test_results_error_precedence(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    """401 → 404(여행방 없음) → 403(비멤버) 순이다."""
+    missing = uuid4()
+    stranger, _ = _register_device(client)
+
+    assert _error(client.get(f"/v1/trips/{missing}/results")) == (401, "UNAUTHORIZED")
+    assert _error(_results(client, missing, auth_headers)) == (404, "NOT_FOUND")
+    assert _error(_results(client, missing, stranger)) == (404, "NOT_FOUND")
+    assert _error(_results(client, trip_id, stranger)) == (403, "NOT_A_MEMBER")

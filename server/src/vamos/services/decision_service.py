@@ -10,6 +10,10 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy.orm import Session
+
+from vamos.core.permissions import require_trip_member
+from vamos.repositories import candidate_repo, trip_repo
 from vamos.repositories.models import Candidate, HardReason, Vote
 from vamos.services.candidate_service import VoteCounts, count_hard_reasons, count_votes
 
@@ -88,3 +92,22 @@ def aggregate_results(
         needs_discussion=sorted(groups["needs_discussion"], key=_sort_key),
         low_interest=sorted(groups["low_interest"], key=_sort_key),
     )
+
+
+def get_results(db: Session, trip_id: UUID, user_id: UUID) -> TripResults:
+    """집계 결과(api.md 7.20). ACTIVE와 CONFIRMED 후보를 모두 묶는다.
+
+    여행방이 없으면 404, 멤버가 아니면 403이다. 후보 수와 관계없이 쿼리 수가 같다. 멤버를 먼저
+    읽고 의사는 한 번만 읽는다. 그 사이 들어온 멤버의 의사는 세지 않아 voted가 member_count를
+    넘지 않고, 한 후보의 인원과 사유는 같은 읽기에서 나온다.
+    """
+    require_trip_member(db, trip_id, user_id)
+    candidates = candidate_repo.list_trip_candidates(db, trip_id)
+    member_ids = [member.user_id for member in trip_repo.list_trip_members(db, trip_id)]
+    if not candidates:
+        return aggregate_results([], {}, [], member_ids)
+    ids = [candidate.id for candidate in candidates]
+    places = candidate_repo.get_places(db, {candidate.place_id for candidate in candidates})
+    votes = candidate_repo.list_member_votes(db, trip_id, ids)
+    names = {candidate.id: places[candidate.place_id].name for candidate in candidates}
+    return aggregate_results(candidates, names, votes, member_ids)

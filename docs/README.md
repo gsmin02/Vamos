@@ -198,7 +198,7 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 - [x] 집계 규칙: 합의 가능·조율 필요·관심 낮음과 묶음 안 정렬 (FR-017, TC-04~TC-07)
 - [x] 참여 현황: 의사를 밝힌 인원과 미투표 인원 (FR-017, TC-21)
-- [ ] 집계 결과 API — `GET /v1/trips/{trip_id}/results` (FR-017)
+- [x] 집계 결과 API — `GET /v1/trips/{trip_id}/results` (FR-017)
 
 ### S-11 방장 확정 `server`
 
