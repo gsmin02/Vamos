@@ -1,19 +1,22 @@
-"""장소 확정과 중복 통합(api.md 7.15, D45).
+"""장소 확정과 중복 통합(api.md 7.15, D45), 후보 조회와 수정(api.md 7.16~7.18).
 
 외부 호출(장소 검색) 중에는 DB 트랜잭션을 열어 두지 않는다. 권한과 상태를 먼저 읽고 트랜잭션을
 끝낸 뒤 장소를 검색하고, 결과는 공유 항목 행을 잠근 뒤 저장한다(D43과 같은 절차).
 """
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from time import sleep
-from typing import cast, get_args
+from typing import Literal, cast, get_args
 from uuid import UUID
 
 import psycopg
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import (
@@ -30,11 +33,14 @@ from vamos.repositories import candidate_repo, share_repo
 from vamos.repositories.models import (
     Candidate,
     CandidateStatus,
+    Choice,
+    HardReason,
     Place,
     Provider,
     SharedItem,
     ShareStatus,
     Trip,
+    Vote,
 )
 
 _MAX_CATEGORIES = 3  # 범주는 1~3개다(설계서 13.2).
@@ -155,11 +161,17 @@ def _save(
     reason: str | None,
     may_add_place: bool,
 ) -> ConfirmResult:
-    """결과를 저장한다. SQLite가 잠겨 있으면 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
+    return _retry_sqlite_busy(
+        db, lambda: _save_once(db, share_id, user_id, found, categories, reason, may_add_place)
+    )
+
+
+def _retry_sqlite_busy[Result](db: Session, operation: Callable[[], Result]) -> Result:
+    """SQLite가 잠겨 있으면 트랜잭션을 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
     retries = 0
     while True:
         try:
-            return _save_once(db, share_id, user_id, found, categories, reason, may_add_place)
+            return operation()
         except OperationalError as error:
             # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
             db.rollback()
@@ -309,3 +321,246 @@ def _violates(error: IntegrityError, key: _UniqueKey) -> bool:
             and str(original) == f"UNIQUE constraint failed: {key.columns}"
         )
     return False
+
+
+# --- 후보 조회와 수정(S-08). S-09~S-11도 아래 요약·집계 함수를 쓴다. ---
+
+CandidateSort = Literal["votes", "created"]
+_HARD_REASON_ORDER = {reason: index for index, reason in enumerate(HardReason)}
+
+
+@dataclass(frozen=True)
+class VoteCounts:
+    """의사 집계(api.md 6.12)."""
+
+    want: int
+    neutral: int
+    hard: int
+    voted: int  # 의사를 밝힌 멤버 수
+    not_voted: int  # 멤버 수 - voted
+
+
+@dataclass(frozen=True)
+class CandidateView:
+    """후보 요약(CandidateSummary, api.md 6.13)에 필요한 값."""
+
+    candidate: Candidate
+    place: Place
+    added_by_nickname: str
+    source_count: int
+    votes: VoteCounts
+    my_vote: Vote | None  # 요청한 사용자 본인의 의사(D16)
+    hard_reasons: list[tuple[HardReason, int]]
+
+
+@dataclass(frozen=True)
+class CandidateDetailView:
+    """후보 상세(CandidateDetail, api.md 6.14)에 필요한 값."""
+
+    summary: CandidateView
+    sources: list[tuple[SharedItem, str]]  # (공유 항목, 공유한 사람의 닉네임), 등록순
+    hard_memos: list[tuple[HardReason, str]]  # (사유, 메모), 작성자 없음(D16)
+
+
+def count_votes(votes: Iterable[Vote], member_count: int) -> VoteCounts:
+    """멤버의 의사를 센다. votes에는 지금 여행방 멤버의 의사만 넘긴다."""
+    choices = Counter(vote.choice for vote in votes)
+    voted = choices.total()
+    return VoteCounts(
+        want=choices[Choice.WANT],
+        neutral=choices[Choice.NEUTRAL],
+        hard=choices[Choice.HARD],
+        voted=voted,
+        not_voted=member_count - voted,
+    )
+
+
+def count_hard_reasons(votes: Iterable[Vote]) -> list[tuple[HardReason, int]]:
+    """'어려워요' 사유별 인원. 인원이 많은 순이고, 같으면 HardReason 정의 순이다."""
+    reasons = Counter(
+        vote.hard_reason
+        for vote in votes
+        if vote.choice == Choice.HARD and vote.hard_reason is not None
+    )
+    return sorted(reasons.items(), key=lambda item: (-item[1], _HARD_REASON_ORDER[item[0]]))
+
+
+def list_hard_memos(votes: Iterable[Vote]) -> list[tuple[HardReason, str]]:
+    """비어 있지 않은 '어려워요' 메모를 작성자 없이 돌려준다(D16).
+
+    사유 정의 순, 같은 사유 안에서는 메모 글자 순이다. 작성자를 짐작할 수 있는 작성 순서는
+    쓰지 않는다.
+    """
+    memos = [
+        (vote.hard_reason, vote.memo.strip())
+        for vote in votes
+        if vote.choice == Choice.HARD
+        and vote.hard_reason is not None
+        and vote.memo is not None
+        and vote.memo.strip()
+    ]
+    return sorted(memos, key=lambda item: (_HARD_REASON_ORDER[item[0]], item[1]))
+
+
+def _candidate_view(
+    candidate: Candidate,
+    place: Place,
+    added_by_nickname: str,
+    source_count: int,
+    votes: Sequence[Vote],
+    member_count: int,
+    user_id: UUID,
+) -> CandidateView:
+    return CandidateView(
+        candidate=candidate,
+        place=place,
+        added_by_nickname=added_by_nickname,
+        source_count=source_count,
+        votes=count_votes(votes, member_count),
+        my_vote=next((vote for vote in votes if vote.user_id == user_id), None),
+        hard_reasons=count_hard_reasons(votes),
+    )
+
+
+def summarize_candidates(
+    db: Session, trip_id: UUID, user_id: UUID, candidates: Sequence[Candidate]
+) -> list[CandidateView]:
+    """한 여행방의 후보들을 받은 순서대로 요약한다.
+
+    장소, 닉네임, 출처 수, 멤버 수, 의사를 한 번씩 모아 읽는다. 후보 수와 관계없이 쿼리 수가 같다.
+    의사는 지금 여행방 멤버의 것만 센다.
+    """
+    if not candidates:
+        return []
+    ids = [candidate.id for candidate in candidates]
+    places = candidate_repo.get_places(db, {candidate.place_id for candidate in candidates})
+    nicknames = candidate_repo.get_nicknames(
+        db, trip_id, {candidate.added_by for candidate in candidates}
+    )
+    source_counts = candidate_repo.count_sources(db, ids)
+    member_count = candidate_repo.count_members(db, trip_id)
+    votes: defaultdict[UUID, list[Vote]] = defaultdict(list)
+    for vote in candidate_repo.list_member_votes(db, trip_id, ids):
+        votes[vote.candidate_id].append(vote)
+    return [
+        _candidate_view(
+            candidate,
+            places[candidate.place_id],
+            nicknames[candidate.added_by],
+            source_counts.get(candidate.id, 0),
+            votes[candidate.id],
+            member_count,
+            user_id,
+        )
+        for candidate in candidates
+    ]
+
+
+def sort_candidates(views: Iterable[CandidateView], sort: CandidateSort) -> list[CandidateView]:
+    """api.md 9장의 정렬. 등록 시각이 같으면 후보 ID 순이다.
+
+    votes: 가고 싶어요 많은 순 → 상관없어요 많은 순 → 먼저 등록한 순.
+    created: 먼저 등록한 순.
+    """
+
+    def created(view: CandidateView) -> tuple[datetime, UUID]:
+        return view.candidate.created_at, view.candidate.id
+
+    if sort == "created":
+        return sorted(views, key=created)
+    return sorted(views, key=lambda view: (-view.votes.want, -view.votes.neutral, *created(view)))
+
+
+def get_candidate_for_member(db: Session, candidate_id: UUID, user_id: UUID) -> Candidate:
+    """후보가 없으면 404, 후보의 여행방 멤버가 아니면 403이다."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, candidate.trip_id, user_id)
+    return candidate
+
+
+def list_candidates(
+    db: Session, trip_id: UUID, user_id: UUID, *, category: str | None, sort: CandidateSort
+) -> list[CandidateView]:
+    """후보 목록(api.md 7.16). ACTIVE와 CONFIRMED 후보를 모두 준다.
+
+    범주 중 하나라도 category와 같으면 포함한다(D17). 허용값 밖의 category는 여행방을 보기 전에
+    422 INVALID_CATEGORY다.
+    """
+    if category is not None and category not in _CATEGORIES:
+        raise APIError(ErrorCode.INVALID_CATEGORY, field="category")
+    require_trip_member(db, trip_id, user_id)
+    candidates = candidate_repo.list_trip_candidates(db, trip_id)
+    if category is not None:
+        candidates = [candidate for candidate in candidates if category in candidate.categories]
+    return sort_candidates(summarize_candidates(db, trip_id, user_id, candidates), sort)
+
+
+def get_candidate_detail(db: Session, candidate_id: UUID, user_id: UUID) -> CandidateDetailView:
+    """후보 상세(api.md 7.17). 출처는 등록순이다."""
+    candidate = get_candidate_for_member(db, candidate_id, user_id)
+    trip_id = candidate.trip_id
+    places = candidate_repo.get_places(db, [candidate.place_id])
+    nicknames = candidate_repo.get_nicknames(db, trip_id, [candidate.added_by])
+    member_count = candidate_repo.count_members(db, trip_id)
+    sources = candidate_repo.list_sources(db, candidate_id)
+    votes = candidate_repo.list_member_votes(db, trip_id, [candidate_id])
+    return CandidateDetailView(
+        summary=_candidate_view(
+            candidate,
+            places[candidate.place_id],
+            nicknames[candidate.added_by],
+            len(sources),
+            votes,
+            member_count,
+            user_id,
+        ),
+        sources=sources,
+        hard_memos=list_hard_memos(votes),
+    )
+
+
+def update_candidate[Result](
+    db: Session,
+    candidate_id: UUID,
+    user_id: UUID,
+    *,
+    fields: Collection[str],
+    categories: Sequence[object] | None,
+    reason: str | None,
+    build_response: Callable[[CandidateView], Result],
+) -> Result:
+    """보낸 필드만 고친다(api.md 7.18, D24). fields는 요청 본문에 있던 필드 이름이다.
+
+    본문 오류(422)를 후보 확인(404, 403)보다 먼저 알린다. 범주는 보낸 순서대로 저장한다
+    (categories[0]이 대표 범주, D17). reason이 None이면 추천 이유를 지운다. 확정된 후보도 고친다.
+    저장한 값에서 응답을 조립한 뒤 커밋한다.
+    """
+    if "categories" not in fields and "reason" not in fields:
+        raise APIError(ErrorCode.INVALID_INPUT)
+    chosen: list[Category] | None = None
+    if "categories" in fields:
+        if categories is None:
+            raise APIError(ErrorCode.INVALID_CATEGORY, field="categories")
+        chosen = _validate_categories(categories)
+
+    def save() -> Result:
+        candidate = candidate_repo.get_candidate_for_update(db, candidate_id)
+        if candidate is None:
+            raise APIError(ErrorCode.NOT_FOUND)
+        require_trip_member(db, candidate.trip_id, user_id)
+        # SQLite에서는 같은 값을 보낸 경우도 쓰기를 시도해 오래된 읽기에서 재시도한다.
+        if chosen is not None:
+            candidate.categories = list(chosen)
+            flag_modified(candidate, "categories")
+        if "reason" in fields:
+            candidate.reason = reason
+            flag_modified(candidate, "reason")
+        db.flush()
+        [summary] = summarize_candidates(db, candidate.trip_id, user_id, [candidate])
+        response = build_response(summary)
+        db.commit()
+        return response
+
+    return _retry_sqlite_busy(db, save)
