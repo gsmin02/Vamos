@@ -501,7 +501,7 @@ def test_results_read_votes_once_during_a_concurrent_vote_change(
     def change_after_read(*args: Any) -> None:
         nonlocal vote_reads
         sql = args[2].lower()
-        if sql.startswith("select") and "from votes" in sql:
+        if sql.startswith("select") and ("from votes" in sql or "join votes" in sql):
             vote_reads += 1
             if vote_reads == 1:
                 with db_engine.begin() as writer:
@@ -542,7 +542,7 @@ def test_results_never_count_more_voters_than_members(
     def join_after_member_read(*args: Any) -> None:
         nonlocal member_reads
         sql = args[2].lower()
-        if not (sql.startswith("select") and "from trip_members" in sql and "order by" in sql):
+        if not (sql.startswith("select") and "from trip_members left outer join votes" in sql):
             return
         member_reads += 1
         if member_reads == 1:
@@ -580,6 +580,73 @@ def test_results_never_count_more_voters_than_members(
     [item] = body["low_interest"]
     assert (item["hard"], item["voted"], item["not_voted"]) == (0, 0, 1)
     assert item["hard_reasons"] == []
+
+
+def test_results_read_members_and_votes_at_one_point_during_a_leave(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """어느 조회 뒤에 멤버가 빠져도 결과는 빠지기 전이나 빠진 뒤 한 시점의 집계다.
+
+    멤버 수만 빠지기 전이고 의사는 빠진 뒤인 (2, 1, 1, 0)처럼 없는 미투표 인원이 생기면 안 된다.
+    """
+    _allow_sqlite_writer_during_read(db_engine)
+    friend = _add_member(client, db_session, trip_id, "민준")
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스횟집")
+    _vote(db_session, candidate, host_id, Choice.WANT)
+    _vote(db_session, candidate, friend, Choice.HARD, HardReason.DIET)
+    # (member_count, voted, not_voted, hard), 묶음, 사유
+    before = ((2, 2, 0, 1), "needs_discussion", [{"reason": "DIET", "count": 1}])
+    after: tuple[tuple[int, ...], str, list[dict[str, Any]]] = ((1, 1, 0, 0), "agreeable", [])
+
+    def results_with_leave_after(position: int) -> tuple[dict[str, Any], bool]:
+        """position번째 SELECT 뒤에 다른 연결이 일행의 멤버십을 지우고 커밋한다."""
+        reads = 0
+        left = False
+
+        def leave(*args: Any) -> None:
+            nonlocal reads, left
+            if not args[2].lower().startswith("select"):
+                return
+            reads += 1
+            if reads == position:
+                with db_engine.begin() as writer:
+                    writer.execute(
+                        delete(TripMember).where(
+                            TripMember.trip_id == UUID(trip_id), TripMember.user_id == friend
+                        )
+                    )
+                left = True
+
+        event.listen(db_engine, "after_cursor_execute", leave)
+        try:
+            response = _results(client, trip_id, auth_headers)
+        finally:
+            event.remove(db_engine, "after_cursor_execute", leave)
+        return _ok(response), left
+
+    leave_after = 0  # 몇 번째 SELECT 뒤에 일행이 빠지는지
+    while True:
+        leave_after += 1
+        body, left = results_with_leave_after(leave_after)
+        [(group, item)] = [
+            (group, item)
+            for group in ("agreeable", "needs_discussion", "low_interest")
+            for item in body[group]
+        ]
+        counts = (body["member_count"], item["voted"], item["not_voted"], item["hard"])
+        assert (counts, group, item["hard_reasons"]) in (before, after), leave_after
+        if not left:
+            break
+        db_session.add(
+            TripMember(trip_id=UUID(trip_id), user_id=friend, nickname="민준", role=Role.MEMBER)
+        )
+        db_session.commit()
+    assert leave_after > 3  # 인증, 권한 확인, 후보와 집계 조회 뒤를 모두 지났다.
 
 
 def test_results_error_precedence(
