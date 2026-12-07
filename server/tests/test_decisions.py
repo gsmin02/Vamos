@@ -247,17 +247,24 @@ def test_unconfirm_active_candidate_changes_nothing(
 
 
 def test_confirm_then_unconfirm_then_confirm_sets_new_time(
-    client: TestClient, db_session: Session, auth_headers: dict[str, str], candidate: Candidate
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
 ) -> None:
-    first = _confirm(client, candidate.id, auth_headers).json()["confirmed_at"]
-    assert _unconfirm(client, candidate.id, auth_headers).status_code == 200
+    """확정 취소 뒤 다시 확정하면 처음 확정 시각을 버리고 새 시각을 기록한다(api.md 8.2)."""
+    confirmed = _add_candidate(db_session, trip_id, host_id, name="확정", confirmed_at=T0)
+    assert _unconfirm(client, confirmed.id, auth_headers).status_code == 200
+    before = datetime.now(UTC)
 
-    again = _confirm(client, candidate.id, auth_headers)
+    again = _confirm(client, confirmed.id, auth_headers)
 
     assert again.status_code == 200
-    _, confirmed_at, _ = _stored(db_session, candidate.id)
+    _, confirmed_at, _ = _stored(db_session, confirmed.id)
     assert confirmed_at is not None
-    assert again.json()["confirmed_at"] == _iso(confirmed_at) >= first
+    assert T0 < before <= confirmed_at <= datetime.now(UTC)
+    assert again.json()["confirmed_at"] == _iso(confirmed_at)
 
 
 @pytest.mark.parametrize(
