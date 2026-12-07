@@ -6,6 +6,7 @@ cloudflared를 PATH 맨 앞에 둔다. 가짜 로그는 cloudflared 2026.12.0의
 설정 파일로 정한다.
 """
 
+import importlib.util
 import json
 import os
 import signal
@@ -14,7 +15,8 @@ import subprocess
 import sys
 from http.client import HTTPConnection
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
+from types import ModuleType
 
 import pytest
 from sqlalchemy import Engine
@@ -246,6 +248,11 @@ def test_removes_query_from_quoted_destination(fake_bin: Path, tmp_path: Path) -
             f"dest={TUNNEL_URL}/health",
             id="escape-in-unquoted-url",
         ),
+        pytest.param(
+            r'error="bad\n/i/test-token?next=\"private room\""',
+            r'error="bad\n/i/***"',
+            id="escape-before-quoted-relative",
+        ),
     ],
 )
 def test_removes_query_after_relative_invite_path(
@@ -259,6 +266,52 @@ def test_removes_query_after_relative_invite_path(
     assert result.stdout == line(logged_field)
     assert "test-query" not in result.stdout
     assert "private" not in result.stdout
+
+
+@pytest.fixture(scope="module")
+def dev_tunnel() -> ModuleType:
+    """실행 스크립트를 모듈로 불러온다. 로그 한 줄을 가리는 시간만 재는 테스트에 쓴다."""
+    spec = importlib.util.spec_from_file_location("dev_tunnel", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# 리뷰에서 2차 시간 되돌아가기를 재현한 입력. 64KB가 넘는 줄에 초대 경로 시작(/i/)만 반복한다.
+REPEATED_INVITE_START = "/i/" * 22_000
+
+
+@pytest.mark.parametrize(
+    ("line", "masked"),
+    [
+        pytest.param(
+            f'path="{REPEATED_INVITE_START}"', f'path="{REPEATED_INVITE_START}"', id="quoted"
+        ),
+        pytest.param(
+            f'path="{REPEATED_INVITE_START}" dest=/i/test-token?x',
+            f'path="{REPEATED_INVITE_START}" dest=/i/***',
+            id="quoted-query-after",
+        ),
+        pytest.param(
+            f"path={REPEATED_INVITE_START}", f"path={REPEATED_INVITE_START}", id="unquoted"
+        ),
+        pytest.param(
+            f"path={REPEATED_INVITE_START} dest=/i/test-token?x",
+            f"path={REPEATED_INVITE_START} dest=/i/***",
+            id="unquoted-query-after",
+        ),
+    ],
+)
+def test_masks_long_line_in_linear_time(dev_tunnel: ModuleType, line: str, masked: str) -> None:
+    """초대 경로가 반복되는 긴 줄도 곧바로 가린다. 쿼리 제거 정규식이 되돌아가며 같은 구간을
+    다시 훑으면 줄 길이의 제곱에 비례해 느려지고, 그동안 cloudflared 로그 전달이 멈춘다."""
+    started = perf_counter()
+    result = dev_tunnel.mask_invite_tokens(line)
+    elapsed = perf_counter() - started
+
+    assert result == masked
+    assert elapsed < 1
 
 
 def test_passes_only_allowed_environment_to_cloudflared(fake_bin: Path, tmp_path: Path) -> None:
