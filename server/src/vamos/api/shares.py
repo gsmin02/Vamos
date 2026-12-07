@@ -14,6 +14,7 @@ from vamos.adapters.cache import CachedPlaceSearch, LinkMetadataCache, PlaceSear
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
+from vamos.adapters.place_search_lifespan import PlaceSearchPool
 from vamos.core.auth import CurrentUserId
 from vamos.core.rate_limit import RateLimitedUserId
 from vamos.repositories import share_repo
@@ -134,13 +135,18 @@ def get_place_search(request: Request) -> PlaceSearchProvider:
 def get_cached_place_search(
     request: Request, provider: Annotated[PlaceSearchProvider, Depends(get_place_search)]
 ) -> PlaceSearchProvider:
-    # D33과 D45는 Kakao Local의 실시간 조회와 원래 제공자 인스턴스를 요구한다.
+    # Kakao Local은 캐시 없이 매번 조회한다(D33).
     if isinstance(provider, KakaoLocalPlaceSearchProvider):
         return provider
     cache: PlaceSearchCache | None = None
     if type(provider) is FakePlaceSearchProvider or getattr(provider, "cacheable", False) is True:
         cache = request.app.state.place_search_cache
     return CachedPlaceSearch(provider, cache)
+
+def get_search_pool(request: Request) -> PlaceSearchPool | None:
+    pool: PlaceSearchPool | None = getattr(request.app.state, "search_pool", None)
+    return pool
+
 
 
 def get_link_metadata_cache(request: Request) -> LinkMetadataCache:
@@ -254,6 +260,7 @@ def resolve_share(
         mode=mode,
         clock=clock,
     )
+    search_pool: Annotated[PlaceSearchPool | None, Depends(get_search_pool)],
     return resolve_result(resolution)
 
 
@@ -266,6 +273,7 @@ def search_share(
     place_search: Annotated[PlaceSearchProvider, Depends(get_cached_place_search)],
 ) -> ResolveResult:
     """검색어를 고쳐 다시 검색한다. 결과가 없으면 NEEDS_INPUT(NO_RESULT)이다(api.md 7.14)."""
+        search_pool=search_pool,
     resolution = resolve_service.search_share(
         db, share_id, user_id, request.query, place_search=place_search
     )
@@ -290,7 +298,7 @@ def confirm_share(
         provider_place_id=request.provider_place_id,
         query=request.query,
         categories=request.categories,
-        reason=request.reason or None,
+        reason=request.reason,
         place_search=place_search,
     )
     if result.merged:

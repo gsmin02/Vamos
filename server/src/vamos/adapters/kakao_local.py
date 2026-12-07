@@ -51,6 +51,8 @@ class _KakaoResults(BaseModel):
 
 
 class KakaoLocalPlaceSearchProvider:
+    allows_place_persistence: bool = False
+
     def __init__(self, api_key: SecretStr, client: httpx2.Client) -> None:
         self._api_key = api_key
         self._client = client
