@@ -756,3 +756,22 @@ it('출처가 없으면 없다고 안내하고 링크를 그리지 않는다', a
   expect(await screen.findByText('등록된 출처가 없어요.')).toBeOnTheScreen();
   expect(screen.queryByRole('link')).toBeNull();
 });
+
+it('저장이 409로 잠긴 뒤 먼저 시작한 포커스 복귀 조회가 늦게 와도 잠금과 안내를 지우지 않는다', async () => {
+  const stale = Promise.withResolvers<Response>();
+  const requests = fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, candidate), stale.promise],
+    [PUT]: [lockedResponse()],
+  });
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+  await testRouter.push('/other');
+  await testRouter.back(`/candidates/${ID}`);
+  await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+  expect(await screen.findByText('확정된 후보는 의사를 바꿀 수 없어요.')).toBeOnTheScreen();
+
+  await act(() => stale.resolve(jsonResponse(200, candidate)));
+  expect(screen.getByText('확정된 후보는 의사를 바꿀 수 없어요.')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeDisabled();
+  expect(requestLines(requests)).toEqual([GET, GET, PUT]);
+});

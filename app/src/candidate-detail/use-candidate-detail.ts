@@ -98,6 +98,9 @@ export function useCandidateDetail(candidateId: string) {
   function save(kind: SaveKind, write: () => Promise<unknown>) {
     const watch = watchSave.current;
     if (!watch || pendingSaves.has(candidateId)) return;
+    // 진행 중인 조회의 응답은 버린다. 저장 전 상태를 읽은 응답이 저장 실패 안내와 잠금을 지우지 않게 한다.
+    // 저장에 성공하면 다시 읽는다.
+    begin();
     const outcome = Promise.resolve()
       .then(write)
       .then<SaveOutcome, SaveOutcome>(
