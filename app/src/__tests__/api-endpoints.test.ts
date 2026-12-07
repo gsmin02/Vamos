@@ -280,16 +280,22 @@ describe('API 엔드포인트 함수', () => {
 
 describe('경로에 넣을 수 없는 값', () => {
   it.each(['', '.', '..'])(
-    '빈 값과 점 세그먼트(%p)는 URL 정규화로 다른 경로가 되므로 보내지 않고 NOT_FOUND로 거절한다',
+    '빈 값과 점 세그먼트(%p)는 URL 정규화로 다른 경로가 되므로 보내지 않고 404 NOT_FOUND로 거절한다',
     async (value) => {
       const requests = fakeFetch(BASE_URL);
 
       // 동기로 던지지 않고 거절된 Promise를 돌려줘야 화면의 then/catch가 받는다.
       const result = getTrip(value);
 
-      await expect(result).rejects.toMatchObject({ name: 'ApiError', code: 'NOT_FOUND' });
+      // 서버가 없는 경로에 주는 응답(api.md 3장의 404 NOT_FOUND)과 같은 상태로 거절한다.
+      await expect(result).rejects.toMatchObject({
+        name: 'ApiError',
+        code: 'NOT_FOUND',
+        status: 404,
+      });
       await expect(joinTrip(value, { nickname: '민준' })).rejects.toMatchObject({
         code: 'NOT_FOUND',
+        status: 404,
       });
       expect(requests).toHaveLength(0);
     },

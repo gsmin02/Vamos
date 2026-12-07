@@ -40,11 +40,12 @@ import type {
 /**
  * 경로 템플릿. 끼워 넣는 값(ID, 초대 토큰)은 인코딩해 다른 경로로 새지 않게 한다.
  * 빈 값과 점 세그먼트(., ..)는 인코딩해도 URL 정규화로 다른 경로가 되므로 보내지 않고 NOT_FOUND로 거절한다.
+ * 상태는 그런 ID를 서버가 찾지 못할 때와 같은 404로 두어, 상태로 영구 거절을 가리는 호출부(공유 보관함)도 같게 처리한다.
  * 이 함수를 쓰는 엔드포인트 함수는 async라서 거절이 동기 예외가 아니라 거절된 Promise로 간다.
  */
 function path(strings: TemplateStringsArray, ...values: string[]): string {
   if (values.some((value) => value === '' || value === '.' || value === '..')) {
-    throw new ApiError('NOT_FOUND', '경로에 넣을 수 없는 값', null);
+    throw new ApiError('NOT_FOUND', '경로에 넣을 수 없는 값', 404);
   }
   return values.reduce(
     (result, value, index) => result + encodeURIComponent(value) + strings[index + 1],

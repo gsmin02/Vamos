@@ -242,6 +242,18 @@ describe('공유 저장 임시 보관함', () => {
     expect(restartApp().readOutbox()).toEqual({ items: [first], issue: 'damaged' });
   });
 
+  it('경로에 넣을 수 없는 여행방 ID는 보내지 않고 NOT_FOUND 거절로 보관해 다시 보내지 않는다', async () => {
+    const requests = fakeFetch(BASE_URL);
+    const item = addToOutbox('..', { text: '○○커피' });
+
+    const [result] = await flushOutbox();
+
+    expect(result).toMatchObject({ outcome: 'rejected', item, error: { code: 'NOT_FOUND' } });
+    expect(readOutbox().items).toEqual([{ ...item, rejection: 'NOT_FOUND' }]);
+    await expect(flushOutbox()).resolves.toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+
   it('서버가 거절한 요청(INVALID_URL)은 재시작 후에도 수정 대기에 보관하고 전송하지 않는다', async () => {
     fakeFetch(BASE_URL, {
       [SHARES]: [
