@@ -511,7 +511,11 @@ def test_concurrent_merges_into_existing_candidate_count_every_source(
     """출처가 1개인 기존 후보에 두 요청이 동시에 병합한다.
 
     후보 행을 잠가 병합을 줄 세우므로 응답의 source_count는 2와 3이고 최종 출처는 3개다(D45).
-    PostgreSQL에서는 출처를 세기 전에 잠시 멈춰 후보 행 잠금으로 병합이 직렬화되는지 확인한다.
+    두 요청은 첫 쓰기 전(Place 조회)에서 서로를 기다려, 두 DB 모두에서 병합 트랜잭션이 겹친다.
+    PostgreSQL에서는 출처를 세기 전에도 잠시 멈춰 후보 행 잠금으로 병합이 직렬화되는지 확인한다.
+    SQLite에서는 이 멈춤을 두지 않는다. `db.flush()`가 공유 항목 UPDATE로 RESERVED 잠금을 먼저
+    잡으므로, 그 뒤에 멈추면 다른 요청의 쓰기가 busy handler 없이 곧바로 SQLITE_BUSY를 받는다.
+    0.3초 멈춤은 `retry_sqlite_busy`의 재시도 예산(약 70ms)을 넘겨 500을 낸다.
     """
     member_headers, _ = _add_member(client, db_session, trip_id)
     first = _resolved_share(client, trip_id, auth_headers)
@@ -522,13 +526,27 @@ def test_concurrent_merges_into_existing_candidate_count_every_source(
     ]
     provider = BarrierPlaceSearch()
     app.dependency_overrides[shares.get_place_search] = lambda: provider
+    both_reading = threading.Barrier(2, timeout=10)
+    find_lock = threading.Lock()
+    find_calls = 0
+    find_place = candidate_repo.find_place
     count_sources = candidate_repo.count_confirmed_sources
+
+    def find_after_both_reading(db: Session, source: Provider, place_id: str) -> Place | None:
+        nonlocal find_calls
+        with find_lock:
+            find_calls += 1
+            first_attempt = find_calls <= 2
+        if first_attempt:
+            both_reading.wait()
+        return find_place(db, source, place_id)
 
     def count_after_pause(db: Session, counted_id: UUID) -> int:
         if db.get_bind().dialect.name == "postgresql":
             time.sleep(0.3)
         return count_sources(db, counted_id)
 
+    monkeypatch.setattr(candidate_repo, "find_place", find_after_both_reading)
     monkeypatch.setattr(candidate_repo, "count_confirmed_sources", count_after_pause)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
