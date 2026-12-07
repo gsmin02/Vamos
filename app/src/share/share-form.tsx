@@ -142,6 +142,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const refreshGeneration = useRef(0);
   const sync = useRef<ReturnType<typeof startOutboxSync> | null>(null);
   const awaiting = useRef<{ requestId: string; openPlace: boolean } | null>(null);
+  // 저장한 입력. 다시 그리기 전에 같은 입력으로 또 누르면 새 요청 ID로 한 번 더 보관하지 않는다.
+  const savedDraft = useRef<Draft | null>(null);
   const mounted = useRef(false);
   const router = useRouter();
 
@@ -300,13 +302,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   }
 
   function save() {
-    if (tripId === null || !canSave) return;
+    if (tripId === null || !canSave || savedDraft.current === draft) return;
     try {
       const item = addToOutbox(
         tripId,
         draft.fromSharedText ? { text: input } : shareRequest(mode, value, sharedText),
         editing?.client_request_id,
       );
+      savedDraft.current = draft;
       awaiting.current = {
         requestId: item.client_request_id,
         openPlace: draft.fromShareMenu === true,

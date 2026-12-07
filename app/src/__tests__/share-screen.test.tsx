@@ -1,6 +1,13 @@
 import { File, Paths } from 'expo-file-system';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { fireEvent, renderRouter, screen, testRouter, waitFor } from 'expo-router/testing-library';
+import {
+  act,
+  fireEvent,
+  renderRouter,
+  screen,
+  testRouter,
+  waitFor,
+} from 'expo-router/testing-library';
 import { AppState, Text } from 'react-native';
 
 import HomeScreen from '@/app/index';
@@ -112,6 +119,19 @@ function CandidateDetailStub() {
   return <Text>후보 상세 {candidateId}</Text>;
 }
 
+type Fiber = { memoizedProps?: { onPress?: unknown }; return: Fiber | null };
+
+/** 화면을 다시 그리기 전에 같은 렌더의 onPress를 두 번 부른다. 한 프레임 안에 들어온 연타다. */
+async function pressTwiceInOneFrame(element: { unstable_fiber: unknown }) {
+  let fiber = element.unstable_fiber as Fiber | null;
+  while (fiber && typeof fiber.memoizedProps?.onPress !== 'function') fiber = fiber.return;
+  const onPress = fiber?.memoizedProps?.onPress as () => void;
+  await act(() => {
+    onPress();
+    onPress();
+  });
+}
+
 async function renderShareScreen(initialUrl = `/share?tripId=${TRIP_ID}`) {
   await renderRouter(
     {
@@ -214,6 +234,22 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     expect(shareBodies(requests)).toEqual([
       { client_request_id: expect.stringMatching(UUID), url: null, text: '○○커피 해운대점' },
     ]);
+  });
+
+  it('한 프레임 안에 저장을 두 번 눌러도 요청은 하나만 보관하고 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await renderShareScreen();
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '○○커피 해운대점');
+
+    await pressTwiceInOneFrame(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(shareBodies(requests)).toHaveLength(1);
+    expect(readOutbox().items).toEqual([]);
   });
 
   it('여행방을 고르고 입력해야 저장할 수 있다', async () => {
