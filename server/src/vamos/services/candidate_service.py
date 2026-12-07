@@ -202,7 +202,9 @@ def _save_once(
     place = _find_or_add_place(db, found, may_add_place)
     place_id = place.id
     # 이 여행방에 같은 장소의 후보가 있으면 출처만 더하고 범주와 이유는 그대로 둔다.
-    existing = candidate_repo.find_candidate(db, trip_id, place_id)
+    # 후보 행은 공유 항목 다음에 잠근다(SharedItem → Candidate). 같은 후보에 병합하는 요청은
+    # 앞 요청이 커밋한 뒤 출처를 세므로 source_count가 1씩 늘어난다.
+    existing = candidate_repo.find_candidate_for_update(db, trip_id, place_id)
     if existing is not None:
         candidate, merged = existing, True
     else:
@@ -218,7 +220,7 @@ def _save_once(
             db,
             new_candidate,
             candidate_repo.add_candidate,
-            lambda: candidate_repo.find_candidate(db, trip_id, place_id),
+            lambda: candidate_repo.find_candidate_for_update(db, trip_id, place_id),
             _CANDIDATE_KEY,
         )
         merged = not created

@@ -2,6 +2,7 @@
 
 import sqlite3
 import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -339,7 +340,7 @@ def test_same_place_from_two_members_merges_into_one_candidate(
     assert _place_count(db_session) == 1
 
 
-@pytest.mark.parametrize("lookup", ["find_place", "find_candidate"])
+@pytest.mark.parametrize("lookup", ["find_place", "find_candidate_for_update"])
 def test_unique_conflict_on_save_merges_into_saved_row(
     client: TestClient,
     auth_headers: dict[str, str],
@@ -492,6 +493,47 @@ def test_concurrent_confirms_of_same_place_keep_one_candidate(
     for share_id, _ in requests:
         share = _stored(db_session, share_id)
         assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, UUID(candidate_id))
+
+
+def test_concurrent_merges_into_existing_candidate_count_every_source(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    place_search: RecordingPlaceSearch,
+) -> None:
+    """출처가 1개인 기존 후보에 두 요청이 동시에 병합한다.
+
+    후보 행을 잠가 병합을 줄 세우므로 응답의 source_count는 2와 3이고 최종 출처는 3개다(D45).
+    출처를 세기 전에 잠시 멈춰, 잠그지 않으면 두 요청이 서로의 출처를 세지 못하게 한다.
+    """
+    member_headers, _ = _add_member(client, db_session, trip_id)
+    first = _resolved_share(client, trip_id, auth_headers)
+    candidate_id = _confirm(client, first, auth_headers).json()["candidate_id"]
+    requests = [
+        (_resolved_share(client, trip_id, headers), headers)
+        for headers in (auth_headers, member_headers)
+    ]
+    provider = BarrierPlaceSearch()
+    app.dependency_overrides[shares.get_place_search] = lambda: provider
+    count_sources = candidate_repo.count_confirmed_sources
+
+    def count_after_pause(db: Session, counted_id: UUID) -> int:
+        time.sleep(0.3)
+        return count_sources(db, counted_id)
+
+    monkeypatch.setattr(candidate_repo, "count_confirmed_sources", count_after_pause)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(lambda request: _confirm(client, *request), requests))
+
+    assert [response.status_code for response in responses] == [200, 200]
+    bodies = [response.json() for response in responses]
+    assert {body["candidate_id"] for body in bodies} == {candidate_id}
+    assert sorted(body["source_count"] for body in bodies) == [2, 3]
+    assert candidate_repo.count_confirmed_sources(db_session, UUID(candidate_id)) == 3
 
 
 def _sqlite_busy() -> OperationalError:
