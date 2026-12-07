@@ -638,7 +638,7 @@ Candidate 1 ── N  Comment (Should)
 | 필드 | 자료형 | 필수 | 예시 | 검증 규칙 |
 |---|---|---|---|---|
 | id | UUID | O | `7c1e…` | PK |
-| device_token_hash | TEXT | O | SHA-256 해시 | 토큰 원문은 저장하지 않음 |
+| device_token_hash | TEXT | O | SHA-256 해시 | UNIQUE. 토큰 원문은 저장하지 않음 |
 | created_at | TIMESTAMP | O | 2026-11-02 10:00 | — |
 
 이메일·비밀번호 계정은 없다. 앱을 처음 실행하면 서버가 256비트 난수 토큰을 발급하고, 앱은 이를 기기 보안 저장소에 보관한다. 앱을 지우면 새 사용자가 된다(MVP 한계).
@@ -651,9 +651,9 @@ Candidate 1 ── N  Comment (Should)
 | name | VARCHAR(30) | O | 부산 2박 3일 | 1~30자 |
 | region_code | VARCHAR(20) | X | BUSAN | 지역 목록 코드. 목록에 없으면 NULL |
 | region_name | VARCHAR(30) | O | 부산 | 1~30자 |
-| start_date, end_date | DATE | X | 2026-12-20 | end_date ≥ start_date |
+| start_date, end_date | DATE | X | 2026-12-20 | end_date ≥ start_date(DB CHECK) |
 | host_user_id | UUID | O | — | FK User |
-| invite_token_hash | TEXT | O | SHA-256 해시 | 원본 토큰 128비트 이상 |
+| invite_token_hash | TEXT | O | SHA-256 해시 | UNIQUE. 원본 토큰 128비트 이상 |
 | invite_expires_at | TIMESTAMP | O | 생성 후 30일 | 재발급 시 갱신 |
 | created_at | TIMESTAMP | O | — | — |
 
@@ -664,7 +664,7 @@ Candidate 1 ── N  Comment (Should)
 | 필드 | 자료형 | 필수 | 예시 | 검증 규칙 |
 |---|---|---|---|---|
 | trip_id | UUID | O | — | PK, FK Trip |
-| user_id | UUID | O | — | PK, FK User |
+| user_id | UUID | O | — | PK, FK User. 내 여행방 목록용 인덱스 |
 | nickname | VARCHAR(12) | O | 서윤 | 2~12자, 여행방 안에서 유일 |
 | role | ENUM | O | HOST | HOST, MEMBER |
 | joined_at | TIMESTAMP | O | — | — |
