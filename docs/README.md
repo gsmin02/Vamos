@@ -183,10 +183,10 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 ### S-08 후보 목록·상세·수정 `server`
 
-- [ ] 후보 목록: 범주 필터, 투표순·등록순 정렬, 투표 현황과 내 의사 — `GET /v1/trips/{trip_id}/candidates` (FR-010)
-- [ ] 후보 상세: 장소, 출처 링크 목록, 추천 이유, 의사 집계, 어려워요 사유·메모(작성자 없이) — `GET /v1/candidates/{candidate_id}` (FR-012, FR-016)
-- [ ] 범주·추천 이유 수정: 보낸 필드만 바꾸고 `reason: null`이면 지움 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
-- [ ] 예외: 범주 개수·허용값 422 `INVALID_CATEGORY`, 이유 201자 422 `INVALID_INPUT` (TC-08, TC-09)
+- [x] 후보 목록: 범주 필터, 투표순·등록순 정렬, 투표 현황과 내 의사 — `GET /v1/trips/{trip_id}/candidates` (FR-010)
+- [x] 후보 상세: 장소, 출처 링크 목록, 추천 이유, 의사 집계, 어려워요 사유·메모(작성자 없이) — `GET /v1/candidates/{candidate_id}` (FR-012, FR-016)
+- [x] 범주·추천 이유 수정: 보낸 필드만 바꾸고 `reason: null`이면 지움 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
+- [x] 예외: 범주 개수·허용값 422 `INVALID_CATEGORY`, 이유 201자 422 `INVALID_INPUT` (TC-08, TC-09)
 
 ### S-09 의사 표시 `server`
 
@@ -228,9 +228,9 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 ### Q-01 호출 제한과 캐시 `server`
 
-- [ ] 해석·재검색·확정 요청을 합쳐 사용자당 분당 20회, 넘으면 429 `RATE_LIMITED`와 `Retry-After`, 공유 항목은 그대로 (NFR-008)
-- [ ] 같은 링크의 제목·단서와 같은 검색어 결과를 24시간 캐시, 설명 원문과 실패 결과는 캐시하지 않음 (NFR-007, NFR-008, 16.3)
-- [ ] 외부 API 호출 로그(제공자·종류·결과만, 검색어·공유 텍스트 제외)와 하루 호출 수 세는 방법 문서화 (NFR-008)
+- [x] 해석·재검색·확정 요청을 합쳐 사용자당 분당 20회, 넘으면 429 `RATE_LIMITED`와 `Retry-After`, 공유 항목은 그대로 (NFR-008)
+- [x] 같은 링크의 제목·단서와 같은 검색어 결과를 24시간 캐시, 설명 원문과 실패 결과는 캐시하지 않음 (NFR-007, NFR-008, 16.3)
+- [x] 외부 API 호출 로그(제공자·종류·결과만, 검색어·공유 텍스트 제외)와 하루 호출 수 세는 방법 문서화 (NFR-008)
 
 ### Q-02 API 통합·권한 테스트 `server`
 
