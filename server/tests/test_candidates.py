@@ -1,14 +1,17 @@
 """후보 목록·상세·수정(S-08) 테스트. 후보와 의사 표시는 DB에 직접 넣는다."""
 
+import sqlite3
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier, Event, Lock
 from typing import Any
 from uuid import UUID, uuid4
 
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, event, update
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
@@ -552,6 +555,104 @@ def test_detail_has_summary_fields(
     assert detail == {**summary, "sources": [], "hard_reasons": [], "hard_memos": []}
 
 
+def _allow_sqlite_writer_during_read(engine: Engine) -> None:
+    if engine.dialect.name == "sqlite":
+        assert engine.url.database is not None
+        with sqlite3.connect(engine.url.database, autocommit=True) as connection:
+            assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        connection.close()
+
+
+@pytest.mark.parametrize("changed", ["sources", "votes"])
+def test_detail_keeps_each_read_consistent_during_a_concurrent_write(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    host_id: UUID,
+    changed: str,
+) -> None:
+    _allow_sqlite_writer_during_read(db_engine)
+    candidate_id = candidate.id
+    pending = _add_source(db_session, candidate, host_id, status=ShareStatus.RECEIVED)
+    pending_id = pending.id
+    _add_source(db_session, candidate, host_id)
+    _, voter_id = _add_member(client, db_session, str(candidate.trip_id), "동료")
+    _vote(db_session, candidate, voter_id, Choice.HARD, HardReason.DIET, "알레르기")
+    reads = {"sources": 0, "votes": 0}
+
+    def change_after_read(*args: Any) -> None:
+        sql = args[2].lower()
+        if not sql.startswith("select"):
+            return
+        table = {"from shared_items": "sources", "from votes": "votes"}
+        for clause, name in table.items():
+            if clause in sql:
+                reads[name] += 1
+        if changed == "sources" and "from shared_items" in sql and reads[changed] == 1:
+            with db_engine.begin() as writer:
+                writer.execute(
+                    update(SharedItem)
+                    .where(SharedItem.id == pending_id)
+                    .values(status=ShareStatus.CONFIRMED, candidate_id=candidate_id)
+                )
+        if changed == "votes" and "from votes" in sql and reads[changed] == 1:
+            with db_engine.begin() as writer:
+                writer.execute(
+                    update(Vote)
+                    .where(Vote.candidate_id == candidate_id, Vote.user_id == voter_id)
+                    .values(choice=Choice.WANT, hard_reason=None, memo=None)
+                )
+
+    event.listen(db_engine, "after_cursor_execute", change_after_read)
+    try:
+        response = _detail(client, candidate_id, auth_headers)
+    finally:
+        event.remove(db_engine, "after_cursor_execute", change_after_read)
+
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["source_count"] == len(detail["sources"]) == 1
+    assert detail["votes"]["hard"] == 1
+    assert detail["my_vote"] is None
+    assert detail["hard_reasons"] == [{"reason": "DIET", "count": 1}]
+    assert detail["hard_memos"] == [{"reason": "DIET", "memo": "알레르기"}]
+    assert reads == {"sources": 1, "votes": 1}
+
+
+def test_list_and_detail_keep_candidates_and_sources_after_member_leaves(
+    client: TestClient, db_session: Session, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    _, member_id = _add_member(client, db_session, trip_id, "떠난 사람")
+    candidate = _add_candidate(db_session, trip_id, member_id, name="바모스커피")
+    share = _add_source(db_session, candidate, member_id)
+    _vote(db_session, candidate, member_id, Choice.HARD, HardReason.OTHER, "이전 메모")
+    member = db_session.get(TripMember, (UUID(trip_id), member_id))
+    assert member is not None
+    db_session.delete(member)
+    db_session.commit()
+
+    listed = _list(client, trip_id, auth_headers)
+    response = _detail(client, candidate.id, auth_headers)
+
+    assert listed.status_code == response.status_code == 200
+    added_by = {"user_id": str(member_id), "nickname": "탈퇴한 멤버"}
+    detail = response.json()
+    assert listed.json()["candidates"][0]["added_by"] == detail["added_by"] == added_by
+    assert detail["source_count"] == len(detail["sources"]) == 1
+    assert detail["sources"][0]["share_id"] == str(share.id)
+    assert detail["sources"][0]["shared_by"] == added_by
+    assert detail["votes"]["voted"] == 0
+    assert detail["hard_reasons"] == detail["hard_memos"] == []
+
+
+def test_openapi_place_provider_is_kakao(client: TestClient) -> None:
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+    provider = schemas["Place"]["properties"]["provider"]
+    assert provider["const"] == "KAKAO"
+
+
 def test_detail_error_precedence(
     client: TestClient,
     db_session: Session,
@@ -607,6 +708,142 @@ def test_patch_categories_keeps_reason(
     assert response.json()["categories"] == ["SHOP", "CAFE"]
     assert response.json()["reason"] == "루프탑"
     assert _stored(db_session, candidate) == (["SHOP", "CAFE"], "루프탑")
+
+
+def test_patch_persists_a_change_in_category_order(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    candidate = _add_candidate(
+        db_session, trip_id, host_id, name="바모스커피", categories=["CAFE", "SHOP"]
+    )
+    order = ["SHOP", "CAFE"]
+
+    response = _patch(client, candidate.id, auth_headers, {"categories": order})
+
+    assert response.status_code == 200
+    assert response.json()["categories"] == order
+    with Session(db_engine) as fresh_session:
+        stored = fresh_session.get(Candidate, candidate.id)
+        assert stored is not None
+        assert stored.categories == order
+    assert _detail(client, candidate.id, auth_headers).json()["categories"] == order
+
+
+def test_concurrent_patches_preserve_changes_to_different_fields(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    candidate: Candidate,
+) -> None:
+    friend_headers, _ = _add_member(client, db_session, trip_id, "동료")
+    candidate_id = candidate.id
+    ready = Barrier(2, timeout=10)
+    lock = Lock()
+    reads = 0
+
+    def synchronize_first_reads(*args: Any) -> None:
+        if "from candidates" not in args[2].lower():
+            return
+        nonlocal reads
+        with lock:
+            reads += 1
+            first_attempt = reads <= 2
+        if first_attempt:
+            ready.wait()
+
+    # SQLite에서는 두 요청이 읽은 뒤 쓰기를 시도한다. PG에서는 행 잠금 전에 만난다.
+    cursor_event = (
+        "after_cursor_execute" if db_engine.dialect.name == "sqlite" else "before_cursor_execute"
+    )
+    event.listen(db_engine, cursor_event, synchronize_first_reads)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            categories = executor.submit(
+                _patch, client, candidate_id, auth_headers, {"categories": ["SHOP"]}
+            )
+            reason = executor.submit(
+                _patch, client, candidate_id, friend_headers, {"reason": "전망"}
+            )
+            responses = [categories.result(), reason.result()]
+    finally:
+        event.remove(db_engine, cursor_event, synchronize_first_reads)
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert responses[0].json()["categories"] == ["SHOP"]
+    assert responses[1].json()["reason"] == "전망"
+    assert _stored(db_session, candidate) == (["SHOP"], "전망")
+
+
+def test_concurrent_patch_can_clear_reason_and_returns_each_commit(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_sqlite_writer_during_read(db_engine)
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스커피")
+    friend_headers, _ = _add_member(client, db_session, trip_id, "동료")
+    candidate_id = candidate.id
+    write_flushed, clear_read, write_committed, clear_finished = (Event() for _ in range(4))
+    commit = Session.commit
+
+    def hold_writer_response(session: Session) -> None:
+        if write_flushed.is_set():
+            commit(session)
+            return
+        session.flush()
+        write_flushed.set()
+        assert clear_read.wait(10)
+        commit(session)
+        write_committed.set()
+        assert clear_finished.wait(10)
+
+    def before_lock(*args: Any) -> None:
+        sql = args[2].lower()
+        if write_flushed.is_set() and "from candidates" in sql and "for update" in sql:
+            clear_read.set()
+
+    def after_read(*args: Any) -> None:
+        sql = args[2].lower()
+        if write_flushed.is_set() and "from candidates" in sql and "for update" not in sql:
+            clear_read.set()
+            assert write_committed.wait(10)
+
+    monkeypatch.setattr(Session, "commit", hold_writer_response)
+    event.listen(db_engine, "before_cursor_execute", before_lock)
+    event.listen(db_engine, "after_cursor_execute", after_read)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            writer = executor.submit(
+                _patch, client, candidate_id, friend_headers, {"reason": "전망"}
+            )
+            try:
+                assert write_flushed.wait(10)
+                clearer = executor.submit(
+                    _patch, client, candidate_id, auth_headers, {"reason": None}
+                )
+                cleared = clearer.result(timeout=15)
+            finally:
+                clear_finished.set()
+            written = writer.result(timeout=15)
+    finally:
+        event.remove(db_engine, "before_cursor_execute", before_lock)
+        event.remove(db_engine, "after_cursor_execute", after_read)
+
+    assert written.status_code == cleared.status_code == 200
+    assert written.json()["reason"] == "전망"
+    assert cleared.json()["reason"] is None
+    assert _stored(db_session, candidate)[1] is None
 
 
 @pytest.mark.parametrize(

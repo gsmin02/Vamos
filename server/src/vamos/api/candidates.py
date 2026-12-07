@@ -1,7 +1,7 @@
 """후보 API. 응답 객체와 조립 함수는 S-09~S-11도 쓴다."""
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -28,7 +28,7 @@ class Place(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    provider: str
+    provider: Literal["KAKAO"]
     provider_place_id: str
     name: str
     address: str | None
@@ -192,12 +192,12 @@ def update_candidate(
     db: Annotated[Session, Depends(get_session)],
 ) -> CandidateSummary:
     """보낸 필드만 고친다. 공백만 있는 reason은 null처럼 지운다(api.md 7.18)."""
-    view = candidate_service.update_candidate(
+    return candidate_service.update_candidate(
         db,
         candidate_id,
         user_id,
         fields=request.model_fields_set,
         categories=request.categories,
         reason=request.reason or None,
+        build_response=candidate_summary,
     )
-    return candidate_summary(view)

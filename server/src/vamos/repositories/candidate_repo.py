@@ -13,8 +13,11 @@ from vamos.repositories.models import (
     SharedItem,
     ShareStatus,
     TripMember,
+    User,
     Vote,
 )
+
+_FORMER_MEMBER_NICKNAME = "탈퇴한 멤버"
 
 
 def find_place(db: Session, provider: Provider, provider_place_id: str) -> Place | None:
@@ -38,6 +41,17 @@ def find_candidate_for_update(db: Session, trip_id: UUID, place_id: UUID) -> Can
     statement = (
         select(Candidate)
         .where(Candidate.trip_id == trip_id, Candidate.place_id == place_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return db.scalars(statement).one_or_none()
+
+
+def get_candidate_for_update(db: Session, candidate_id: UUID) -> Candidate | None:
+    """후보의 최신 행을 읽고 트랜잭션이 끝날 때까지 잠근다(PostgreSQL)."""
+    statement = (
+        select(Candidate)
+        .where(Candidate.id == candidate_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -68,11 +82,15 @@ def get_places(db: Session, place_ids: Collection[UUID]) -> dict[UUID, Place]:
 
 
 def get_nicknames(db: Session, trip_id: UUID, user_ids: Collection[UUID]) -> dict[UUID, str]:
-    """사용자들의 여행방 닉네임."""
-    statement = select(TripMember.user_id, TripMember.nickname).where(
-        TripMember.trip_id == trip_id, TripMember.user_id.in_(user_ids)
+    """사용자들의 여행방 닉네임. 멤버십이 사라져도 사용자를 포함한다."""
+    statement = (
+        select(User.id, TripMember.nickname)
+        .outerjoin(TripMember, (TripMember.trip_id == trip_id) & (TripMember.user_id == User.id))
+        .where(User.id.in_(user_ids))
     )
-    return {user_id: nickname for user_id, nickname in db.execute(statement)}
+    return {
+        user_id: nickname or _FORMER_MEMBER_NICKNAME for user_id, nickname in db.execute(statement)
+    }
 
 
 def count_members(db: Session, trip_id: UUID) -> int:
@@ -110,7 +128,7 @@ def list_sources(db: Session, candidate_id: UUID) -> list[tuple[SharedItem, str]
     """후보로 확정된 공유 항목과 공유한 사람의 닉네임. 등록순이다."""
     statement = (
         select(SharedItem, TripMember.nickname)
-        .join(
+        .outerjoin(
             TripMember,
             (TripMember.trip_id == SharedItem.trip_id)
             & (TripMember.user_id == SharedItem.shared_by),
@@ -118,4 +136,6 @@ def list_sources(db: Session, candidate_id: UUID) -> list[tuple[SharedItem, str]
         .where(SharedItem.candidate_id == candidate_id, SharedItem.status == ShareStatus.CONFIRMED)
         .order_by(SharedItem.created_at, SharedItem.id)
     )
-    return [(share, nickname) for share, nickname in db.execute(statement)]
+    return [
+        (share, nickname or _FORMER_MEMBER_NICKNAME) for share, nickname in db.execute(statement)
+    ]
