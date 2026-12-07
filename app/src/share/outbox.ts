@@ -36,44 +36,80 @@ export function addToOutbox(
   return item;
 }
 
+/** 사용자가 포기한 거절 항목을 보관함에서 지운다. */
+export function removeFromOutbox(requestId: string): void {
+  updateOutbox((items) => items.filter((saved) => saved.client_request_id !== requestId));
+}
+
+type Pass = {
+  run: Promise<SendResult[]>;
+  onResult?: (result: SendResult) => void;
+  isActive: () => boolean;
+};
+
 // 앞선 전송이 끝난 뒤 다음 전송을 시작해 같은 항목을 동시에 보내지 않는다.
-let sending: Promise<unknown> = Promise.resolve();
+// 전송 중에 들어온 요청은 다음 전송 한 번으로 합치고, 그 전송은 마지막 요청의 콜백을 쓴다.
+let running: Promise<SendResult[]> | null = null;
+let queued: Pass | null = null;
 
 export function flushOutbox(
   onResult?: (result: SendResult) => void,
   isActive = () => true,
 ): Promise<SendResult[]> {
-  const sendAll = async () => {
-    const results: SendResult[] = [];
-    if (!isActive()) return results;
-    const { items, issue } = readOutbox();
-    if (issue === 'io') throw new Error('Unable to read the share outbox');
-
-    for (const item of items) {
-      if (!isActive()) break;
-      if (item.rejection) continue;
-
-      const result = await send(item);
-      if (result.outcome === 'saved') {
-        updateOutbox((current) =>
-          current.filter((saved) => saved.client_request_id !== item.client_request_id),
-        );
-      } else if (result.outcome === 'rejected') {
-        updateOutbox((current) =>
-          current.map((saved) =>
-            saved.client_request_id === item.client_request_id ? result.item : saved,
-          ),
-        );
-      }
-      results.push(result);
-      onResult?.(result);
-    }
-    return results;
+  if (queued) {
+    queued.onResult = onResult;
+    queued.isActive = isActive;
+    return queued.run;
+  }
+  const pass: Pass = { run: Promise.resolve([]), onResult, isActive };
+  const start = () => {
+    if (queued === pass) queued = null;
+    return sendAll(pass.onResult, pass.isActive);
   };
-
-  const run = sending.then(sendAll, sendAll);
-  sending = run;
+  if (running) {
+    pass.run = running.then(start, start);
+    queued = pass;
+  } else {
+    pass.run = Promise.resolve().then(start);
+  }
+  const run = pass.run;
+  running = run;
+  const settle = () => {
+    if (running === run) running = null;
+  };
+  run.then(settle, settle);
   return run;
+}
+
+async function sendAll(
+  onResult: ((result: SendResult) => void) | undefined,
+  isActive: () => boolean,
+): Promise<SendResult[]> {
+  const results: SendResult[] = [];
+  if (!isActive()) return results;
+  const { items, issue } = readOutbox();
+  if (issue === 'io') throw new Error('Unable to read the share outbox');
+
+  for (const item of items) {
+    if (!isActive()) break;
+    if (item.rejection) continue;
+
+    const result = await send(item);
+    if (result.outcome === 'saved') {
+      updateOutbox((current) =>
+        current.filter((saved) => saved.client_request_id !== item.client_request_id),
+      );
+    } else if (result.outcome === 'rejected') {
+      updateOutbox((current) =>
+        current.map((saved) =>
+          saved.client_request_id === item.client_request_id ? result.item : saved,
+        ),
+      );
+    }
+    results.push(result);
+    onResult?.(result);
+  }
+  return results;
 }
 
 async function send(item: OutboxItem): Promise<SendResult> {

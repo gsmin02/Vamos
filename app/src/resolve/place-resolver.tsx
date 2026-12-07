@@ -13,6 +13,7 @@ import {
 
 import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { Category, ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 
 import { ConfirmForm } from './confirm-form';
@@ -22,9 +23,26 @@ import { checkQuery } from './text';
 
 const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.';
 
+// 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
+const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER', 'INVALID_STATE'];
+// 확정의 INVALID_STATE는 항목이 NEEDS_INPUT으로 바뀐 때도 오므로 다시 검색하면 이어 갈 수 있다(api.md 8.1).
+const FINAL_CONFIRM_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER'];
+
+function isFinalError(error: unknown, codes = FINAL_ERRORS): boolean {
+  return error instanceof ApiError && codes.includes(error.code);
+}
+
+/** 호출 한도에 걸렸으면 Retry-After만큼 기다리라고 안내한다(api.md 3장). */
+function failureGuidance(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'RATE_LIMITED' && error.retryAfter) {
+    return `${error.retryAfter}초 뒤에 다시 시도해 주세요.`;
+  }
+  return errorGuidance(error);
+}
+
 type Phase =
   | { kind: 'resolving' }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; final: boolean }
   | { kind: 'result'; result: ResolveResult }
   | { kind: 'confirmed'; confirmed: ConfirmShareResult };
 
@@ -38,6 +56,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // 다시 그리기 전에 들어온 연타도 막는다.
+  // 검색과 저장은 동시에 시작하지 않아 늦은 검색 응답이 확정 화면을 덮지 않는다.
+  const searchPending = useRef(false);
   const confirmPending = useRef(false);
   const begin = useLatestRequest();
   const resolving = phase.kind === 'resolving';
@@ -58,7 +79,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         if (isCurrent()) showResult(result);
       },
       (error: unknown) => {
-        if (isCurrent()) setPhase({ kind: 'failed', message: errorGuidance(error) });
+        if (isCurrent()) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: isFinalError(error) });
+        }
       },
     );
   }, [begin, shareId, showResult]);
@@ -66,31 +89,39 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   useFocusEffect(
     useCallback(() => {
       // 포커스를 잃어 무시한 검색 응답이 버튼을 계속 잠그지 않게 한다.
+      searchPending.current = false;
       setSearching(false);
       if (resolving) startResolve();
     }, [resolving, startResolve]),
   );
 
   function search() {
-    if (busy || confirmPending.current) return;
+    if (busy || searchPending.current || confirmPending.current) return;
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
       return;
     }
+    searchPending.current = true;
     setQueryError(null);
     setSearching(true);
     const isCurrent = begin();
     searchShare(shareId, { query: checked.query }).then(
       (result) => {
         if (!isCurrent()) return;
+        searchPending.current = false;
         setSearching(false);
         showResult(result);
       },
       (error: unknown) => {
         if (!isCurrent()) return;
+        searchPending.current = false;
         setSearching(false);
-        setQueryError(errorGuidance(error));
+        if (isFinalError(error)) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+        } else {
+          setQueryError(failureGuidance(error));
+        }
       },
     );
   }
@@ -102,7 +133,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     categories: Category[],
     reason: string | null,
   ) {
-    if (busy || confirmPending.current) return;
+    if (busy || searchPending.current || confirmPending.current) return;
     // 라우트는 shareId를 키로 사용한다. 이 항목의 확정 결과는 포커스를 잃어도 유지한다.
     confirmPending.current = true;
     setSaving(true);
@@ -122,7 +153,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       (error: unknown) => {
         confirmPending.current = false;
         setSaving(false);
-        setSaveError(errorGuidance(error));
+        if (isFinalError(error, FINAL_CONFIRM_ERRORS)) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+        } else {
+          setSaveError(failureGuidance(error));
+        }
       },
     );
   }
@@ -175,6 +210,17 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
     </View>
   );
+
+  if (phase.kind === 'failed' && phase.final) {
+    return (
+      <View style={styles.content}>
+        <Text style={styles.error} accessibilityRole="alert">
+          {phase.message}
+        </Text>
+        <Button title="돌아가기" onPress={leave} />
+      </View>
+    );
+  }
 
   if (phase.kind === 'failed') {
     return (

@@ -340,6 +340,29 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     ]);
   });
 
+  it('링크와 함께 받은 글을 보여 주고, 지우면 링크만 보낸다', async () => {
+    const clue = '해운대 ○○커피';
+    const other = 'https://naver.me/other';
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_url: other }))],
+    });
+    await openFromShareMenu(payload(LINK, 'url'), payload(clue));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+
+    expect(screen.getByText('함께 받은 글')).toBeOnTheScreen();
+    expect(screen.getByText(clue)).toBeOnTheScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), other);
+    await fireEvent.press(screen.getByRole('button', { name: '함께 받은 글 지우기' }));
+    expect(screen.queryByText(clue)).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.any(String), url: other, text: null },
+    ]);
+  });
+
   it('글 속 링크는 서버가 찾도록 받은 글 전체를 text로 보낸다', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],

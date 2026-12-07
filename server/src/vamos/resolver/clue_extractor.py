@@ -26,6 +26,14 @@ class Clue:
 
 
 @dataclass(frozen=True)
+class ClueCandidates:
+    """입력에서 추출한 규칙별 단서와 첫 지역명."""
+
+    by_rule: tuple[tuple[Clue, ...], ...]
+    region: str | None
+
+
+@dataclass(frozen=True)
 class MapShare:
     """지도 공유 텍스트에서 얻은 장소명과 검색에 쓸 주소."""
 
@@ -178,16 +186,29 @@ def extract_clues(texts: Iterable[str]) -> list[Clue]:
     같은 규칙 안에서는 텍스트 순서를 따른다. 지점이 하나면 앞선 단서에 채운다. 여러 지점이
     나오면 지점이 명시된 단서의 순서를 따른다. 지역은 처음 나온 지역명으로 통일한다.
     """
+    return select_clues(collect_clues(texts))
+
+
+def collect_clues(texts: Iterable[str]) -> ClueCandidates:
+    """원문을 지운 뒤에도 다른 입력의 단서와 합칠 수 있게 규칙별로 추출한다."""
     all_texts = [_URL.sub(" ", text) for text in texts]
-    region = _find_region(all_texts)
     rules = (_pin_clues, _branch_clues, _quote_clues, _hashtag_clues, _region_name_clues)
-    candidates = [
-        clue
+    by_rule = tuple(
+        tuple(
+            dict.fromkeys(
+                clue for text in all_texts for clue in rule(text) if _has_place_name(clue.name)
+            )
+        )
         for rule in rules
-        for text in all_texts
-        for clue in rule(text)
-        if _has_place_name(clue.name)
-    ]
+    )
+    return ClueCandidates(by_rule, _find_region(all_texts))
+
+
+def select_clues(*sources: ClueCandidates) -> list[Clue]:
+    """규칙과 입력 순서대로 단서를 합쳐 지점과 지역을 적용한다."""
+    region = next((source.region for source in sources if source.region is not None), None)
+    by_rule = zip(*(source.by_rule for source in sources), strict=True)
+    candidates = [clue for rule in by_rule for group in rule for clue in group]
     branches: defaultdict[str, set[str]] = defaultdict(set)
     for clue in candidates:
         if clue.branch:
