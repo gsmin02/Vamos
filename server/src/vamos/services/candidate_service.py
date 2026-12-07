@@ -396,12 +396,28 @@ def _candidate_view(
     )
 
 
+def _read_member_votes(
+    db: Session, trip_id: UUID, candidate_ids: Collection[UUID]
+) -> tuple[int, defaultdict[UUID, list[Vote]]]:
+    """지금 여행방 멤버 수와 그 멤버들이 후보마다 남긴 의사.
+
+    한 SQL 문으로 읽어 그 사이 멤버가 들어오거나 빠져도 멤버 수와 의사가 한 시점의 것이다.
+    그래서 not_voted가 음수가 되지 않는다.
+    """
+    rows = candidate_repo.list_members_with_votes(db, trip_id, candidate_ids)
+    votes: defaultdict[UUID, list[Vote]] = defaultdict(list)
+    for _, vote in rows:
+        if vote is not None:
+            votes[vote.candidate_id].append(vote)
+    return len({member_id for member_id, _ in rows}), votes
+
+
 def summarize_candidates(
     db: Session, trip_id: UUID, user_id: UUID, candidates: Sequence[Candidate]
 ) -> list[CandidateView]:
     """한 여행방의 후보들을 받은 순서대로 요약한다.
 
-    장소, 닉네임, 출처 수, 멤버 수, 의사를 한 번씩 모아 읽는다. 후보 수와 관계없이 쿼리 수가 같다.
+    장소, 닉네임, 출처 수, 멤버와 의사를 한 번씩 모아 읽는다. 후보 수와 관계없이 쿼리 수가 같다.
     의사는 지금 여행방 멤버의 것만 센다.
     """
     if not candidates:
@@ -412,10 +428,7 @@ def summarize_candidates(
         db, trip_id, {candidate.added_by for candidate in candidates}
     )
     source_counts = candidate_repo.count_sources(db, ids)
-    member_count = candidate_repo.count_members(db, trip_id)
-    votes: defaultdict[UUID, list[Vote]] = defaultdict(list)
-    for vote in candidate_repo.list_member_votes(db, trip_id, ids):
-        votes[vote.candidate_id].append(vote)
+    member_count, votes = _read_member_votes(db, trip_id, ids)
     return [
         _candidate_view(
             candidate,
@@ -477,9 +490,9 @@ def get_candidate_detail(db: Session, candidate_id: UUID, user_id: UUID) -> Cand
     trip_id = candidate.trip_id
     places = candidate_repo.get_places(db, [candidate.place_id])
     nicknames = candidate_repo.get_nicknames(db, trip_id, [candidate.added_by])
-    member_count = candidate_repo.count_members(db, trip_id)
     sources = candidate_repo.list_sources(db, candidate_id)
-    votes = candidate_repo.list_member_votes(db, trip_id, [candidate_id])
+    member_count, member_votes = _read_member_votes(db, trip_id, [candidate_id])
+    votes = member_votes[candidate_id]
     return CandidateDetailView(
         summary=_candidate_view(
             candidate,

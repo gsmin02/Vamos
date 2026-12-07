@@ -117,11 +117,6 @@ def get_nicknames(db: Session, trip_id: UUID, user_ids: Collection[UUID]) -> dic
     }
 
 
-def count_members(db: Session, trip_id: UUID) -> int:
-    statement = select(func.count()).where(TripMember.trip_id == trip_id)
-    return db.execute(statement).scalar_one()
-
-
 def count_sources(db: Session, candidate_ids: Collection[UUID]) -> dict[UUID, int]:
     """후보별 CONFIRMED 공유 항목 수. 출처가 없는 후보는 빠진다."""
     statement = (
@@ -134,18 +129,6 @@ def count_sources(db: Session, candidate_ids: Collection[UUID]) -> dict[UUID, in
     )
     rows = db.execute(statement)
     return {candidate_id: count for candidate_id, count in rows if candidate_id is not None}
-
-
-def list_member_votes(
-    db: Session, trip_id: UUID, candidate_ids: Collection[UUID]
-) -> Sequence[Vote]:
-    """후보들에 남긴 의사 중 지금 여행방 멤버의 것만 고른다."""
-    statement = (
-        select(Vote)
-        .join(TripMember, (TripMember.trip_id == trip_id) & (TripMember.user_id == Vote.user_id))
-        .where(Vote.candidate_id.in_(candidate_ids))
-    )
-    return db.scalars(statement).all()
 
 
 def list_members_with_votes(

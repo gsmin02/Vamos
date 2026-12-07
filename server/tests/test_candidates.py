@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, event, update
+from sqlalchemy import Engine, delete, event, insert, update
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
@@ -586,18 +586,17 @@ def test_detail_keeps_each_read_consistent_during_a_concurrent_write(
         sql = args[2].lower()
         if not sql.startswith("select"):
             return
-        table = {"from shared_items": "sources", "from votes": "votes"}
-        for clause, name in table.items():
-            if clause in sql:
-                reads[name] += 1
-        if changed == "sources" and "from shared_items" in sql and reads[changed] == 1:
+        read = {"sources": "from shared_items" in sql, "votes": "join votes" in sql}
+        for name, matched in read.items():
+            reads[name] += matched
+        if changed == "sources" and read["sources"] and reads[changed] == 1:
             with db_engine.begin() as writer:
                 writer.execute(
                     update(SharedItem)
                     .where(SharedItem.id == pending_id)
                     .values(status=ShareStatus.CONFIRMED, candidate_id=candidate_id)
                 )
-        if changed == "votes" and "from votes" in sql and reads[changed] == 1:
+        if changed == "votes" and read["votes"] and reads[changed] == 1:
             with db_engine.begin() as writer:
                 writer.execute(
                     update(Vote)
@@ -619,6 +618,138 @@ def test_detail_keeps_each_read_consistent_during_a_concurrent_write(
     assert detail["hard_reasons"] == [{"reason": "DIET", "count": 1}]
     assert detail["hard_memos"] == [{"reason": "DIET", "memo": "알레르기"}]
     assert reads == {"sources": 1, "votes": 1}
+
+
+def _votes_of(
+    client: TestClient, endpoint: str, candidate: Candidate, headers: dict[str, str]
+) -> dict[str, Any]:
+    """후보 목록(endpoint="list") 또는 상세("detail")에 실린 후보 하나의 의사 집계."""
+    if endpoint == "list":
+        response = _list(client, str(candidate.trip_id), headers)
+        assert response.status_code == 200, response.text
+        [summary] = response.json()["candidates"]
+    else:
+        response = _detail(client, candidate.id, headers)
+        assert response.status_code == 200, response.text
+        summary = response.json()
+    votes: dict[str, Any] = summary["votes"]
+    return votes
+
+
+@pytest.mark.parametrize("endpoint", ["list", "detail"])
+def test_list_and_detail_never_count_more_voters_than_members(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    endpoint: str,
+) -> None:
+    """멤버 목록을 읽은 뒤 들어와 의사를 남긴 멤버는 이번 응답의 인원에 넣지 않는다."""
+    _allow_sqlite_writer_during_read(db_engine)
+    trip_id, candidate_id = candidate.trip_id, candidate.id
+    member_reads = 0
+
+    def join_after_member_read(*args: Any) -> None:
+        nonlocal member_reads
+        sql = args[2].lower()
+        if not (sql.startswith("select") and "from trip_members left outer join votes" in sql):
+            return
+        member_reads += 1
+        if member_reads == 1:
+            newcomer = uuid4()
+            with db_engine.begin() as writer:
+                writer.execute(insert(User).values(id=newcomer, device_token_hash="새 기기"))
+                writer.execute(
+                    insert(TripMember).values(
+                        trip_id=trip_id,
+                        user_id=newcomer,
+                        nickname="새 멤버",
+                        role=Role.MEMBER,
+                        joined_at=T0,
+                    )
+                )
+                writer.execute(
+                    insert(Vote).values(
+                        candidate_id=candidate_id,
+                        user_id=newcomer,
+                        choice=Choice.HARD,
+                        hard_reason=HardReason.BUDGET,
+                        updated_at=T0,
+                    )
+                )
+
+    event.listen(db_engine, "after_cursor_execute", join_after_member_read)
+    try:
+        votes = _votes_of(client, endpoint, candidate, auth_headers)
+    finally:
+        event.remove(db_engine, "after_cursor_execute", join_after_member_read)
+
+    assert member_reads == 1
+    assert votes == {"want": 0, "neutral": 0, "hard": 0, "voted": 0, "not_voted": 1}
+
+
+@pytest.mark.parametrize("endpoint", ["list", "detail"])
+def test_list_and_detail_read_members_and_votes_at_one_point_during_a_leave(
+    client: TestClient,
+    db_session: Session,
+    db_engine: Engine,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    host_id: UUID,
+    endpoint: str,
+) -> None:
+    """어느 조회 뒤에 멤버가 빠져도 의사 집계는 빠지기 전이나 빠진 뒤 한 시점의 것이다.
+
+    멤버 수만 빠지기 전이고 의사는 빠진 뒤인 voted 1, not_voted 1처럼 없는 미투표 인원이 생기면
+    안 된다.
+    """
+    _allow_sqlite_writer_during_read(db_engine)
+    trip_id = candidate.trip_id
+    _, friend = _add_member(client, db_session, str(trip_id), "민준")
+    _vote(db_session, candidate, host_id, Choice.WANT)
+    _vote(db_session, candidate, friend, Choice.HARD, HardReason.DIET)
+    before = {"want": 1, "neutral": 0, "hard": 1, "voted": 2, "not_voted": 0}
+    after = {"want": 1, "neutral": 0, "hard": 0, "voted": 1, "not_voted": 0}
+
+    def votes_with_leave_after(position: int) -> tuple[dict[str, Any], bool]:
+        """position번째 SELECT 뒤에 다른 연결이 일행의 멤버십을 지우고 커밋한다."""
+        reads = 0
+        left = False
+
+        def leave(*args: Any) -> None:
+            nonlocal reads, left
+            if not args[2].lower().startswith("select"):
+                return
+            reads += 1
+            if reads == position:
+                with db_engine.begin() as writer:
+                    writer.execute(
+                        delete(TripMember).where(
+                            TripMember.trip_id == trip_id, TripMember.user_id == friend
+                        )
+                    )
+                left = True
+
+        event.listen(db_engine, "after_cursor_execute", leave)
+        try:
+            votes = _votes_of(client, endpoint, candidate, auth_headers)
+        finally:
+            event.remove(db_engine, "after_cursor_execute", leave)
+        return votes, left
+
+    leave_after = 0  # 몇 번째 SELECT 뒤에 일행이 빠지는지
+    while True:
+        leave_after += 1
+        votes, left = votes_with_leave_after(leave_after)
+        assert votes in (before, after), leave_after
+        if not left:
+            break
+        db_session.add(
+            TripMember(trip_id=trip_id, user_id=friend, nickname="민준", role=Role.MEMBER)
+        )
+        db_session.commit()
+    assert leave_after > 3  # 인증, 권한 확인, 후보와 집계 조회 뒤를 모두 지났다.
 
 
 def test_list_and_detail_keep_candidates_and_sources_after_member_leaves(
