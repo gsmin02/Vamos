@@ -775,3 +775,30 @@ it('저장이 409로 잠긴 뒤 먼저 시작한 포커스 복귀 조회가 늦�
   expect(screen.getByRole('radio', { name: '가고 싶어요' })).toBeDisabled();
   expect(requestLines(requests)).toEqual([GET, GET, PUT]);
 });
+
+/** 내용 없이 그려진 Text. 빈 줄이 여백으로 남는다. */
+function emptyTexts(node: ReturnType<typeof screen.toJSON>): number {
+  if (node === null) return 0;
+  if (Array.isArray(node)) return node.reduce((sum, child) => sum + emptyTexts(child), 0);
+  const children = (node.children ?? []).filter((child) => child !== '');
+  const self = node.type === 'Text' && children.length === 0 ? 1 : 0;
+  return (
+    self +
+    children.reduce((sum, child) => sum + (typeof child === 'string' ? 0 : emptyTexts(child)), 0)
+  );
+}
+
+it('도로명 주소와 지번 주소가 모두 없으면 주소 줄을 그리지 않는다', async () => {
+  fakeFetch(BASE_URL, {
+    [GET]: [
+      jsonResponse(200, {
+        ...candidate,
+        place: { ...candidate.place, address: null, road_address: null },
+      }),
+    ],
+  });
+  await openCandidate();
+
+  expect(await screen.findByText(candidate.place.name)).toBeOnTheScreen();
+  expect(emptyTexts(screen.toJSON())).toBe(0);
+});
