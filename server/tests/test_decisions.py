@@ -627,6 +627,25 @@ def test_decisions_return_null_place_details_and_empty_sources(
     }
 
 
+def test_decisions_groups_follow_category_display_order(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """묶음은 api.md 4장 Category 표의 표시 순서를 따른다. 범주를 모두 채워 순서를 고정한다."""
+    display_order = ["FOOD", "CAFE", "SIGHT", "CULTURE", "SHOP", "STAY", "ETC"]
+    for category in reversed(display_order):
+        _add_candidate(
+            db_session, trip_id, host_id, name=category, categories=[category], confirmed_at=T0
+        )
+
+    response = _decisions(client, trip_id, auth_headers)
+
+    assert [category for category, _ in _grouped_names(response)] == display_order
+
+
 def test_decisions_group_by_first_category_in_category_order(
     client: TestClient,
     db_session: Session,
