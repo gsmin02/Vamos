@@ -772,6 +772,30 @@ describe('S6 장소 확인: AI로 다시 찾기 (FR-007, D25)', () => {
     expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
   });
 
+  it.each([
+    [
+      '인증이 끝내 실패하면(UNAUTHORIZED)',
+      new ApiError('UNAUTHORIZED', '', 401),
+      '다시 시작해 주세요.',
+    ],
+    [
+      '입력값 오류면(INVALID_INPUT)',
+      new ApiError('INVALID_INPUT', '', 422),
+      '입력값을 확인해 주세요.',
+    ],
+  ])(
+    '%s AI 실패가 아니라 공통 안내를 보여 주고 보던 결과를 둔다 (D48)',
+    async (_case, error, guidance) => {
+      jest.mocked(resolveShare).mockResolvedValueOnce(resolved()).mockRejectedValueOnce(error);
+      await openPlaceConfirm();
+      await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(guidance);
+      expect(screen.queryByText(AI_FAILED)).toBeNull();
+      expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    },
+  );
+
   it('AI 재해석 중 화면을 떠나면 제한 시간 타이머를 지워 복귀 뒤에도 실패를 안내하지 않는다', async () => {
     const response = Promise.withResolvers<ResolveResult>();
     jest

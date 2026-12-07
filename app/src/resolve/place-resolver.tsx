@@ -26,6 +26,18 @@ const AI_FAILED_GUIDANCE = errorGuidance(new ApiError('AI_NO_RESULT', '', 422));
 // 서버의 AI 재해석 예산 8초(NFR-001)에 왕복 여유를 더한 시간. 넘으면 응답을 기다리지 않고 직접 검색을 안내한다(D48).
 export const AI_WAIT_MS = 10_000;
 
+// 다음 행동이 직접 검색인 AI 재해석 실패다. 그 밖의 오류는 공통 안내를 따른다(D48).
+const AI_FAILED_ERRORS: readonly string[] = [
+  'AI_NO_RESULT',
+  'NETWORK_ERROR',
+  'UNEXPECTED_RESPONSE',
+];
+
+function isAiFailure(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return AI_FAILED_ERRORS.includes(error.code) || (error.status !== null && error.status >= 500);
+}
+
 // 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
 const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER', 'INVALID_STATE'];
 // 확정의 INVALID_STATE는 항목이 NEEDS_INPUT으로 바뀐 때도 오므로 다시 검색하면 이어 갈 수 있다(api.md 8.1).
@@ -164,11 +176,12 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         finish();
         if (isFinalError(error)) {
           setPhase({ kind: 'failed', message: errorGuidance(error), final: true });
-        } else if (error instanceof ApiError && error.code === 'RATE_LIMITED') {
-          setAiError(errorGuidance(error));
-        } else {
-          // AI_NO_RESULT, 연결 실패, 서버·외부 장애 모두 다음 행동이 직접 검색이다(D25).
+        } else if (isAiFailure(error)) {
+          // AI_NO_RESULT, 연결 실패, 서버·외부 장애, 계약 밖 응답 모두 다음 행동이 직접 검색이다(D25).
           setAiError(AI_FAILED_GUIDANCE);
+        } else {
+          // 호출 한도, 인증 실패 등은 다른 요청과 같이 안내한다.
+          setAiError(errorGuidance(error));
         }
       },
     );
