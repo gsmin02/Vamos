@@ -1,6 +1,9 @@
 from pathlib import Path
 
-from vamos.core.config import Settings
+import pytest
+from pydantic import ValidationError
+
+from vamos.core.config import Settings, get_settings
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[1] / ".env.example"
 
@@ -18,3 +21,46 @@ def test_env_example_lists_every_setting() -> None:
     expected = {name.upper() for name in Settings.model_fields}
 
     assert _active_keys(ENV_EXAMPLE) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "normalized"),
+    [
+        ("http://localhost:8000", "http://localhost:8000"),
+        ("https://vamos.example.com/", "https://vamos.example.com"),
+        (" https://abc.trycloudflare.com/vamos/ \n", "https://abc.trycloudflare.com/vamos"),
+    ],
+)
+def test_public_base_url_is_normalized(
+    monkeypatch: pytest.MonkeyPatch, value: str, normalized: str
+) -> None:
+    monkeypatch.setenv("PUBLIC_BASE_URL", value)
+
+    assert Settings().public_base_url == normalized
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "vamos.example.com",
+        "ftp://vamos.example.com",
+        "https://",
+        "https://vamos example.com",
+        "https://vamos.example.com/\ti",
+    ],
+)
+def test_public_base_url_must_be_http_url(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("PUBLIC_BASE_URL", value)
+
+    with pytest.raises(ValidationError, match="public_base_url"):
+        Settings()
+
+
+def test_settings_are_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = get_settings()
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://changed.example.com")
+
+    assert get_settings() is first
+    get_settings.cache_clear()
+    assert get_settings().public_base_url == "https://changed.example.com"
