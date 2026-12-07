@@ -52,6 +52,15 @@ describe('API 기본 주소', () => {
     expect(apiBaseUrl()).toBe('http://localhost:8000');
   });
 
+  it.each(['/', ' / ', '///'])(
+    '슬래시뿐인 값 %j은 비어 있는 것으로 보고 로컬 서버 주소를 쓴다',
+    (value) => {
+      setApiBaseUrlEnv(value);
+
+      expect(apiBaseUrl()).toBe('http://localhost:8000');
+    },
+  );
+
   it('값이 없거나 비어 있으면 로컬 서버 주소를 쓴다', () => {
     setApiBaseUrlEnv(undefined);
     expect(apiBaseUrl()).toBe('http://localhost:8000');
