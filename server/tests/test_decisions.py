@@ -1,6 +1,6 @@
-"""방장 확정·확정 취소(S-11) 테스트. 후보와 의사 표시는 DB에 직접 넣는다."""
+"""방장 확정·확정 취소와 범주별 확정 목록(S-11) 테스트. 후보와 의사 표시는 DB에 직접 넣는다."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Lock
@@ -21,8 +21,12 @@ from vamos.repositories.models import (
     Place,
     Provider,
     Role,
+    SharedItem,
+    ShareStatus,
+    SourceType,
     Trip,
     TripMember,
+    User,
     Vote,
 )
 
@@ -420,3 +424,277 @@ def test_confirm_error_precedence(
         None,
     )
     assert _stored(db_session, candidate.id) == (CandidateStatus.ACTIVE, None, None)
+
+
+# --- 범주별 확정 목록 ---
+
+
+def _decisions(client: TestClient, trip_id: str, headers: dict[str, str]) -> httpx2.Response:
+    return client.get(f"/v1/trips/{trip_id}/decisions", headers=headers)
+
+
+def _grouped_names(response: httpx2.Response) -> list[tuple[str, list[str]]]:
+    assert response.status_code == 200, response.text
+    return [
+        (group["category"], [candidate["name"] for candidate in group["candidates"]])
+        for group in response.json()["groups"]
+    ]
+
+
+def _add_source(
+    db_session: Session,
+    candidate: Candidate,
+    shared_by: UUID,
+    *,
+    url: str | None,
+    created_at: datetime = T0,
+    status: ShareStatus = ShareStatus.CONFIRMED,
+    share_id: UUID | None = None,
+) -> None:
+    db_session.add(
+        SharedItem(
+            id=share_id or uuid4(),
+            trip_id=candidate.trip_id,
+            shared_by=shared_by,
+            client_request_id=uuid4(),
+            source_url=url,
+            normalized_url=url,
+            source_type=SourceType.INSTAGRAM if url else SourceType.OTHER,
+            shared_text=None if url else "장소명",
+            status=status,
+            candidate_id=candidate.id if status == ShareStatus.CONFIRMED else None,
+            created_at=created_at,
+        )
+    )
+    db_session.commit()
+
+
+def _former_member(db_session: Session) -> UUID:
+    """여행방에서 빠진 사용자(멤버십 행이 없다)."""
+    user = User(device_token_hash=uuid4().hex)
+    db_session.add(user)
+    db_session.commit()
+    return user.id
+
+
+@pytest.fixture
+def statements(db_engine: Engine) -> Iterator[list[str]]:
+    """앱이 실행한 SQL 문."""
+    executed: list[str] = []
+
+    def record(*args: Any) -> None:
+        executed.append(args[2])
+
+    event.listen(db_engine, "before_cursor_execute", record)
+    yield executed
+    event.remove(db_engine, "before_cursor_execute", record)
+
+
+def test_decisions_are_empty_without_confirmed_candidates(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, candidate: Candidate
+) -> None:
+    response = _decisions(client, trip_id, auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"groups": []}
+
+
+def test_decisions_return_decided_candidate(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    confirmed_at = T0 + timedelta(days=1)
+    decided = _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="바모스커피",
+        categories=["CAFE", "SHOP"],
+        confirmed_at=confirmed_at,
+    )
+    former = _former_member(db_session)
+    later, earlier = UUID(int=2), UUID(int=1)
+    _add_source(db_session, decided, host_id, url="https://blog.naver.com/b", share_id=later)
+    _add_source(db_session, decided, former, url=None, created_at=T0 - timedelta(hours=1))
+    _add_source(db_session, decided, host_id, url="https://www.instagram.com/p/a", share_id=earlier)
+    _add_source(db_session, decided, host_id, url="https://x.com/1", status=ShareStatus.DISCARDED)
+
+    response = _decisions(client, trip_id, auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "groups": [
+            {
+                "category": "CAFE",
+                "candidates": [
+                    {
+                        "candidate_id": str(decided.id),
+                        "name": "바모스커피",
+                        "categories": ["CAFE", "SHOP"],
+                        "address": "부산 바모스커피 지번",
+                        "road_address": "부산 바모스커피 도로명",
+                        "place_url": "https://place.map.kakao.com/1",
+                        "sources": [
+                            {"source_type": "OTHER", "source_url": None},
+                            {
+                                "source_type": "INSTAGRAM",
+                                "source_url": "https://www.instagram.com/p/a",
+                            },
+                            {"source_type": "INSTAGRAM", "source_url": "https://blog.naver.com/b"},
+                        ],
+                        "confirmed_at": "2026-12-02T10:00:00Z",
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def test_decisions_group_by_first_category_in_category_order(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """묶음은 Category 순, 묶음 안은 확정한 순 → 등록한 순 → 후보 ID 순이다(D17, api.md 6.16)."""
+    day = T0 + timedelta(days=1)
+    other_headers, other_host = _register_device(client)
+    other_trip = client.post(
+        "/v1/trips",
+        json={
+            "name": "다른 여행",
+            "region_code": "BUSAN",
+            "region_name": "부산",
+            "nickname": "다른",
+        },
+        headers=other_headers,
+    ).json()["trip"]["trip_id"]
+    _add_candidate(db_session, other_trip, other_host, name="다른 여행방", confirmed_at=day)
+    _add_candidate(db_session, trip_id, host_id, name="확정 전", categories=["FOOD"])
+    _add_candidate(
+        db_session, trip_id, host_id, name="숙소", categories=["STAY", "FOOD"], confirmed_at=day
+    )
+    _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="늦게 확정",
+        categories=["FOOD"],
+        confirmed_at=day + timedelta(hours=1),
+    )
+    _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="같은 시각 ID 큼",
+        categories=["FOOD"],
+        confirmed_at=day,
+        candidate_id=UUID(int=2),
+    )
+    _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="같은 시각 ID 작음",
+        categories=["FOOD"],
+        confirmed_at=day,
+        candidate_id=UUID(int=1),
+    )
+    _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="먼저 등록",
+        categories=["FOOD", "CAFE"],
+        confirmed_at=day,
+        created_at=T0 - timedelta(days=1),
+    )
+    _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="카페",
+        categories=["CAFE", "FOOD", "ETC"],
+        confirmed_at=day + timedelta(days=1),
+    )
+
+    response = _decisions(client, trip_id, auth_headers)
+
+    assert _grouped_names(response) == [
+        ("FOOD", ["먼저 등록", "같은 시각 ID 작음", "같은 시각 ID 큼", "늦게 확정"]),
+        ("CAFE", ["카페"]),
+        ("STAY", ["숙소"]),
+    ]
+
+
+def test_decisions_follow_changed_category_order_and_confirmation(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """범주 순서를 바꾸면 새 첫 범주 묶음으로 옮기고, 확정 취소하면 빠진다(D17)."""
+    friend_headers, _ = _add_member(client, db_session, trip_id, "민준")
+    decided = _add_candidate(
+        db_session, trip_id, host_id, name="바모스커피", categories=["CAFE", "SHOP"]
+    )
+    assert _confirm(client, decided.id, auth_headers).status_code == 200
+    assert _grouped_names(_decisions(client, trip_id, friend_headers)) == [("CAFE", ["바모스커피"])]
+
+    patched = client.patch(
+        f"/v1/candidates/{decided.id}", json={"categories": ["SHOP", "CAFE"]}, headers=auth_headers
+    )
+    assert patched.status_code == 200
+
+    assert _grouped_names(_decisions(client, trip_id, friend_headers)) == [("SHOP", ["바모스커피"])]
+    assert _unconfirm(client, decided.id, auth_headers).status_code == 200
+    assert _decisions(client, trip_id, friend_headers).json() == {"groups": []}
+
+
+def test_decisions_queries_do_not_grow_with_candidates(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+    statements: list[str],
+) -> None:
+    """확정 후보 수와 관계없이 같은 수의 쿼리로 목록을 만든다(N+1 없음)."""
+    first = _add_candidate(db_session, trip_id, host_id, name="첫째", confirmed_at=T0)
+    _add_source(db_session, first, host_id, url="https://x.com/0")
+    statements.clear()
+    assert _grouped_names(_decisions(client, trip_id, auth_headers)) == [("FOOD", ["첫째"])]
+    one = len(statements)
+
+    for number, category in enumerate(["CAFE", "SIGHT"], start=1):
+        decided = _add_candidate(
+            db_session,
+            trip_id,
+            host_id,
+            name=f"후보{number}",
+            categories=[category],
+            confirmed_at=T0,
+        )
+        _add_source(db_session, decided, host_id, url=f"https://x.com/{number}")
+    statements.clear()
+    assert len(_grouped_names(_decisions(client, trip_id, auth_headers))) == 3
+
+    assert len(statements) == one
+
+
+def test_decisions_error_precedence(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    """401 → 422(경로) → 404(여행방 없음) → 403(비멤버) 순이다."""
+    missing = str(uuid4())
+    stranger, _ = _register_device(client)
+
+    assert _error(_decisions(client, "not-a-uuid", {})) == (401, "UNAUTHORIZED", None)
+    assert _error(_decisions(client, "not-a-uuid", stranger)) == (422, "INVALID_INPUT", "trip_id")
+    assert _error(_decisions(client, missing, stranger)) == (404, "NOT_FOUND", None)
+    assert _error(_decisions(client, trip_id, stranger)) == (403, "NOT_A_MEMBER", None)
