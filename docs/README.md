@@ -272,7 +272,7 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 ### X-03 후보 의견 `server`
 
 - [x] 의견 작성·목록 — `POST·GET /v1/candidates/{candidate_id}/comments` (FR-019)
-- [ ] 예외: 본문 1~300자 (13.2 Comment)
+- [x] 예외: 본문 1~300자 (13.2 Comment)
 
 ### X-04 앱 AI로 다시 찾기·스크린샷 `app`
 

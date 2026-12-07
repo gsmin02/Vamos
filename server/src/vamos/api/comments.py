@@ -1,11 +1,12 @@
 """후보 의견 API(Should)."""
 
+import re
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, StringConstraints
 from sqlalchemy.orm import Session
 
 from vamos.api.shares import UserRef
@@ -17,8 +18,26 @@ from vamos.services.comment_service import CommentView
 router = APIRouter(prefix="/v1", tags=["comments"])
 
 
+# PostgreSQL 문자열은 NUL을 담지 못하고, 짝 없는 서로게이트는 UTF-8로 바꿀 수 없다.
+_UNSTORABLE_CHARACTERS = re.compile("[\x00\ud800-\udfff]")
+
+
+def _reject_unstorable(body: str) -> str:
+    if _UNSTORABLE_CHARACTERS.search(body):
+        raise ValueError("body has a character that cannot be stored")
+    return body
+
+
+# 앞뒤 공백을 지운 뒤 1~300자(유니코드 코드 포인트)다. 안쪽 줄바꿈은 받는다.
+CommentBody = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=300),
+    AfterValidator(_reject_unstorable),
+]
+
+
 class CommentCreate(BaseModel):
-    body: str
+    body: CommentBody
 
 
 class CommentOut(BaseModel):

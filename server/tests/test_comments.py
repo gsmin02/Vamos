@@ -1,11 +1,13 @@
 """후보 의견(X-03) 테스트."""
 
+import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, delete, inspect, select, update
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
@@ -365,3 +367,94 @@ def test_deleting_candidate_deletes_its_comments(
     db_session.commit()
 
     assert _comment_rows(db_session, candidate_id) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "saved"),
+    [
+        ("가", "가"),
+        ("가" * 300, "가" * 300),
+        (" \t" + "가" * 300 + "\n ", "가" * 300),
+        ("😀" * 300, "😀" * 300),
+        ("첫 줄\n둘째 줄", "첫 줄\n둘째 줄"),
+    ],
+    ids=["1자", "300자", "앞뒤 공백 제거 후 300자", "코드 포인트 300개", "안쪽 줄바꿈"],
+)
+def test_comment_body_accepts_1_to_300_characters(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    body: str,
+    saved: str,
+) -> None:
+    response = client.post(_url(candidate_id), json={"body": body}, headers=auth_headers)
+
+    assert response.status_code == 201
+    assert response.json()["body"] == saved
+    assert [comment.body for comment in _comment_rows(db_session, candidate_id)] == [saved]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"body": ""},
+        {"body": " \t\n "},
+        {"body": "가" * 301},
+        {"body": "😀" * 301},
+        {"body": "가\x00나"},
+        {"body": "\ud800"},
+        {"body": "가\udfff"},
+        {"body": None},
+        {"body": 10},
+        {},
+    ],
+    ids=[
+        "0자",
+        "공백만",
+        "301자",
+        "코드 포인트 301개",
+        "NUL",
+        "서로게이트",
+        "끝 서로게이트",
+        "null",
+        "숫자",
+        "없음",
+    ],
+)
+def test_comment_body_rejects_invalid_values(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    payload: dict[str, object],
+) -> None:
+    response = client.post(
+        _url(candidate_id),
+        content=json.dumps(payload),
+        headers={**auth_headers, "Content-Type": "application/json"},
+    )
+
+    assert _error(response) == (422, "INVALID_INPUT", "body")
+    assert _comment_rows(db_session, candidate_id) == []
+
+
+def test_invalid_body_is_reported_before_missing_candidate(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    response = client.post(_url(uuid4()), json={"body": " "}, headers=auth_headers)
+
+    assert _error(response) == (422, "INVALID_INPUT", "body")
+
+
+@pytest.mark.parametrize("body", ["", "가" * 301], ids=["0자", "301자"])
+def test_comment_table_rejects_body_outside_1_to_300_characters(
+    db_session: Session, trip_id: str, candidate_id: UUID, body: str
+) -> None:
+    db_session.add(
+        Comment(candidate_id=candidate_id, user_id=_host_id(db_session, trip_id), body=body)
+    )
+
+    # PostgreSQL은 VARCHAR(300)을 넘는 값을 검사 제약보다 먼저 DataError로 거절한다.
+    with pytest.raises((IntegrityError, DataError)):
+        db_session.commit()

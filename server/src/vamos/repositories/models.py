@@ -280,6 +280,8 @@ class Comment(Base):
 
     __tablename__ = "comments"
     __table_args__ = (
+        # 본문은 앞뒤 공백을 지운 뒤 1~300자다. SQLite는 VARCHAR 길이를 검사하지 않아 제약으로 둔다.
+        CheckConstraint("length(body) BETWEEN 1 AND 300", name="body_length"),
         # 후보별 의견 목록을 작성순(같으면 의견 ID 순)으로 읽는다.
         Index("ix_comments_candidate_id_created_at_id", "candidate_id", "created_at", "id"),
     )

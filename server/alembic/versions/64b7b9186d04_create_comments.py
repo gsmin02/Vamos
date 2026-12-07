@@ -1,6 +1,6 @@
 """후보 의견 테이블 생성(설계서 13.2 Comment, X-03)
 
-- comments: 후보 의견. 후보가 지워지면 의견도 지운다.
+- comments: 후보 의견. 후보가 지워지면 의견도 지운다. 본문은 1~300자다.
 - 후보별 의견 목록을 작성순으로 읽는 인덱스(candidate_id, created_at, id).
 
 Revision ID: 64b7b9186d04
@@ -31,6 +31,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Uuid(), nullable=False),
         sa.Column("body", sa.String(length=300), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint("length(body) BETWEEN 1 AND 300", name=op.f("ck_comments_body_length")),
         sa.ForeignKeyConstraint(
             ["candidate_id"],
             ["candidates.id"],
