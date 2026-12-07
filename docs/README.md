@@ -185,7 +185,7 @@ iOS 26.5 시뮬레이터에서 Safari URL 1건을 받았다. 실기기와 Androi
 
 - [x] 후보 목록: 범주 필터, 투표순·등록순 정렬, 투표 현황과 내 의사 — `GET /v1/trips/{trip_id}/candidates` (FR-010)
 - [x] 후보 상세: 장소, 출처 링크 목록, 추천 이유, 의사 집계, 어려워요 사유·메모(작성자 없이) — `GET /v1/candidates/{candidate_id}` (FR-012, FR-016)
-- [ ] 범주·추천 이유 수정: 보낸 필드만 바꾸고 `reason: null`이면 지움 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
+- [x] 범주·추천 이유 수정: 보낸 필드만 바꾸고 `reason: null`이면 지움 — `PATCH /v1/candidates/{candidate_id}` (FR-011)
 - [ ] 예외: 범주 개수·허용값 422 `INVALID_CATEGORY`, 이유 201자 422 `INVALID_INPUT` (TC-08, TC-09)
 
 ### S-09 의사 표시 `server`

@@ -566,3 +566,98 @@ def test_detail_error_precedence(
     assert _error(client.get(f"/v1/candidates/{uuid4()}")) == (401, "UNAUTHORIZED", None)
     assert _error(_detail(client, uuid4(), stranger)) == (404, "NOT_FOUND", None)
     assert _error(_detail(client, candidate.id, stranger)) == (403, "NOT_A_MEMBER", None)
+
+
+# --- 범주·추천 이유 수정 ---
+
+
+def _patch(
+    client: TestClient, candidate_id: object, headers: dict[str, str], body: object
+) -> httpx2.Response:
+    return client.patch(f"/v1/candidates/{candidate_id}", json=body, headers=headers)
+
+
+@pytest.fixture
+def candidate(db_session: Session, trip_id: str, host_id: UUID) -> Candidate:
+    return _add_candidate(
+        db_session, trip_id, host_id, name="바모스커피", categories=["CAFE"], reason="루프탑"
+    )
+
+
+def _stored(db_session: Session, candidate: Candidate) -> tuple[list[str], str | None]:
+    db_session.expire_all()
+    row = db_session.get(Candidate, candidate.id)
+    assert row is not None
+    categories, reason = row.categories, row.reason
+    db_session.rollback()
+    return categories, reason
+
+
+def test_patch_categories_keeps_reason(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    candidate: Candidate,
+) -> None:
+    response = _patch(client, candidate.id, auth_headers, {"categories": ["SHOP", "CAFE"]})
+
+    assert response.status_code == 200
+    assert response.json() == _list(client, trip_id, auth_headers).json()["candidates"][0]
+    assert response.json()["categories"] == ["SHOP", "CAFE"]
+    assert response.json()["reason"] == "루프탑"
+    assert _stored(db_session, candidate) == (["SHOP", "CAFE"], "루프탑")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"reason": "바다 보이는 루프탑"}, (["CAFE"], "바다 보이는 루프탑")),
+        ({"reason": "  앞뒤 공백  "}, (["CAFE"], "앞뒤 공백")),
+        ({"reason": None}, (["CAFE"], None)),
+        ({"reason": "   "}, (["CAFE"], None)),
+        ({"reason": "가" * 200}, (["CAFE"], "가" * 200)),
+        ({"categories": ["FOOD", "ETC", "STAY"], "reason": None}, (["FOOD", "ETC", "STAY"], None)),
+        ({"categories": [" ETC "], "ignored": 1}, (["ETC"], "루프탑")),
+    ],
+)
+def test_patch_changes_only_sent_fields(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    body: dict[str, Any],
+    expected: tuple[list[str], str | None],
+) -> None:
+    response = _patch(client, candidate.id, auth_headers, body)
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["categories"], response.json()["reason"]) == expected
+    assert _stored(db_session, candidate) == expected
+
+
+def test_patch_by_member_updates_confirmed_candidate(
+    client: TestClient, db_session: Session, trip_id: str, host_id: UUID
+) -> None:
+    friend_headers, _ = _add_member(client, db_session, trip_id, "민준")
+    confirmed = _add_candidate(
+        db_session, trip_id, host_id, name="확정", status=CandidateStatus.CONFIRMED
+    )
+
+    response = _patch(client, confirmed.id, friend_headers, {"categories": ["SIGHT"]})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "CONFIRMED"
+    assert response.json()["categories"] == ["SIGHT"]
+
+
+def test_patched_categories_apply_to_list_filter(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, candidate: Candidate
+) -> None:
+    assert _names(_list(client, trip_id, auth_headers, category="CAFE")) == ["바모스커피"]
+
+    _patch(client, candidate.id, auth_headers, {"categories": ["CULTURE", "FOOD"]})
+
+    assert _names(_list(client, trip_id, auth_headers, category="CAFE")) == []
+    assert _names(_list(client, trip_id, auth_headers, category="FOOD")) == ["바모스커피"]
+    assert _names(_list(client, trip_id, auth_headers, category="CULTURE")) == ["바모스커피"]

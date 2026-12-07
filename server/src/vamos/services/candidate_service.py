@@ -6,7 +6,7 @@
 
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from time import sleep
@@ -481,3 +481,28 @@ def get_candidate_detail(db: Session, candidate_id: UUID, user_id: UUID) -> Cand
         sources=candidate_repo.list_sources(db, candidate_id),
         hard_memos=list_hard_memos(votes),
     )
+
+
+def update_candidate(
+    db: Session,
+    candidate_id: UUID,
+    user_id: UUID,
+    *,
+    fields: Collection[str],
+    categories: Sequence[object] | None,
+    reason: str | None,
+) -> CandidateView:
+    """보낸 필드만 고친다(api.md 7.18, D24). fields는 요청 본문에 있던 필드 이름이다.
+
+    본문 오류(422)를 후보 확인(404, 403)보다 먼저 알린다. 범주는 보낸 순서대로 저장한다
+    (categories[0]이 대표 범주, D17). reason이 None이면 추천 이유를 지운다. 확정된 후보도 고친다.
+    """
+    chosen = None if categories is None else _validate_categories(categories)
+    candidate = get_candidate_for_member(db, candidate_id, user_id)
+    if chosen is not None:
+        candidate.categories = list(chosen)
+    if "reason" in fields:
+        candidate.reason = reason
+    db.commit()
+    [summary] = summarize_candidates(db, candidate.trip_id, user_id, [candidate])
+    return summary

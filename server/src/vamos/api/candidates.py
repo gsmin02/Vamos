@@ -1,7 +1,7 @@
 """후보 API. 응답 객체와 조립 함수는 S-09~S-11도 쓴다."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -9,7 +9,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import Category
-from vamos.api.shares import UserRef
+from vamos.api.shares import Reason, UserRef
 from vamos.core.auth import CurrentUserId
 from vamos.repositories.db import get_session
 from vamos.repositories.models import CandidateStatus, Choice, HardReason, SourceType, Vote
@@ -112,6 +112,12 @@ class CandidateList(BaseModel):
     candidates: list[CandidateSummary]
 
 
+class CandidateUpdate(BaseModel):
+    # 값 검사는 INVALID_CATEGORY로 알리도록 서비스가 한다(api.md 7.18).
+    categories: list[Any] | None = None
+    reason: Reason | None = None
+
+
 def vote_counts(counts: candidate_service.VoteCounts) -> VoteCounts:
     return VoteCounts.model_validate(counts)
 
@@ -176,3 +182,22 @@ def get_candidate(
         ],
         hard_memos=[HardMemo(reason=reason, memo=memo) for reason, memo in detail.hard_memos],
     )
+
+
+@router.patch("/candidates/{candidate_id}")
+def update_candidate(
+    candidate_id: UUID,
+    request: CandidateUpdate,
+    user_id: CurrentUserId,
+    db: Annotated[Session, Depends(get_session)],
+) -> CandidateSummary:
+    """보낸 필드만 고친다. 공백만 있는 reason은 null처럼 지운다(api.md 7.18)."""
+    view = candidate_service.update_candidate(
+        db,
+        candidate_id,
+        user_id,
+        fields=request.model_fields_set,
+        categories=request.categories,
+        reason=request.reason or None,
+    )
+    return candidate_summary(view)
