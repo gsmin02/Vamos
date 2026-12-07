@@ -268,6 +268,27 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     expect(save).toBeDisabled();
   });
 
+  it('주소의 여행방이 내 여행방 목록에 없으면 고르지 않은 상태로 시작한다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await renderShareScreen(`/share?tripId=${OTHER_TRIP_ID}`);
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('radio', { name: TRIP.name })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+  });
+
+  it('주소에 여행방이 여러 개면 미리 고르지 않는다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen },
+      { initialUrl: `/share?tripId=${TRIP_ID}&tripId=${OTHER_TRIP_ID}` },
+    );
+    await screen.findByRole('button', { name: '다시 시도' });
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+  });
+
   it('서버에 닿지 못하면 보관 중으로 보여 주고, 네트워크가 돌아오면 같은 요청 ID로 다시 보낸다', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
