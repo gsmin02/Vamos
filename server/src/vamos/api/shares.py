@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
 from vamos.core.auth import CurrentUserId
+from vamos.core.rate_limit import RateLimitedUserId
 from vamos.repositories import share_repo
 from vamos.repositories.db import get_session
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType
@@ -214,7 +215,7 @@ def discard_share(
 @router.post("/shares/{share_id}/resolve")
 def resolve_share(
     share_id: UUID,
-    user_id: CurrentUserId,
+    user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
     place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
     link_fetcher: Annotated[LinkMetadataFetcher, Depends(get_link_fetcher)],
@@ -238,7 +239,7 @@ def resolve_share(
 def search_share(
     share_id: UUID,
     request: ShareSearch,
-    user_id: CurrentUserId,
+    user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
     place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
 ) -> ResolveResult:
@@ -253,7 +254,7 @@ def search_share(
 def confirm_share(
     share_id: UUID,
     request: ShareConfirm,
-    user_id: CurrentUserId,
+    user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
     place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
     response: Response,

@@ -38,6 +38,7 @@ from vamos.api.shares import (
     get_place_search,
 )
 from vamos.api.trips import TripCreated
+from vamos.core.rate_limit import USER_REQUESTS_PER_MINUTE
 from vamos.core.regions import REGIONS
 from vamos.main import create_app
 from vamos.repositories import db
@@ -253,27 +254,29 @@ def _measure_samples(samples: Sequence[LinkSample], mode: Mode) -> list[Measurem
     app = create_app()
     results = []
     with TestClient(app) as client:
-        device, _ = _post(client, "/v1/devices", 201, "Device registration")
-        headers = {"Authorization": f"Bearer {device.json()['device_token']}"}
-        trip_ids = {}
-        for region_code in dict.fromkeys(sample.region_code for sample in samples):
-            response, _ = _post(
-                client,
-                "/v1/trips",
-                201,
-                "Trip creation",
-                headers=headers,
-                json={
-                    "name": "링크 측정",
-                    "region_code": region_code,
-                    "region_name": REGIONS[region_code].name,
-                    "nickname": "측정용",
-                },
-            )
-            trip = TripCreated.model_validate_json(response.content, by_name=True).trip
-            trip_ids[region_code] = trip.trip_id
-
         for index, sample in enumerate(samples, 1):
+            # 임시 DB의 측정용 사용자도 실제 API의 사용자별 한도를 지킨다(Q-01).
+            if (index - 1) % USER_REQUESTS_PER_MINUTE == 0:
+                device, _ = _post(client, "/v1/devices", 201, "Device registration")
+                headers = {"Authorization": f"Bearer {device.json()['device_token']}"}
+                trip_ids = {}
+            region_code = sample.region_code
+            if region_code not in trip_ids:
+                response, _ = _post(
+                    client,
+                    "/v1/trips",
+                    201,
+                    "Trip creation",
+                    headers=headers,
+                    json={
+                        "name": "링크 측정",
+                        "region_code": region_code,
+                        "region_name": REGIONS[region_code].name,
+                        "nickname": "측정용",
+                    },
+                )
+                trip = TripCreated.model_validate_json(response.content, by_name=True).trip
+                trip_ids[region_code] = trip.trip_id
             source = detect_source_type(sample.url)
             save_ms = None
             try:

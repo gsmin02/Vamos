@@ -5,6 +5,7 @@ from vamos.api import devices, health, invites, shares, trips
 from vamos.core.access_log import install_access_log_filter
 from vamos.core.auth import DeviceAuthMiddleware
 from vamos.core.errors import ErrorMiddleware, exception_handlers
+from vamos.core.rate_limit import RateLimiter
 
 
 def create_app() -> FastAPI:
@@ -15,6 +16,7 @@ def create_app() -> FastAPI:
         exception_handlers=exception_handlers,
         lifespan=place_search_lifespan,
     )
+    app.state.rate_limiter = RateLimiter()
     app.add_middleware(DeviceAuthMiddleware)
     app.add_middleware(ErrorMiddleware)
     app.include_router(health.router)
