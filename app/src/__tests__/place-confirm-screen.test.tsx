@@ -70,6 +70,18 @@ function category(name: string) {
   return screen.getByRole('checkbox', { name });
 }
 
+type Fiber = { memoizedProps?: { onPress?: unknown }; return: Fiber | null };
+
+/** 화면을 다시 그리기 전에 같은 렌더의 onPress들을 차례로 부른다. 한 프레임 안에 들어온 연타다. */
+async function pressInOneFrame(...elements: { unstable_fiber: unknown }[]) {
+  const handlers = elements.map((element) => {
+    let fiber = element.unstable_fiber as Fiber | null;
+    while (fiber && typeof fiber.memoizedProps?.onPress !== 'function') fiber = fiber.return;
+    return fiber?.memoizedProps?.onPress as () => void;
+  });
+  await act(() => handlers.forEach((onPress) => onPress()));
+}
+
 describe('S6 장소 확인: 해석 결과', () => {
   it('해석하는 동안 진행을 표시하고 단서와 검색 결과를 보여 준다', async () => {
     const response = Promise.withResolvers<ResolveResult>();
@@ -193,6 +205,32 @@ describe('S6 장소 확인: 검색어 고치기와 나중에', () => {
     expect(await screen.findByRole('button', { name: '다시 검색' })).toBeEnabled();
   });
 
+  it('한 프레임 안에 다시 검색을 두 번 눌러도 한 번만 검색한다', async () => {
+    jest.mocked(searchShare).mockResolvedValue(resolved());
+    await openPlaceConfirm();
+    const search = await screen.findByRole('button', { name: '다시 검색' });
+
+    await pressInOneFrame(search, search);
+
+    expect(searchShare).toHaveBeenCalledTimes(1);
+  });
+
+  it('한 프레임 안에 다시 검색 뒤 저장을 누르면 검색만 진행하고 저장하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest.mocked(searchShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+
+    await pressInOneFrame(
+      screen.getByRole('button', { name: '다시 검색' }),
+      screen.getByRole('button', { name: '이 장소로 저장' }),
+    );
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+
+    expect(confirmShare).not.toHaveBeenCalled();
+    expect(await screen.findByRole('radio', { name: '○○커피 9점' })).toBeOnTheScreen();
+  });
+
   it('나중에를 누르면 공유 항목을 바꾸지 않고 이전 화면으로 돌아간다', async () => {
     await openPlaceConfirm();
     await fireEvent.press(await screen.findByRole('button', { name: '나중에' }));
@@ -262,6 +300,21 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
         categories: ['SHOP', 'FOOD', 'SIGHT'],
         reason: '바다 보이는 루프탑',
       }),
+    );
+  });
+
+  it('한 프레임 안에 범주 두 개를 더 눌러도 3개까지만 고른다', async () => {
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(category('맛집'));
+
+    await pressInOneFrame(category('쇼핑'), category('숙소'));
+
+    expect(category('숙소')).not.toBeChecked();
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    expect(confirmShare).toHaveBeenCalledWith(
+      'share-1',
+      expect.objectContaining({ categories: ['CAFE', 'FOOD', 'SHOP'] }),
     );
   });
 
@@ -368,6 +421,105 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
 
     expect(await screen.findByRole('radio', { name: '○○커피 1점' })).not.toBeChecked();
     expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+  });
+});
+
+describe('S6 장소 확인: 다시 해도 안 되는 오류와 호출 한도', () => {
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+    ['INVALID_STATE', 409, '이미 처리된 항목이에요.'],
+  ] as const)(
+    '해석이 %s로 실패하면 다시 시도와 검색을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(resolveShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      expect(screen.queryByLabelText('검색어')).toBeNull();
+      expect(screen.queryByText(/장소 이름으로 다시 검색하거나/)).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+    ['INVALID_STATE', 409, '이미 처리된 항목이에요.'],
+  ] as const)(
+    '재검색이 %s로 실패하면 다시 검색과 저장을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(searchShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+      await choosePlace('○○커피 1점');
+      await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '다시 검색' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+      expect(screen.queryByRole('radio', { name: '○○커피 1점' })).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+  ] as const)(
+    '저장이 %s로 실패하면 다시 검색과 저장을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(confirmShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+      await choosePlace('○○커피 1점');
+      await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '이 장소로 저장' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '다시 검색' })).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it('저장이 INVALID_STATE로 실패해도 다시 검색해 이어서 저장할 수 있다 (api.md 8.1)', async () => {
+    // 다른 멤버의 재검색으로 항목이 NEEDS_INPUT이 되어도 다시 검색하면 확정할 수 있다.
+    jest
+      .mocked(confirmShare)
+      .mockRejectedValueOnce(new ApiError('INVALID_STATE', '', 409))
+      .mockResolvedValueOnce(created);
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved({ suggestions: [suggestion('3')] }));
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('이미 처리된 항목이에요.');
+    expect(screen.queryByRole('button', { name: '돌아가기' })).toBeNull();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+    await choosePlace('○○커피 3점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+    expect(await screen.findByText('후보에 저장했어요')).toBeOnTheScreen();
+  });
+
+  it('해석이 호출 한도에 걸리면 Retry-After만큼 기다리라고 안내한다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockRejectedValueOnce(new ApiError('RATE_LIMITED', '', 429, null, 30));
+    await openPlaceConfirm();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('30초 뒤에 다시 시도해 주세요.');
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+  });
+
+  it('재검색이 호출 한도에 걸려도 Retry-After만큼 기다리라고 안내한다', async () => {
+    jest.mocked(searchShare).mockRejectedValueOnce(new ApiError('RATE_LIMITED', '', 429, null, 12));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: '다시 검색' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('12초 뒤에 다시 시도해 주세요.');
   });
 });
 

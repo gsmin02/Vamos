@@ -1,6 +1,13 @@
 import { File, Paths } from 'expo-file-system';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { fireEvent, renderRouter, screen, testRouter, waitFor } from 'expo-router/testing-library';
+import {
+  act,
+  fireEvent,
+  renderRouter,
+  screen,
+  testRouter,
+  waitFor,
+} from 'expo-router/testing-library';
 import { AppState, Text } from 'react-native';
 
 import HomeScreen from '@/app/index';
@@ -112,6 +119,19 @@ function CandidateDetailStub() {
   return <Text>후보 상세 {candidateId}</Text>;
 }
 
+type Fiber = { memoizedProps?: { onPress?: unknown }; return: Fiber | null };
+
+/** 화면을 다시 그리기 전에 같은 렌더의 onPress를 두 번 부른다. 한 프레임 안에 들어온 연타다. */
+async function pressTwiceInOneFrame(element: { unstable_fiber: unknown }) {
+  let fiber = element.unstable_fiber as Fiber | null;
+  while (fiber && typeof fiber.memoizedProps?.onPress !== 'function') fiber = fiber.return;
+  const onPress = fiber?.memoizedProps?.onPress as () => void;
+  await act(() => {
+    onPress();
+    onPress();
+  });
+}
+
 async function renderShareScreen(initialUrl = `/share?tripId=${TRIP_ID}`) {
   await renderRouter(
     {
@@ -216,6 +236,22 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     ]);
   });
 
+  it('한 프레임 안에 저장을 두 번 눌러도 요청은 하나만 보관하고 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await renderShareScreen();
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '○○커피 해운대점');
+
+    await pressTwiceInOneFrame(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(shareBodies(requests)).toHaveLength(1);
+    expect(readOutbox().items).toEqual([]);
+  });
+
   it('여행방을 고르고 입력해야 저장할 수 있다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
     await renderShareScreen('/share');
@@ -230,6 +266,72 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
 
     await fireEvent.changeText(screen.getByLabelText('링크'), '   ');
     expect(save).toBeDisabled();
+  });
+
+  it('주소의 여행방이 내 여행방 목록에 없으면 고르지 않은 상태로 시작한다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await renderShareScreen(`/share?tripId=${OTHER_TRIP_ID}`);
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('radio', { name: TRIP.name })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+  });
+
+  it('여행방 목록을 읽는 동안에는 주소의 여행방으로 저장하지 않고, 멤버임을 확인하면 저장한다', async () => {
+    const trips = Promise.withResolvers<Response>();
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [trips.promise],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen, 'shares/[shareId]': ShareDetailStub },
+      { initialUrl: `/share?tripId=${TRIP_ID}` },
+    );
+    expect(screen.getByLabelText('여행방 불러오는 중')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    const save = screen.getByRole('button', { name: '저장' });
+    expect(save).toBeDisabled();
+    await pressTwiceInOneFrame(save);
+    expect(shareBodies(requests)).toEqual([]);
+    expect(readOutbox().items).toEqual([]);
+
+    await act(() => trips.resolve(jsonResponse(200, { trips: [TRIP] })));
+    expect(await screen.findByRole('radio', { name: TRIP.name })).toBeChecked();
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await waitFor(() => expect(shareBodies(requests)).toHaveLength(1));
+  });
+
+  it('여행방 목록을 읽지 못하면 주소의 여행방으로 보관해 둔다 (D39)', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [new TypeError('offline')],
+      [SHARES]: [new TypeError('Network request failed')],
+    });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen },
+      { initialUrl: `/share?tripId=${TRIP_ID}` },
+    );
+    await screen.findByRole('button', { name: '다시 시도' });
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('button', { name: '저장' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('연결되면 자동으로 저장할게요.')).toBeOnTheScreen();
+    expect(readOutbox().items).toEqual([expect.objectContaining({ trip_id: TRIP_ID, url: LINK })]);
+  });
+
+  it('주소에 여행방이 여러 개면 미리 고르지 않는다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
+    await renderRouter(
+      { _layout: () => <Stack />, share: ShareScreen },
+      { initialUrl: `/share?tripId=${TRIP_ID}&tripId=${OTHER_TRIP_ID}` },
+    );
+    await screen.findByRole('button', { name: '다시 시도' });
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
   });
 
   it('서버에 닿지 못하면 보관 중으로 보여 주고, 네트워크가 돌아오면 같은 요청 ID로 다시 보낸다', async () => {
@@ -305,6 +407,53 @@ describe('S5 공유 받기: 링크가 아닌 입력', () => {
     await fireEvent.press(screen.getByRole('button', { name: '수정 취소' }));
     await fireEvent.press(screen.getByRole('button', { name: '둘째 링크 수정하기' }));
     expect(screen.getByLabelText('장소명')).toHaveDisplayValue('둘째 링크');
+  });
+
+  it('거절된 요청은 보관함에서 삭제할 수 있다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(404, { error: { code: 'NOT_FOUND', message: '없음', field: null } })],
+    });
+    addToOutbox(TRIP_ID, { url: LINK });
+    await renderShareScreen();
+
+    await fireEvent.press(await screen.findByRole('button', { name: `${LINK} 삭제` }));
+
+    expect(screen.queryByRole('button', { name: `${LINK} 수정하기` })).toBeNull();
+    expect(readOutbox().items).toEqual([]);
+    expect(shareBodies(requests)).toHaveLength(1);
+  });
+
+  it('긴 거절 항목은 수정하기·삭제 버튼의 접근성 이름에서 40자로 줄인다', async () => {
+    const long = '해운대 바다가 보이는 카페 '.repeat(20);
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(422, { error: { code: 'INVALID_INPUT', message: '', field: 'text' } }),
+      ],
+    });
+    addToOutbox(TRIP_ID, { text: long });
+    await renderShareScreen();
+
+    const short = `${[...long].slice(0, 40).join('')}…`;
+    expect(await screen.findByRole('button', { name: `${short} 수정하기` })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: `${short} 삭제` })).toBeOnTheScreen();
+  });
+
+  it('링크 탭에 붙여넣은 공백 든 장소명은 링크 없이도 text로 보낸다 (D42)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share({ source_type: 'OTHER', source_url: null }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), '○○커피 해운대점');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('저장했어요')).toBeOnTheScreen();
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.stringMatching(UUID), url: null, text: '○○커피 해운대점' },
+    ]);
   });
 
   it('INVALID_URL이면 장소명 검색을 안내하고, 입력한 글자를 장소명으로 옮겨 저장할 수 있다 (TC-11)', async () => {
@@ -407,6 +556,81 @@ describe('S5 공유 받기: 저장 완료', () => {
 
     expect(screen).toHavePathname(`/shares/${SHARE_ID}`);
     expect(screen.getByText(`장소 확인 ${SHARE_ID}`)).toBeOnTheScreen();
+  });
+});
+
+describe('S5 공유 받기: 버린 공유 항목', () => {
+  const LIST_SHARES = `GET /v1/trips/${TRIP_ID}/shares`;
+
+  it('재전송 응답이 이미 버린 항목이면 장소 확인 대신 버렸다고 알린다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(200, share({ status: 'DISCARDED' }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('버린 공유 항목이에요')).toBeOnTheScreen();
+    expect(screen.queryByText('저장했어요')).toBeNull();
+    expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
+  });
+
+  it('S6에서 돌아왔을 때 목록에 없는 항목은 버린 것으로 바꿔 장소 확인하기를 없앤다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+      [LIST_SHARES]: [jsonResponse(200, { shares: [] })],
+    });
+    await renderShareScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    expect(screen).toHavePathname(`/shares/${SHARE_ID}`);
+
+    await testRouter.back();
+
+    expect(await screen.findByText('버린 공유 항목이에요')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
+  });
+
+  it('목록을 다시 읽는 사이 새로 저장한 공유는 늦게 온 목록에 없어도 버린 것으로 바꾸지 않는다', async () => {
+    const list = Promise.withResolvers<Response>();
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(201, share()),
+        jsonResponse(
+          201,
+          share({ share_id: OTHER_SHARE_ID, source_url: null, shared_text: '새 장소' }),
+        ),
+      ],
+      [LIST_SHARES]: [list.promise],
+    });
+    await renderShareScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    await testRouter.back();
+
+    // 목록 응답이 늦는 사이 다른 공유를 저장한다.
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '새 장소');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findAllByText('저장했어요')).toHaveLength(2);
+
+    // 목록은 새 공유를 저장하기 전에 읽은 것이라 새 공유가 빠져 있다.
+    await act(() => list.resolve(jsonResponse(200, { shares: [share()] })));
+
+    await waitFor(() =>
+      screen
+        .getAllByRole('button', { name: '장소 확인하기' })
+        .forEach((button) => expect(button).toBeEnabled()),
+    );
+    expect(screen.queryByText('버린 공유 항목이에요')).toBeNull();
+    expect(screen.getAllByText('저장했어요')).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: '장소 확인하기' })).toHaveLength(2);
   });
 });
 

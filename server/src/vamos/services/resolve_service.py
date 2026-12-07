@@ -18,6 +18,12 @@ from uuid import UUID
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from vamos.adapters.cache import (
+    CachedLinkMetadata,
+    LinkMetadataCache,
+    log_external_call,
+    record_external_call,
+)
 from vamos.adapters.place_search import (
     MAX_RESULTS,
     PlaceSearchError,
@@ -30,8 +36,14 @@ from vamos.core.permissions import require_trip_member
 from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType, Trip
-from vamos.resolver.clue_extractor import Clue, extract_clues, extract_map_share
-from vamos.resolver.link_fetcher import LinkFetchError, LinkMetadataFetcher
+from vamos.resolver.clue_extractor import Clue, collect_clues, extract_map_share, select_clues
+from vamos.resolver.link_fetcher import (
+    FakeLinkMetadataFetcher,
+    LinkFetchError,
+    LinkMetadataFetcher,
+    SafeLinkFetcher,
+)
+from vamos.resolver.source_parser import normalize_url
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
 RESOLVE_BUDGET_SECONDS = 5.0  # 기본 해석의 시간 예산(NFR-001)
@@ -73,6 +85,7 @@ class _ShareInput:
 
     source_type: SourceType
     source_url: str | None
+    normalized_url: str | None
     shared_text: str | None
     region: SearchRegion
     stored_clues: list[Clue]
@@ -101,6 +114,7 @@ def resolve_share(
     *,
     place_search: PlaceSearchProvider,
     link_fetcher: LinkMetadataFetcher,
+    link_cache: LinkMetadataCache | None = None,
     mode: ResolveMode = "rule",
     clock: Callable[[], float] = monotonic,
     budget_seconds: float = RESOLVE_BUDGET_SECONDS,
@@ -116,7 +130,11 @@ def resolve_share(
         raise APIError(ErrorCode.AI_NO_RESULT)
     budgeted_search = _BudgetedPlaceSearch(place_search, clock, deadline)
     outcome = _resolve(
-        share_input, budgeted_search, link_fetcher, budget_expired=lambda: clock() >= deadline
+        share_input,
+        budgeted_search,
+        link_fetcher,
+        link_cache,
+        budget_expired=lambda: clock() >= deadline,
     )
     if clock() > deadline:
         outcome = replace(outcome, suggestions=[], fail_reason=FailReason.EXTERNAL_TIMEOUT)
@@ -204,6 +222,7 @@ def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
     share_input = _ShareInput(
         source_type=share.source_type,
         source_url=share.source_url,
+        normalized_url=share.normalized_url,
         shared_text=share.shared_text,
         region=_search_region(trip),
         stored_clues=[_stored_clue(clue) for clue in share.clues or []],
@@ -233,6 +252,7 @@ def _resolve(
     share_input: _ShareInput,
     place_search: PlaceSearchProvider,
     link_fetcher: LinkMetadataFetcher,
+    link_cache: LinkMetadataCache | None,
     budget_expired: Callable[[], bool],
 ) -> _Outcome:
     text = share_input.shared_text
@@ -256,26 +276,57 @@ def _resolve(
 
     meta_title = None
     metadata_unavailable = False
-    texts = [text] if text else []
+    text_clues = collect_clues([text] if text else [])
+    metadata = None
     if url is not None and budget_expired():
         # 항목을 읽는 동안 예산을 다 썼으면 링크를 조회하지 않고 텍스트의 단서만 저장한다.
         metadata_unavailable = True
     elif url is not None:
         try:
-            metadata = link_fetcher.fetch(url)
+            metadata = _link_metadata(
+                url, share_input.normalized_url, place_id, link_fetcher, link_cache
+            )
         except LinkFetchError:
             # 차단·시간 초과여도 공유 텍스트의 단서로 이어 간다(설계서 15장 API 오류).
             metadata_unavailable = True
-        else:
-            meta_title = metadata.title
-            texts += [value for value in (metadata.title, metadata.description) if value]
-    clues = extract_clues(texts)
+    if metadata is None:
+        clues = select_clues(text_clues)
+    else:
+        meta_title = metadata.meta_title
+        place_id = metadata.kakao_place_id
+        clues = select_clues(text_clues, metadata.clues)
     if not clues:
         reason = FailReason.METADATA_UNAVAILABLE if metadata_unavailable else FailReason.NO_CLUE
         return _Outcome(None, [], [], meta_title, reason)
     outcome = _search_clues(clues, share_input.region, place_search)
     ranked = _rank(outcome.suggestions, place_id=place_id)
     return replace(outcome, suggestions=ranked, meta_title=meta_title)
+
+
+def _link_metadata(
+    url: str,
+    normalized_url: str | None,
+    place_id: str | None,
+    fetcher: LinkMetadataFetcher,
+    cache: LinkMetadataCache | None,
+) -> CachedLinkMetadata:
+    if isinstance(fetcher, SafeLinkFetcher):
+        provider = "http"
+    elif isinstance(fetcher, FakeLinkMetadataFetcher):
+        provider = "fake"
+    else:
+        provider = "other"
+    key = normalized_url or normalize_url(url)
+    if cache is not None and (cached := cache.get(key)) is not None:
+        log_external_call(provider, "link_metadata", "cache_hit")
+        return cached
+    with record_external_call(provider, "link_metadata"):
+        metadata = fetcher.fetch(url)
+    clues = collect_clues(value for value in (metadata.title, metadata.description) if value)
+    result = CachedLinkMetadata(metadata.title, clues, place_id)
+    if cache is not None:
+        cache.put(key, result)
+    return result
 
 
 def _kakao_place_id(url: str) -> str | None:

@@ -17,6 +17,7 @@ import { listShares, listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreatedShare, CreateTripResponse, Trip, TripSummary } from '@/api/types';
+import { shortLabel } from '@/resolve/text';
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
@@ -24,6 +25,7 @@ import { isShareIntentPath, takeIncomingShare, type IncomingShare } from './inco
 import {
   addToOutbox,
   readOutbox,
+  removeFromOutbox,
   startOutboxSync,
   type OutboxItem,
   type SendResult,
@@ -52,9 +54,9 @@ type Draft = {
   editing?: OutboxItem;
 };
 
-// 공백이 든 입력은 링크 하나가 아니다. 그 안에 링크가 있으면 서버가 글에서 찾는다(api.md 7.10).
-function isTextWithLink(value: string): boolean {
-  return /\s/.test(value) && /https?:\/\//i.test(value);
+// 공백이 든 입력은 링크 하나가 아니므로 text로 보낸다. 그 안에 링크가 있으면 서버가 글에서 찾는다(api.md 7.10, D42).
+function isText(value: string): boolean {
+  return /\s/.test(value);
 }
 
 /** 자동 탭 선택용 후보 검사. 실제 링크 추출과 검사는 서버가 한다(api.md 7.10). */
@@ -116,7 +118,7 @@ function tripSummary(trip: Trip): TripSummary {
 }
 
 function shareRequest(mode: Mode, value: string, sharedText?: string | null) {
-  if (mode === 'place' || isTextWithLink(value)) return { text: value };
+  if (mode === 'place' || isText(value)) return { text: value };
   return { url: value, text: sharedText ?? null };
 }
 
@@ -140,8 +142,13 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const tripsToRefresh = useRef(new Set<string>());
   const refreshGeneration = useRef(0);
+  // 요청 ID마다 마지막으로 받은 저장 응답의 차례. 목록을 읽기 시작한 뒤 바뀐 카드를 가린다.
+  const savedVersions = useRef(new Map<string, number>());
+  const lastSavedVersion = useRef(0);
   const sync = useRef<ReturnType<typeof startOutboxSync> | null>(null);
   const awaiting = useRef<{ requestId: string; openPlace: boolean } | null>(null);
+  // 저장한 입력. 다시 그리기 전에 같은 입력으로 또 누르면 새 요청 ID로 한 번 더 보관하지 않는다.
+  const savedDraft = useRef<Draft | null>(null);
   const mounted = useRef(false);
   const router = useRouter();
 
@@ -185,12 +192,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       const matches = sync.current !== null && pending?.requestId === requestId;
       if (matches && result.outcome !== 'kept') awaiting.current = null;
       if (result.outcome === 'saved') {
+        savedVersions.current.set(requestId, ++lastSavedVersion.current);
         setSavedByRequest((current) => ({ ...current, [requestId]: result.share }));
         if (
           matches &&
           pending.openPlace &&
           AppState.currentState === 'active' &&
-          result.share.status !== 'CONFIRMED'
+          result.share.status !== 'CONFIRMED' &&
+          result.share.status !== 'DISCARDED'
         ) {
           openPlace(result.share);
         }
@@ -249,6 +258,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     const tripIds = [...tripsToRefresh.current];
     if (tripIds.length === 0) return;
     const generation = ++refreshGeneration.current;
+    // 목록을 읽기 시작할 때의 카드만 응답으로 고친다.
+    const versions = new Map(savedVersions.current);
     setRefreshError(null);
     Promise.all(tripIds.map((tripId) => listShares(tripId))).then(
       (responses) => {
@@ -258,11 +269,19 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         );
         tripIds.forEach((tripId) => tripsToRefresh.current.delete(tripId));
         setStaleTrips(new Set(tripsToRefresh.current));
+        // 목록은 버린 항목을 빼고 준다(api.md 7.11). 다시 읽은 여행방에 없는 항목은 버려진 것이다.
+        // 읽기 시작한 뒤 새로 저장했거나 더 새 저장 응답을 받은 카드는 이 목록보다 최신이라 그대로 둔다.
+        const discarded = (saved: CreatedShare) =>
+          tripIds.includes(saved.trip_id) && !shares.has(saved.share_id);
         setSavedByRequest((current) =>
           Object.fromEntries(
             Object.entries(current).map(([requestId, saved]) => [
               requestId,
-              { ...saved, ...shares.get(saved.share_id) },
+              versions.get(requestId) !== savedVersions.current.get(requestId)
+                ? saved
+                : discarded(saved)
+                  ? { ...saved, status: 'DISCARDED' }
+                  : { ...saved, ...shares.get(saved.share_id) },
             ]),
           ),
         );
@@ -282,7 +301,15 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     }, [refreshShares]),
   );
 
-  const { tripId, mode, input, sharedText, editing } = draft;
+  const { mode, input, sharedText, editing } = draft;
+  // 목록을 읽는 동안에는 주소의 여행방이 내 여행방인지 모르므로 고르지 않은 것으로 본다.
+  // 읽은 목록에 없는 여행방(잘못된 주소, 나간 여행방)도 고르지 않은 것으로 본다.
+  // 목록을 읽지 못했으면 연결 없이도 보관할 수 있게 그대로 쓴다(D39).
+  const tripId =
+    tripsState === null ||
+    ('trips' in tripsState && !tripsState.trips.some((trip) => trip.trip_id === draft.tripId))
+      ? null
+      : draft.tripId;
   const value = input.trim();
   const canSave = tripId !== null && value.length > 0;
   const pending = outbox.items.filter((item) => item.rejection === undefined);
@@ -300,13 +327,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   }
 
   function save() {
-    if (tripId === null || !canSave) return;
+    if (tripId === null || !canSave || savedDraft.current === draft) return;
     try {
       const item = addToOutbox(
         tripId,
         draft.fromSharedText ? { text: input } : shareRequest(mode, value, sharedText),
         editing?.client_request_id,
       );
+      savedDraft.current = draft;
       awaiting.current = {
         requestId: item.client_request_id,
         openPlace: draft.fromShareMenu === true,
@@ -320,6 +348,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     }
     setOutbox(readOutbox());
     sync.current?.flush();
+  }
+
+  function remove(item: OutboxItem) {
+    try {
+      removeFromOutbox(item.client_request_id);
+      setStorageFailed(false);
+    } catch {
+      setStorageFailed(true);
+    }
+    setOutbox(readOutbox());
   }
 
   /** 같은 흐름에서 만든 여행방을 고른다. 작성 중인 입력은 그대로 둔다. */
@@ -415,6 +453,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         keyboardType={mode === 'link' ? 'url' : 'default'}
         style={styles.input}
       />
+      {mode === 'link' && sharedText ? (
+        // 링크와 함께 받은 글은 저장할 때 단서로 같이 보낸다(D42). 보내기 전에 보고 지울 수 있게 한다.
+        <View style={styles.card}>
+          <Text style={styles.label}>함께 받은 글</Text>
+          <Text style={styles.hint} numberOfLines={3}>
+            {sharedText}
+          </Text>
+          <Button title="함께 받은 글 지우기" onPress={() => changeDraft({ sharedText: null })} />
+        </View>
+      ) : null}
       {draft.noLink ? (
         <Text accessibilityRole="alert" style={styles.hint}>
           링크를 찾지 못했어요. 장소명으로 검색할게요.
@@ -443,40 +491,52 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           <Button title="공유 상태 다시 불러오기" onPress={refreshShares} />
         </View>
       ) : null}
-      {Object.entries(savedByRequest).map(([requestId, saved]) => (
-        <View key={requestId} style={styles.card} accessibilityLiveRegion="polite">
-          {saved.status === 'CONFIRMED' && saved.candidate_id !== null ? (
-            // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
-            <>
-              <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
-              <Text style={styles.hint} numberOfLines={1}>
-                {saved.source_url ?? saved.shared_text}
-              </Text>
-              <Button
-                title="후보 보기"
-                onPress={() =>
-                  router.push({
-                    pathname: '/candidates/[candidateId]',
-                    params: { candidateId: saved.candidate_id },
-                  })
-                }
-              />
-            </>
-          ) : (
-            <>
-              <Text style={styles.cardTitle}>저장했어요</Text>
-              <Text style={styles.hint} numberOfLines={1}>
-                {saved.source_url ?? saved.shared_text}
-              </Text>
-              <Button
-                title="장소 확인하기"
-                disabled={staleTrips.has(saved.trip_id)}
-                onPress={() => openPlace(saved)}
-              />
-            </>
-          )}
-        </View>
-      ))}
+      {Object.entries(savedByRequest).map(([requestId, saved]) => {
+        // 클로저 안에서도 null이 아님을 유지하도록 지역 상수로 받는다.
+        const candidateId = saved.candidate_id;
+        return (
+          <View key={requestId} style={styles.card} accessibilityLiveRegion="polite">
+            {saved.status === 'CONFIRMED' && candidateId !== null ? (
+              // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
+              <>
+                <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+                <Button
+                  title="후보 보기"
+                  onPress={() =>
+                    router.push({
+                      pathname: '/candidates/[candidateId]',
+                      params: { candidateId },
+                    })
+                  }
+                />
+              </>
+            ) : saved.status === 'DISCARDED' ? (
+              // 버린 항목은 해석·확정할 수 없다(api.md 8.1). 장소 확인하기를 두지 않는다.
+              <>
+                <Text style={styles.cardTitle}>버린 공유 항목이에요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.cardTitle}>저장했어요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+                <Button
+                  title="장소 확인하기"
+                  disabled={staleTrips.has(saved.trip_id)}
+                  onPress={() => openPlace(saved)}
+                />
+              </>
+            )}
+          </View>
+        );
+      })}
 
       {storageMessage ? (
         <Text accessibilityRole="alert" style={styles.error}>
@@ -500,18 +560,25 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         .filter((item) => item.client_request_id !== editing?.client_request_id)
         .map((item) => {
           const label = item.url ?? item.text;
+          const name = shortLabel(label ?? '');
           return (
             <View key={item.client_request_id} style={styles.card}>
               <Text style={styles.cardTitle}>{label}</Text>
               <Text style={styles.error}>{rejectionGuidance(item)}</Text>
               <Button
                 title="수정하기"
-                accessibilityLabel={`${label} 수정하기`}
+                accessibilityLabel={`${name} 수정하기`}
                 onPress={() => {
                   awaiting.current = null;
                   setDraft(editDraft(item));
                 }}
                 disabled={input.length > 0 || editing !== undefined}
+              />
+              <Button
+                title="삭제"
+                color="#b3261e"
+                accessibilityLabel={`${name} 삭제`}
+                onPress={() => remove(item)}
               />
             </View>
           );

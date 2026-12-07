@@ -16,6 +16,7 @@ import type { Share } from '@/api/types';
 
 import { SOURCE_LABELS, UNRESOLVED_STATUS_LABELS } from './labels';
 import { useLatestRequest } from './latest-request';
+import { shortLabel } from './text';
 
 const STATUSES = ['RECEIVED', 'NEEDS_CONFIRMATION', 'NEEDS_INPUT'] as const;
 
@@ -173,7 +174,7 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
             ) : (
               <Button
                 title="버리기"
-                accessibilityLabel={`${title} 버리기`}
+                accessibilityLabel={`${shortLabel(title)} 버리기`}
                 disabled={discarding}
                 onPress={() => {
                   setDiscardError(null);
