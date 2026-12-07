@@ -131,12 +131,19 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    device_token_hash: Mapped[str] = mapped_column(Text)
+    # 모든 /v1 요청이 이 열로 사용자를 찾는다. 유니크 제약의 인덱스가 조회도 맡는다.
+    device_token_hash: Mapped[str] = mapped_column(Text, unique=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
 
 
 class Trip(Base):
     __tablename__ = "trips"
+    __table_args__ = (
+        CheckConstraint(
+            "start_date IS NULL OR end_date IS NULL OR end_date >= start_date",
+            name="end_date_after_start_date",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(30))
@@ -145,7 +152,8 @@ class Trip(Base):
     start_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)
     host_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
-    invite_token_hash: Mapped[str] = mapped_column(Text)
+    # 초대 참여가 이 열로 여행방을 찾아 잠근다. 유니크 제약의 인덱스가 조회도 맡는다.
+    invite_token_hash: Mapped[str] = mapped_column(Text, unique=True)
     invite_expires_at: Mapped[datetime] = mapped_column(UtcDateTime())
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
 
@@ -155,13 +163,14 @@ class TripMember(Base):
     __table_args__ = (UniqueConstraint("trip_id", "nickname"),)
 
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id"), primary_key=True)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    # 기본 키는 trip_id가 앞이라 내 여행방 목록(user_id 조건)에는 따로 인덱스를 둔다.
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), primary_key=True, index=True)
     nickname: Mapped[str] = mapped_column(String(12))
     role: Mapped[Role] = mapped_column(_enum(Role, "role"))
     joined_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
 
 
-_SHARE_KEPT = text("status <> 'DISCARDED'")
+_KEPT_LINK = text("status <> 'DISCARDED' AND normalized_url_hash IS NOT NULL")
 
 
 class SharedItem(Base):
@@ -175,8 +184,14 @@ class SharedItem(Base):
             "trip_id",
             "normalized_url_hash",
             unique=True,
-            sqlite_where=_SHARE_KEPT,
-            postgresql_where=_SHARE_KEPT,
+            sqlite_where=_KEPT_LINK,
+            postgresql_where=_KEPT_LINK,
+        ),
+        # 모델을 거치지 않은 SQL이 해시 없이 링크를 넣어 위 인덱스를 우회하지 못하게 한다.
+        CheckConstraint(
+            "(normalized_url IS NULL AND normalized_url_hash IS NULL)"
+            " OR (normalized_url IS NOT NULL AND normalized_url_hash IS NOT NULL)",
+            name="normalized_url_hash_matches_url",
         ),
     )
 
