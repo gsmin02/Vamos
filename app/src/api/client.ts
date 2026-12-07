@@ -16,6 +16,10 @@ export type RequestOptions = {
   baseUrl?: string;
   /** 저장할 토큰처럼 응답에서 바로 사용하는 값과 HTTP 상태에 대한 검사. */
   validateBody?: (body: Record<string, unknown>, status: number) => boolean;
+  /** 호출자가 요청을 멈출 때 쓰는 신호. 멈추면 NETWORK_ERROR다. */
+  signal?: AbortSignal;
+  /** 응답을 기다릴 최대 시간(밀리초). 지나면 요청을 멈추고 NETWORK_ERROR다. 없으면 기기의 기본 제한을 따른다. */
+  timeoutMs?: number;
 };
 
 /** 바모스 서버에 요청하고 JSON 응답 본문을 돌려준다. 실패하면 ApiError를 던진다. */
@@ -42,15 +46,18 @@ async function exchange(
   path: string,
   options: RequestOptions,
 ): Promise<ReceivedResponse> {
+  // 본문을 만들지 못한 것은 앱의 오류라 NETWORK_ERROR로 바꾸지 않고 그대로 던진다.
+  const body =
+    options.form ?? (options.json === undefined ? undefined : JSON.stringify(options.json));
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) abort();
+  options.signal?.addEventListener('abort', abort);
+  const timer = options.timeoutMs === undefined ? undefined : setTimeout(abort, options.timeoutMs);
   try {
     const response = await fetch(
       (options.baseUrl ?? apiBaseUrl()) + path + queryString(options.query),
-      {
-        method,
-        headers: requestHeaders(options),
-        body:
-          options.form ?? (options.json === undefined ? undefined : JSON.stringify(options.json)),
-      },
+      { method, headers: requestHeaders(options), body, signal: controller.signal },
     );
     return {
       status: response.status,
@@ -60,6 +67,9 @@ async function exchange(
     };
   } catch {
     throw new ApiError('NETWORK_ERROR', '서버에 연결하지 못함', null);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
   }
 }
 
