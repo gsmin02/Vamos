@@ -15,6 +15,26 @@ from vamos.repositories.models import Choice, HardReason, Vote
 from vamos.services.candidate_service import VoteCounts, count_votes
 
 _MAX_SAVE_RETRIES = 3
+_MAX_MEMO_LENGTH = 100
+
+
+def _validate_vote(choice: Choice, hard_reason: HardReason | None, memo: str | None) -> str | None:
+    """의사에 맞는 사유와 메모인지 확인하고 저장할 메모를 돌려준다."""
+    if choice != Choice.HARD:
+        if hard_reason is not None:
+            raise APIError(ErrorCode.INVALID_INPUT, field="hard_reason")
+        if memo is not None:
+            raise APIError(ErrorCode.INVALID_INPUT, field="memo")
+        return None
+
+    if hard_reason is None:
+        raise APIError(ErrorCode.HARD_REASON_REQUIRED, field="hard_reason")
+    if memo is None:
+        return None
+    memo = memo.strip()
+    if "\x00" in memo or len(memo) > _MAX_MEMO_LENGTH:
+        raise APIError(ErrorCode.INVALID_INPUT, field="memo")
+    return memo or None
 
 
 def save_vote[Result](
@@ -28,6 +48,7 @@ def save_vote[Result](
     build_response: Callable[[Vote, VoteCounts], Result],
 ) -> Result:
     """후보를 잠그고 의사를 저장한 트랜잭션에서 응답을 조립한다."""
+    memo = _validate_vote(choice, hard_reason, memo)
     retries = 0
     while True:
         try:

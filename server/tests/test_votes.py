@@ -135,3 +135,67 @@ def test_vote_counts_ignore_former_member(
         "voted": 1,
         "not_voted": 1,
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "code", "field"),
+    [
+        ({"choice": "HARD"}, "HARD_REASON_REQUIRED", "hard_reason"),
+        ({"choice": "HARD", "hard_reason": None}, "HARD_REASON_REQUIRED", "hard_reason"),
+        ({}, "INVALID_INPUT", "choice"),
+        ({"choice": "UNKNOWN"}, "INVALID_INPUT", "choice"),
+        ({"choice": "HARD", "hard_reason": "UNKNOWN"}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "HARD", "hard_reason": "DIET", "memo": 10}, "INVALID_INPUT", "memo"),
+        ({"choice": "HARD", "hard_reason": "DIET", "memo": "가" * 101}, "INVALID_INPUT", "memo"),
+        ({"choice": "HARD", "hard_reason": "DIET", "memo": "가\x00나"}, "INVALID_INPUT", "memo"),
+        ({"choice": "WANT", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "NEUTRAL", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "WANT", "memo": "  "}, "INVALID_INPUT", "memo"),
+        ({"choice": "NEUTRAL", "memo": ""}, "INVALID_INPUT", "memo"),
+    ],
+)
+def test_vote_rejects_invalid_input(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    payload: dict[str, object],
+    code: str,
+    field: str,
+) -> None:
+    response = client.put(f"/v1/candidates/{candidate_id}/vote", json=payload, headers=auth_headers)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == code
+    assert response.json()["error"]["field"] == field
+    assert _vote_rows(db_session, candidate_id) == []
+
+
+@pytest.mark.parametrize(
+    ("choice", "reason", "memo", "stored_memo"),
+    [
+        ("HARD", "DIET", " " + "가" * 100 + "\t", "가" * 100),
+        ("HARD", "DIET", " \t\n", None),
+        ("HARD", "DIET", None, None),
+        ("WANT", None, None, None),
+        ("NEUTRAL", None, None, None),
+    ],
+)
+def test_vote_accepts_null_and_trims_hard_memo(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    choice: str,
+    reason: str | None,
+    memo: str | None,
+    stored_memo: str | None,
+) -> None:
+    response = client.put(
+        f"/v1/candidates/{candidate_id}/vote",
+        json={"choice": choice, "hard_reason": reason, "memo": memo},
+        headers=auth_headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["memo"] == stored_memo
+    [saved] = _vote_rows(db_session, candidate_id)
+    assert saved.memo == stored_memo
