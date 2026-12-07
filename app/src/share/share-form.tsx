@@ -30,6 +30,7 @@ import {
   type OutboxItem,
   type SendResult,
 } from './outbox';
+import { ScreenshotUpload } from './screenshot-upload';
 
 type Mode = 'link' | 'place';
 
@@ -126,7 +127,7 @@ function rejectionGuidance(item: OutboxItem): string {
   return errorGuidance(new ApiError(item.rejection ?? 'INVALID_INPUT', '', null));
 }
 
-/** S5 공유 받기: 여행방을 고르고 링크를 붙여넣거나 장소명을 입력해 저장한다(FR-002). */
+/** S5 공유 받기: 여행방을 고르고 링크를 붙여넣거나 장소명을 입력해 저장한다(FR-002). 스크린샷도 올릴 수 있다(FR-008). */
 export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const [tripsState, setTripsState] = useState<TripsState>(null);
   const [tripsAttempt, setTripsAttempt] = useState(0);
@@ -484,6 +485,10 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           onPress={() => changeDraft({ editing: undefined, input: '', sharedText: null })}
         />
       ) : null}
+      <ScreenshotUpload
+        tripId={tripId}
+        onEnterPlaceName={() => changeDraft({ mode: 'place', noLink: false })}
+      />
 
       {refreshError ? (
         <View>
