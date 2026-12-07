@@ -370,6 +370,27 @@ def test_concurrent_confirm_and_unconfirm_leave_a_consistent_candidate(
     assert status in {response.json()["status"] for response in responses}
 
 
+def test_confirm_locks_votes_and_unconfirm_unlocks_them(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    candidate: Candidate,
+) -> None:
+    """확정하면 의사 표시가 잠기고 확정 취소하면 풀린다(TC-15, api.md 8.2)."""
+    friend_headers, _ = _add_member(client, db_session, trip_id, "민준")
+    vote_url = f"/v1/candidates/{candidate.id}/vote"
+
+    assert _confirm(client, candidate.id, auth_headers).status_code == 200
+    locked = client.put(vote_url, json={"choice": "WANT"}, headers=friend_headers)
+    assert _error(locked) == (409, "CANDIDATE_LOCKED", None)
+
+    assert _unconfirm(client, candidate.id, auth_headers).status_code == 200
+    unlocked = client.put(vote_url, json={"choice": "WANT"}, headers=friend_headers)
+    assert unlocked.status_code == 200, unlocked.text
+    assert unlocked.json()["votes"]["want"] == 1
+
+
 # --- 확정 권한 ---
 
 
