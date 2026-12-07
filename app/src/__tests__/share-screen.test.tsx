@@ -549,6 +549,44 @@ describe('S5 공유 받기: 버린 공유 항목', () => {
     expect(await screen.findByText('버린 공유 항목이에요')).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
   });
+
+  it('목록을 다시 읽는 사이 새로 저장한 공유는 늦게 온 목록에 없어도 버린 것으로 바꾸지 않는다', async () => {
+    const list = Promise.withResolvers<Response>();
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(201, share()),
+        jsonResponse(
+          201,
+          share({ share_id: OTHER_SHARE_ID, source_url: null, shared_text: '새 장소' }),
+        ),
+      ],
+      [LIST_SHARES]: [list.promise],
+    });
+    await renderShareScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    await testRouter.back();
+
+    // 목록 응답이 늦는 사이 다른 공유를 저장한다.
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '새 장소');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findAllByText('저장했어요')).toHaveLength(2);
+
+    // 목록은 새 공유를 저장하기 전에 읽은 것이라 새 공유가 빠져 있다.
+    await act(() => list.resolve(jsonResponse(200, { shares: [share()] })));
+
+    await waitFor(() =>
+      screen
+        .getAllByRole('button', { name: '장소 확인하기' })
+        .forEach((button) => expect(button).toBeEnabled()),
+    );
+    expect(screen.queryByText('버린 공유 항목이에요')).toBeNull();
+    expect(screen.getAllByText('저장했어요')).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: '장소 확인하기' })).toHaveLength(2);
+  });
 });
 
 describe('S5 공유 받기: 이미 후보가 된 링크', () => {

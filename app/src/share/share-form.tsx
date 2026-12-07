@@ -142,6 +142,9 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const tripsToRefresh = useRef(new Set<string>());
   const refreshGeneration = useRef(0);
+  // 요청 ID마다 마지막으로 받은 저장 응답의 차례. 목록을 읽기 시작한 뒤 바뀐 카드를 가린다.
+  const savedVersions = useRef(new Map<string, number>());
+  const lastSavedVersion = useRef(0);
   const sync = useRef<ReturnType<typeof startOutboxSync> | null>(null);
   const awaiting = useRef<{ requestId: string; openPlace: boolean } | null>(null);
   // 저장한 입력. 다시 그리기 전에 같은 입력으로 또 누르면 새 요청 ID로 한 번 더 보관하지 않는다.
@@ -189,6 +192,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       const matches = sync.current !== null && pending?.requestId === requestId;
       if (matches && result.outcome !== 'kept') awaiting.current = null;
       if (result.outcome === 'saved') {
+        savedVersions.current.set(requestId, ++lastSavedVersion.current);
         setSavedByRequest((current) => ({ ...current, [requestId]: result.share }));
         if (
           matches &&
@@ -254,6 +258,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     const tripIds = [...tripsToRefresh.current];
     if (tripIds.length === 0) return;
     const generation = ++refreshGeneration.current;
+    // 목록을 읽기 시작할 때의 카드만 응답으로 고친다.
+    const versions = new Map(savedVersions.current);
     setRefreshError(null);
     Promise.all(tripIds.map((tripId) => listShares(tripId))).then(
       (responses) => {
@@ -264,15 +270,18 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         tripIds.forEach((tripId) => tripsToRefresh.current.delete(tripId));
         setStaleTrips(new Set(tripsToRefresh.current));
         // 목록은 버린 항목을 빼고 준다(api.md 7.11). 다시 읽은 여행방에 없는 항목은 버려진 것이다.
+        // 읽기 시작한 뒤 새로 저장했거나 더 새 저장 응답을 받은 카드는 이 목록보다 최신이라 그대로 둔다.
         const discarded = (saved: CreatedShare) =>
           tripIds.includes(saved.trip_id) && !shares.has(saved.share_id);
         setSavedByRequest((current) =>
           Object.fromEntries(
             Object.entries(current).map(([requestId, saved]) => [
               requestId,
-              discarded(saved)
-                ? { ...saved, status: 'DISCARDED' }
-                : { ...saved, ...shares.get(saved.share_id) },
+              versions.get(requestId) !== savedVersions.current.get(requestId)
+                ? saved
+                : discarded(saved)
+                  ? { ...saved, status: 'DISCARDED' }
+                  : { ...saved, ...shares.get(saved.share_id) },
             ]),
           ),
         );
