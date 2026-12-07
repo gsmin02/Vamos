@@ -7,6 +7,7 @@ import {
   waitFor,
 } from 'expo-router/testing-library';
 import { userEvent } from '@testing-library/react-native';
+import { Stack } from 'expo-router';
 import { Text } from 'react-native';
 import { createTrip, getTrip, listRegions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
@@ -95,6 +96,79 @@ describe('여행방 만들기', () => {
     expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
+  });
+
+  it('생성 중 다른 화면이 위에 열려도 늦은 응답이 화면을 바꾸지 않고 돌아오면 다시 만들 수 있다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+
+    await act(() => response.resolve(created));
+
+    expect(screen).toHavePathname('/other');
+    expect([...items.values()]).toHaveLength(1);
+    await testRouter.back('/trips/new');
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
+    expect(screen.getByLabelText('여행방 이름')).toBeEnabled();
+    expect(screen.getByText(/이전에 요청한 여행방을 만들었어요/)).toBeOnTheScreen();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(createTrip).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`));
+  });
+
+  it('생성 중 다른 화면에 갔다가 응답 전에 돌아오면 이전 요청의 응답으로 이동하지 않는다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+    await testRouter.back('/trips/new');
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
+
+    await act(() => response.resolve(created));
+
+    expect(screen).toHavePathname('/trips/new');
+    expect(screen.getByText(/이전에 요청한 여행방을 만들었어요/)).toBeOnTheScreen();
+    expect([...items.values()]).toHaveLength(1);
+  });
+
+  it('생성 중 다른 화면에 간 사이 실패한 요청은 돌아온 화면에 오류를 남기지 않는다', async () => {
+    const response = Promise.withResolvers<CreateTripResponse>();
+    jest.mocked(createTrip).mockReturnValueOnce(response.promise);
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>여행방 목록</Text>,
+      other: () => <Text>다른 화면</Text>,
+      'trips/new': NewTripScreen,
+    });
+    await testRouter.push('/trips/new');
+    await fillRequiredFields();
+    await userEvent.press(screen.getByRole('button', { name: '만들기' }));
+    await testRouter.push('/other');
+
+    await act(() => response.reject(new ApiError('INTERNAL_ERROR', 'failed', 500)));
+    await testRouter.back('/trips/new');
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: '만들기' })).toBeEnabled();
   });
 
   it('서버가 지우는 공백을 제외하면 한 글자인 닉네임은 거절한다', async () => {

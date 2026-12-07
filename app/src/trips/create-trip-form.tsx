@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Button,
@@ -30,7 +31,8 @@ type RegionSelection = Region | 'custom' | null;
 export function CreateTripForm({
   onCreated,
 }: {
-  onCreated: (response: CreateTripResponse) => void | Promise<void>;
+  /** 만든 여행방을 받는다. isCurrent()가 false면 요청한 뒤 화면을 떠났던 것이므로 화면을 바꾸지 않는다. */
+  onCreated: (response: CreateTripResponse, isCurrent: () => boolean) => void | Promise<void>;
 }) {
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
@@ -43,7 +45,22 @@ export function CreateTripForm({
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<TripFieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const submitLock = useRef(false);
+  /** 화면을 떠날 때마다 1씩 올린다. 요청을 보낼 때의 값과 다르면 그 요청의 응답으로 화면을 바꾸지 않는다. */
+  const leaveCount = useRef(0);
+
+  // 화면을 떠나면(다른 화면이 위에 열림, 뒤로 가기) 진행 중인 요청의 잠금을 풀어 돌아왔을 때 폼을 쓸 수 있게 한다.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        leaveCount.current += 1;
+        submitLock.current = false;
+        setSubmitting(false);
+      },
+      [],
+    ),
+  );
 
   useEffect(() => {
     let active = true;
@@ -73,14 +90,22 @@ export function CreateTripForm({
     const errors = validateTrip(input);
     setFieldErrors(errors);
     setError(null);
+    setNotice(null);
     if (Object.keys(errors).length > 0) return;
 
     submitLock.current = true;
     setSubmitting(true);
+    const sentAt = leaveCount.current;
+    const isCurrent = () => sentAt === leaveCount.current;
     try {
       const result = await createTrip(input);
-      await onCreated(result);
+      await onCreated(result, isCurrent);
+      if (!isCurrent()) {
+        // 떠난 사이 만들어진 여행방이다. 같은 여행방을 또 만들지 않도록 알린다.
+        setNotice('이전에 요청한 여행방을 만들었어요. 여행방 목록에서 확인할 수 있어요.');
+      }
     } catch (error) {
+      if (!isCurrent()) return;
       const field =
         error instanceof ApiError && error.status === 422 ? tripFieldFromApi(error.field) : null;
       if (field) {
@@ -185,6 +210,11 @@ export function CreateTripForm({
       {error ? (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
+        </Text>
+      ) : null}
+      {notice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.label}>
+          {notice}
         </Text>
       ) : null}
       <Button title={submitting ? '만드는 중' : '만들기'} onPress={submit} disabled={submitting} />
