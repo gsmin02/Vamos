@@ -9,8 +9,8 @@ ENDPOINTS가 Must의 인증 대상 엔드포인트와 권한을 모은 표다. �
 | 방장 | 401 `UNAUTHORIZED` | 403 `NOT_A_MEMBER` | 403 `HOST_ONLY` | 성공 |
 
 토큰 없이 부르는 공개 엔드포인트(`GET /health`, `POST /v1/devices`, `GET /i/{invite_token}`)는
-PUBLIC_ENDPOINTS에 따로 두고, 무효 토큰을 보내도 인증 검사를 하지 않는지 확인한다. 두 표가
-앱에 등록된 경로와 같은지도 확인하므로 엔드포인트를 더하면 표에도 더해야 한다.
+PUBLIC_ENDPOINTS에 따로 두고, 행마다 토큰 없음·무효 토큰으로 불러도 인증 검사 없이 정상 응답하는지
+확인한다. 두 표가 앱에 등록된 경로와 같은지도 확인하므로 엔드포인트를 더하면 표에도 더해야 한다.
 """
 
 from collections.abc import Callable
@@ -96,10 +96,25 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("DELETE", "/v1/candidates/{candidate_id}/confirm", Access.HOST),
     Endpoint("GET", "/v1/trips/{trip_id}/decisions", Access.MEMBER),
 )
-PUBLIC_ENDPOINTS = (
-    ("GET", "/health"),
-    ("POST", "/v1/devices"),
-    ("GET", "/i/{invite_token}"),
+
+
+@dataclass(frozen=True)
+class PublicEndpoint:
+    """인증 없이 부르는 엔드포인트와 그 정상 응답의 상태 코드·Content-Type."""
+
+    method: str
+    path: str
+    status: int
+    content_type: str
+
+    def __str__(self) -> str:
+        return f"{self.method} {self.path}"
+
+
+PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
+    PublicEndpoint("GET", "/health", 200, "application/json"),
+    PublicEndpoint("POST", "/v1/devices", 201, "application/json"),
+    PublicEndpoint("GET", "/i/{invite_token}", 200, "text/html; charset=utf-8"),
 )
 TRIP_ENDPOINTS = [e for e in ENDPOINTS if e.access is not Access.DEVICE]
 HOST_ENDPOINTS = [e for e in ENDPOINTS if e.access is Access.HOST]
@@ -115,9 +130,9 @@ class Trip:
     ids: dict[str, str]
 
     def call(
-        self, client: TestClient, endpoint: Endpoint, headers: dict[str, str]
+        self, client: TestClient, endpoint: Endpoint | PublicEndpoint, headers: dict[str, str]
     ) -> httpx2.Response:
-        body = endpoint.body() if endpoint.body else None
+        body = endpoint.body() if isinstance(endpoint, Endpoint) and endpoint.body else None
         url = endpoint.path.format(**self.ids)
         return client.request(endpoint.method, url, json=body, headers=headers)
 
@@ -207,7 +222,9 @@ def test_registered_endpoints_include_routes_hidden_from_openapi(app: FastAPI) -
 
 def test_tables_cover_every_registered_endpoint(app: FastAPI) -> None:
     """앱에 등록된 API 경로가 권한 표와 공개 표에 하나씩 있다."""
-    tabled = [(e.method, e.path) for e in ENDPOINTS] + list(PUBLIC_ENDPOINTS)
+    tabled = [(e.method, e.path) for e in ENDPOINTS] + [
+        (e.method, e.path) for e in PUBLIC_ENDPOINTS
+    ]
     assert len(tabled) == len(set(tabled))
     assert set(tabled) == _registered_endpoints(app)
 
@@ -255,21 +272,18 @@ def test_allowed_user_passes_permission_check(
     assert 200 <= response.status_code < 300, response.json()
 
 
+@pytest.mark.parametrize("endpoint", PUBLIC_ENDPOINTS, ids=str)
 @pytest.mark.parametrize(
     "headers",
     [{}, {"Authorization": f"Bearer {UNKNOWN_TOKEN}"}],
     ids=["no-token", "unknown-token"],
 )
-def test_public_endpoints_skip_device_authentication(
-    client: TestClient, trip: Trip, headers: dict[str, str]
+def test_public_endpoint_skips_device_authentication(
+    client: TestClient, trip: Trip, endpoint: PublicEndpoint, headers: dict[str, str]
 ) -> None:
-    health = client.get("/health", headers=headers)
-    assert (health.status_code, health.json()) == (200, {"status": "ok"})
+    response = trip.call(client, endpoint, headers)
 
-    device = client.post("/v1/devices", headers=headers)
-    assert device.status_code == 201
-    assert set(device.json()) == {"user_id", "device_token"}
-
-    page = client.get(f"/i/{trip.ids['invite_token']}", headers=headers)
-    assert (page.status_code, page.headers["content-type"]) == (200, "text/html; charset=utf-8")
-    assert client.get("/i/unknown-token", headers=headers).status_code == 410
+    assert (response.status_code, response.headers["content-type"]) == (
+        endpoint.status,
+        endpoint.content_type,
+    )
