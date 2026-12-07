@@ -1,4 +1,4 @@
-// 스크린샷 고르기와 사전 검사(api.md 7.23). 최종 검사는 서버가 하고, 앱은 알 수 있는 형식·용량만 먼저 거른다(D48).
+// 스크린샷 고르기와 사전 검사(api.md 7.23). 최종 검사는 서버가 하고, 앱은 알 수 있는 형식·용량만 먼저 거른다(D49).
 
 import { File } from 'expo-file-system';
 import { launchImageLibraryAsync } from 'expo-image-picker';
@@ -8,7 +8,7 @@ import { ApiError } from '@/api/errors';
 import type { ScreenshotImage } from '@/api/types';
 
 export const SCREENSHOT_TYPES: readonly string[] = ['image/jpeg', 'image/png'];
-/** 10MB. 바이트 단위는 1MB = 1024 × 1024다(D48). */
+/** 10MB. 바이트 단위는 1MB = 1024 × 1024다(D49). */
 export const SCREENSHOT_MAX_BYTES = 10 * 1024 * 1024;
 
 export const INVALID_IMAGE_GUIDANCE = errorGuidance(new ApiError('INVALID_IMAGE', '', 422));

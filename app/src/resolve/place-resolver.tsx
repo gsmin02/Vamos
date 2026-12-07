@@ -23,7 +23,7 @@ import { checkQuery } from './text';
 
 const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.';
 const AI_FAILED_GUIDANCE = errorGuidance(new ApiError('AI_NO_RESULT', '', 422));
-// 서버의 AI 재해석 예산 8초(NFR-001)에 왕복 여유를 더한 시간. 넘으면 응답을 기다리지 않고 직접 검색을 안내한다(D47).
+// 서버의 AI 재해석 예산 8초(NFR-001)에 왕복 여유를 더한 시간. 넘으면 응답을 기다리지 않고 직접 검색을 안내한다(D48).
 export const AI_WAIT_MS = 10_000;
 
 // 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
