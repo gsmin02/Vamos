@@ -757,6 +757,20 @@ def test_invite_page_escapes_token(
             "https://vamos.example.com/v1/invites/***/join",
         ),
         ("ws://127.0.0.1:8000/i/q3ZkP0?source=kakao 403", "ws://127.0.0.1:8000/i/*** 403"),
+        # 인코딩된 공백·#·따옴표는 원문의 공백·따옴표로 나눈 조각 안에서 디코딩한다.
+        (
+            "ws://127.0.0.1:8000/i/secret?next=a%20b&token=leak 403",
+            "ws://127.0.0.1:8000/i/*** 403",
+        ),
+        ('"GET /i/abc%23secret HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        ('"GET /i/abc%20secret HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        ('path="/i/q3ZkP0?from=kakao"', 'path="/i/***"'),
+        # 한 문자열에 든 초대 경로는 모두 가린다.
+        (
+            '"GET /x/i/tokA/v1/invites/tokB/join HTTP/1.1"',
+            '"GET /x/i/***/v1/invites/***/join HTTP/1.1"',
+        ),
+        ("from /i/tokA?x=1 to /i/tokB?y=2", "from /i/*** to /i/***"),
     ],
 )
 def test_mask_invite_tokens(path: str, logged: str) -> None:
@@ -778,6 +792,39 @@ def test_invite_token_filter_masks_log_arguments(args: Any) -> None:
 
     values = record.args.values() if isinstance(record.args, dict) else record.args
     assert list(values or ()) == ["/i/***"]
+
+
+@pytest.mark.parametrize(
+    ("msg", "args", "message"),
+    [
+        pytest.param("GET /i/%s HTTP/1.1", ("q3ZkP0",), "GET /i/*** HTTP/1.1", id="token-arg"),
+        pytest.param(
+            "거부: ws://h/i/q3ZkP0?n=a%%20b at %s",
+            ("now",),
+            "거부: ws://h/i/*** at now",
+            id="escape",
+        ),
+        pytest.param("100% 완료 /i/q3ZkP0?n=a%20b", None, "100% 완료 /i/***", id="no-args"),
+    ],
+)
+def test_invite_token_filter_keeps_message_format(msg: str, args: Any, message: str) -> None:
+    """메시지 템플릿에 초대 경로가 있어도 `%` 지시자와 본문을 망가뜨리지 않고 가린다."""
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, msg, args, None)
+
+    assert InviteTokenFilter().filter(record)
+
+    assert record.getMessage() == message
+
+
+def test_invite_token_filter_leaves_broken_template_to_handler() -> None:
+    """인자와 맞지 않는 템플릿이어도 로그를 남긴 쪽에서 예외가 나지 않고, 템플릿의 토큰은 가린다."""
+    record = logging.LogRecord(
+        "uvicorn.error", logging.INFO, __file__, 1, "GET /i/q3ZkP0 %d", ("x",), None
+    )
+
+    assert InviteTokenFilter().filter(record)
+
+    assert record.msg == "GET /i/*** %d"
 
 
 @pytest.fixture
