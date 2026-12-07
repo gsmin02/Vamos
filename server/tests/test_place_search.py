@@ -137,6 +137,16 @@ def test_kakao_request_log_omits_private_values(
     assert key not in log
 
 
+def test_kakao_request_log_omits_query_from_string_url(caplog: pytest.LogCaptureFixture) -> None:
+    logger = logging.getLogger("httpx2")
+    endpoint = "https://dapi.kakao.com/v2/local/search/keyword.json"
+    with httpx2.Client() as client, caplog.at_level(logging.INFO, logger="httpx2"):
+        KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        logger.info("HTTP Request: %s %s", "GET", f"{endpoint}?query=private")
+    assert f"GET {endpoint}" in caplog.text
+    assert "query=private" not in caplog.text
+
+
 def test_kakao_queries_rect_and_keeps_at_most_five_results() -> None:
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "GET"

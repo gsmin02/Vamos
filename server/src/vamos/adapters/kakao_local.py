@@ -16,7 +16,9 @@ def _strip_keyword_query(record: logging.LogRecord) -> bool:
     args = record.args
     if isinstance(args, tuple) and len(args) >= 2:
         url = args[1]
-        if isinstance(url, httpx2.URL) and str(url.copy_with(query=None)) == _KEYWORD_URL:
+        if (isinstance(url, httpx2.URL) and str(url.copy_with(query=None)) == _KEYWORD_URL) or (
+            isinstance(url, str) and url.startswith(f"{_KEYWORD_URL}?")
+        ):
             record.args = (args[0], _KEYWORD_URL, *args[2:])
     return True
 

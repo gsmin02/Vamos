@@ -166,8 +166,8 @@ class SafeLinkFetcher:
         future.add_done_callback(lambda _: _FETCH_SLOTS.release())
         try:
             return future.result(timeout=_remaining(deadline))
-        except TimeoutError as exc:
-            raise LinkFetchError(FetchFailure.TIMEOUT) from exc
+        except TimeoutError:
+            raise LinkFetchError(FetchFailure.TIMEOUT) from None
 
     def _fetch(self, url: str, deadline: float) -> LinkMetadata:
         target = _allowed_url(url)
@@ -204,10 +204,10 @@ class SafeLinkFetcher:
                 if not _is_html(content_type):
                     raise LinkFetchError(FetchFailure.UNSUPPORTED)
                 return _Page(_read_body(response), content_type)
-        except httpcore2.TimeoutException as exc:
-            raise LinkFetchError(FetchFailure.TIMEOUT) from exc
-        except (httpcore2.NetworkError, httpcore2.ProtocolError) as exc:
-            raise LinkFetchError(FetchFailure.NETWORK) from exc
+        except httpcore2.TimeoutException:
+            raise LinkFetchError(FetchFailure.TIMEOUT) from None
+        except (httpcore2.NetworkError, httpcore2.ProtocolError):
+            raise LinkFetchError(FetchFailure.NETWORK) from None
 
     def _public_address(self, url: httpx2.URL) -> str:
         """연결할 IP 주소다. 링크에 쓴 IP나 DNS 해석 결과 중 하나라도 공인 주소가 아니면
@@ -223,8 +223,8 @@ class SafeLinkFetcher:
     def _resolve(self, host: str, port: int) -> list[IPv4Address | IPv6Address]:
         try:
             addresses = [ip_address(address) for address in self._resolver(host, port)]
-        except (OSError, ValueError) as exc:
-            raise LinkFetchError(FetchFailure.NETWORK) from exc
+        except (OSError, ValueError):
+            raise LinkFetchError(FetchFailure.NETWORK) from None
         if not addresses:
             raise LinkFetchError(FetchFailure.NETWORK)
         return addresses
@@ -299,7 +299,11 @@ def _read_body(response: httpcore2.Response) -> bytes:
     ):
         raise LinkFetchError(FetchFailure.UNSUPPORTED)
     content_length = _header(response.headers, b"content-length")
-    if content_length is not None and int(content_length) > _MAX_BODY_BYTES:
+    try:
+        declared_size = int(content_length) if content_length is not None else 0
+    except ValueError:
+        raise LinkFetchError(FetchFailure.NETWORK) from None
+    if declared_size > _MAX_BODY_BYTES:
         raise LinkFetchError(FetchFailure.RESPONSE_TOO_LARGE)
     body = bytearray()
     for chunk in response.iter_stream():
@@ -313,8 +317,8 @@ def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
     """호스트가 있는 http/https 주소만 받는다. 그 밖에는 BLOCKED다."""
     try:
         parsed = httpx2.URL(url)
-    except httpx2.InvalidURL as exc:
-        raise LinkFetchError(FetchFailure.BLOCKED) from exc
+    except httpx2.InvalidURL:
+        raise LinkFetchError(FetchFailure.BLOCKED) from None
     if (
         parsed.scheme not in _ALLOWED_SCHEMES
         or not parsed.raw_host
@@ -329,8 +333,8 @@ def _redirect_target(url: httpx2.URL, location: str) -> httpx2.URL:
     """리다이렉트할 주소다. 상대 주소는 지금 주소를 기준으로 푼다."""
     try:
         target = url.join(location)
-    except httpx2.InvalidURL as exc:
-        raise LinkFetchError(FetchFailure.BLOCKED) from exc
+    except httpx2.InvalidURL:
+        raise LinkFetchError(FetchFailure.BLOCKED) from None
     return _allowed_url(target)
 
 
@@ -520,7 +524,7 @@ def _storable_title(title: str) -> str:
     NUL과 짝 없는 서로게이트를 U+FFFD로 바꾸고 200자까지 자른다. HTML 파서도 제목과 속성 값의
     NUL을 U+FFFD로 바꾼다.
     """
-    return _UNSTORABLE_CHARACTERS.sub("�", title)[:MAX_TITLE_LENGTH]
+    return _UNSTORABLE_CHARACTERS.sub("�", title)[:MAX_TITLE_LENGTH].rstrip()
 
 
 class _MetaParser(HTMLParser):

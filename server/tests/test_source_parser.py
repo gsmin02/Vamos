@@ -491,6 +491,17 @@ def test_validate_url_rejects_non_http_link(url: str) -> None:
         validate_url(url)
 
 
+@pytest.mark.parametrize("url", ["https://example.com:0/", "https://[::::]/"])
+def test_rejects_invalid_port_or_ipv6_literal(url: str) -> None:
+    with pytest.raises(InvalidUrlError):
+        validate_url(url)
+
+
+@pytest.mark.parametrize("host", ["example.com", "[2001:db8::1]"])
+def test_removes_empty_port_delimiter(host: str) -> None:
+    assert normalize_url(validate_url(f"https://{host}:/p/1")) == f"https://{host}/p/1"
+
+
 @pytest.mark.parametrize(
     "filler",
     [pytest.param("a", id="ascii"), pytest.param("가", id="hangul-code-points")],
