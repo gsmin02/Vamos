@@ -20,7 +20,14 @@ export function ExpiredInvite() {
       <Text accessibilityRole="alert" style={styles.title}>
         {INVITE_EXPIRED_GUIDANCE}
       </Text>
-      <Button onPress={() => router.replace('/')} title="처음 화면으로" />
+      <Button
+        onPress={() => {
+          // 다른 화면 위에 딥링크로 열렸으면 쌓인 화면을 정리해 처음 화면이 겹치지 않게 한다.
+          if (router.canDismiss()) router.dismissAll();
+          router.replace('/');
+        }}
+        title="처음 화면으로"
+      />
     </View>
   );
 }

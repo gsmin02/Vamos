@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
@@ -187,6 +187,22 @@ describe('초대 딥링크', () => {
       expect(screen).toHavePathname('/');
     },
   );
+
+  it('다른 화면 위에 열린 만료 초대에서 처음 화면으로 가면 쌓인 화면을 정리한다', async () => {
+    await renderRouter({
+      _layout: () => <Stack />,
+      ...routes,
+      other: () => <Text>다른 화면</Text>,
+    });
+    await act(async () => router.push('/other'));
+    await sendDeepLink('vamos://join/a%252Fb');
+    expect(screen.getByRole('alert')).toHaveTextContent(/^만료된 초대예요/);
+
+    await fireEvent.press(screen.getByRole('button', { name: '처음 화면으로' }));
+
+    expect(screen).toHavePathname('/');
+    expect(router.canGoBack()).toBe(false);
+  });
 
   it('앱이 꺼진 상태에서 받은 초기 딥링크가 닉네임 입력 화면을 연다', async () => {
     os.initialUrl = `vamos://join/${TOKEN}`;
