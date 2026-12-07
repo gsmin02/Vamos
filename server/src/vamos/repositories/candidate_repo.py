@@ -104,3 +104,18 @@ def list_member_votes(
         .where(Vote.candidate_id.in_(candidate_ids))
     )
     return db.scalars(statement).all()
+
+
+def list_sources(db: Session, candidate_id: UUID) -> list[tuple[SharedItem, str]]:
+    """후보로 확정된 공유 항목과 공유한 사람의 닉네임. 등록순이다."""
+    statement = (
+        select(SharedItem, TripMember.nickname)
+        .join(
+            TripMember,
+            (TripMember.trip_id == SharedItem.trip_id)
+            & (TripMember.user_id == SharedItem.shared_by),
+        )
+        .where(SharedItem.candidate_id == candidate_id, SharedItem.status == ShareStatus.CONFIRMED)
+        .order_by(SharedItem.created_at, SharedItem.id)
+    )
+    return [(share, nickname) for share, nickname in db.execute(statement)]

@@ -346,6 +346,15 @@ class CandidateView:
     hard_reasons: list[tuple[HardReason, int]]
 
 
+@dataclass(frozen=True)
+class CandidateDetailView:
+    """후보 상세(CandidateDetail, api.md 6.14)에 필요한 값."""
+
+    summary: CandidateView
+    sources: list[tuple[SharedItem, str]]  # (공유 항목, 공유한 사람의 닉네임), 등록순
+    hard_memos: list[tuple[HardReason, str]]  # (사유, 메모), 작성자 없음(D16)
+
+
 def count_votes(votes: Iterable[Vote], member_count: int) -> VoteCounts:
     """멤버의 의사를 센다. votes에는 지금 여행방 멤버의 의사만 넘긴다."""
     choices = Counter(vote.choice for vote in votes)
@@ -367,6 +376,23 @@ def count_hard_reasons(votes: Iterable[Vote]) -> list[tuple[HardReason, int]]:
         if vote.choice == Choice.HARD and vote.hard_reason is not None
     )
     return sorted(reasons.items(), key=lambda item: (-item[1], _HARD_REASON_ORDER[item[0]]))
+
+
+def list_hard_memos(votes: Iterable[Vote]) -> list[tuple[HardReason, str]]:
+    """비어 있지 않은 '어려워요' 메모를 작성자 없이 돌려준다(D16).
+
+    사유 정의 순, 같은 사유 안에서는 메모 글자 순이다. 작성자를 짐작할 수 있는 작성 순서는
+    쓰지 않는다.
+    """
+    memos = [
+        (vote.hard_reason, vote.memo.strip())
+        for vote in votes
+        if vote.choice == Choice.HARD
+        and vote.hard_reason is not None
+        and vote.memo is not None
+        and vote.memo.strip()
+    ]
+    return sorted(memos, key=lambda item: (_HARD_REASON_ORDER[item[0]], item[1]))
 
 
 def summarize_candidates(
@@ -418,6 +444,15 @@ def sort_candidates(views: Iterable[CandidateView], sort: CandidateSort) -> list
     return sorted(views, key=lambda view: (-view.votes.want, -view.votes.neutral, *created(view)))
 
 
+def get_candidate_for_member(db: Session, candidate_id: UUID, user_id: UUID) -> Candidate:
+    """후보가 없으면 404, 후보의 여행방 멤버가 아니면 403이다."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, candidate.trip_id, user_id)
+    return candidate
+
+
 def list_candidates(
     db: Session, trip_id: UUID, user_id: UUID, *, category: str | None, sort: CandidateSort
 ) -> list[CandidateView]:
@@ -433,3 +468,16 @@ def list_candidates(
     if category is not None:
         candidates = [candidate for candidate in candidates if category in candidate.categories]
     return sort_candidates(summarize_candidates(db, trip_id, user_id, candidates), sort)
+
+
+def get_candidate_detail(db: Session, candidate_id: UUID, user_id: UUID) -> CandidateDetailView:
+    """후보 상세(api.md 7.17). 출처는 등록순이다."""
+    candidate = get_candidate_for_member(db, candidate_id, user_id)
+    trip_id = candidate.trip_id
+    [summary] = summarize_candidates(db, trip_id, user_id, [candidate])
+    votes = candidate_repo.list_member_votes(db, trip_id, [candidate_id])
+    return CandidateDetailView(
+        summary=summary,
+        sources=candidate_repo.list_sources(db, candidate_id),
+        hard_memos=list_hard_memos(votes),
+    )

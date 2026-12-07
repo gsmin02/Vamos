@@ -464,3 +464,105 @@ def test_list_error_precedence(
     assert _error(_list(client, trip_id, stranger, sort="x"))[1] == "INVALID_INPUT"
     assert _error(_list(client, missing, auth_headers)) == (404, "NOT_FOUND", None)
     assert _error(_list(client, trip_id, stranger)) == (403, "NOT_A_MEMBER", None)
+
+
+# --- 후보 상세 ---
+
+
+def _detail(client: TestClient, candidate_id: object, headers: dict[str, str]) -> httpx2.Response:
+    return client.get(f"/v1/candidates/{candidate_id}", headers=headers)
+
+
+def test_detail_returns_summary_with_sources_and_hard_votes(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    friends = [_add_member(client, db_session, trip_id, f"멤버{number}")[1] for number in range(6)]
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스횟집", reason="회")
+    later = _add_source(
+        db_session, candidate, friends[0], created_at=T0 + timedelta(hours=1), url="https://a.kr/1"
+    )
+    tie_high = _add_source(db_session, candidate, host_id, share_id=UUID(int=2))
+    tie_low = _add_source(
+        db_session, candidate, friends[1], share_id=UUID(int=1), url="https://b.kr"
+    )
+    _add_source(db_session, candidate, host_id, status=ShareStatus.DISCARDED)
+    _vote(db_session, candidate, host_id, Choice.WANT)
+    _vote(db_session, candidate, friends[0], Choice.HARD, HardReason.SCHEDULE, "  ")
+    _vote(db_session, candidate, friends[1], Choice.HARD, HardReason.DIET, "회는 못 먹어요")
+    _vote(db_session, candidate, friends[2], Choice.HARD, HardReason.SCHEDULE, "주말만 돼요")
+    _vote(db_session, candidate, friends[3], Choice.HARD, HardReason.BUDGET)
+    _vote(db_session, candidate, friends[4], Choice.HARD, HardReason.DIET, "날것은 어려워요")
+    _vote(db_session, candidate, _outsider(db_session), Choice.HARD, HardReason.OTHER, "남의 메모")
+
+    response = _detail(client, candidate.id, auth_headers)
+
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["candidate_id"] == str(candidate.id)
+    assert detail["reason"] == "회"
+    assert detail["source_count"] == 3
+    assert detail["votes"] == {"want": 1, "neutral": 0, "hard": 5, "voted": 6, "not_voted": 1}
+    assert detail["my_vote"]["choice"] == "WANT"
+    assert [source["share_id"] for source in detail["sources"]] == [
+        str(tie_low.id),
+        str(tie_high.id),
+        str(later.id),
+    ]
+    assert detail["sources"][2] == {
+        "share_id": str(later.id),
+        "source_type": "INSTAGRAM",
+        "source_url": "https://a.kr/1",
+        "meta_title": "제목",
+        "shared_by": {"user_id": str(friends[0]), "nickname": "멤버0"},
+        "created_at": "2026-12-01T11:00:00Z",
+    }
+    # 인원이 많은 순, 같으면 HardReason 정의 순(BUDGET, DIET, DISTANCE, SCHEDULE, …)이다.
+    assert detail["hard_reasons"] == [
+        {"reason": "DIET", "count": 2},
+        {"reason": "SCHEDULE", "count": 2},
+        {"reason": "BUDGET", "count": 1},
+    ]
+    # 빈 메모와 멤버가 아닌 사용자의 메모는 빠지고, 작성자는 싣지 않는다(D16).
+    assert detail["hard_memos"] == [
+        {"reason": "DIET", "memo": "날것은 어려워요"},
+        {"reason": "DIET", "memo": "회는 못 먹어요"},
+        {"reason": "SCHEDULE", "memo": "주말만 돼요"},
+    ]
+    for voter in friends[2:5]:
+        assert str(voter) not in response.text
+    assert "멤버2" not in response.text
+
+
+def test_detail_has_summary_fields(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스커피")
+
+    summary = _list(client, trip_id, auth_headers).json()["candidates"][0]
+    detail = _detail(client, candidate.id, auth_headers).json()
+
+    assert detail == {**summary, "sources": [], "hard_reasons": [], "hard_memos": []}
+
+
+def test_detail_error_precedence(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """401 → 404(후보 없음) → 403(비멤버) 순이다."""
+    candidate = _add_candidate(db_session, trip_id, host_id, name="바모스커피")
+    stranger, _ = _register_device(client)
+
+    assert _error(client.get(f"/v1/candidates/{uuid4()}")) == (401, "UNAUTHORIZED", None)
+    assert _error(_detail(client, uuid4(), stranger)) == (404, "NOT_FOUND", None)
+    assert _error(_detail(client, candidate.id, stranger)) == (403, "NOT_A_MEMBER", None)
