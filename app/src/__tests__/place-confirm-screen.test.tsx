@@ -6,6 +6,7 @@ import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import type { ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 import PlaceConfirmScreen from '@/app/shares/[shareId]';
+import { AI_WAIT_MS } from '@/resolve/place-resolver';
 
 jest.mock('@/api/endpoints', () => ({
   confirmShare: jest.fn(),
@@ -627,5 +628,274 @@ describe('S6 장소 확인: 실패 안내와 화면 전환', () => {
     expect(screen).toHavePathname('/shares/share-2');
     expect(await screen.findByText('○○커피 1점')).toBeOnTheScreen();
     expect(screen.queryByText('○○커피 9점')).toBeNull();
+  });
+});
+
+describe('S6 장소 확인: AI로 다시 찾기 (FR-007, D25)', () => {
+  const AI_FAILED = 'AI도 찾지 못했어요. 직접 검색해 주세요.';
+
+  it('AI로 다시 찾는 동안 진행을 표시하고 버튼을 잠근 뒤, 찾으면 결과를 바꾼다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(resolveShare).toHaveBeenLastCalledWith('share-1', 'ai');
+    expect(screen.getByLabelText('AI로 다시 찾는 중')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'AI로 다시 찾기' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
+    await fireEvent.press(screen.getByRole('button', { name: 'AI로 다시 찾기' }));
+    expect(resolveShare).toHaveBeenCalledTimes(2);
+
+    await act(() =>
+      response.resolve(
+        resolved({
+          query: '△△베이커리 광안점',
+          clues: [{ name: '△△베이커리', branch: '광안점', region: null }],
+          suggestions: [suggestion('7', { name: '△△베이커리 광안점' })],
+        }),
+      ),
+    );
+
+    expect(await screen.findByRole('radio', { name: '△△베이커리 광안점' })).toBeOnTheScreen();
+    expect(screen.queryByText('○○커피 1점')).toBeNull();
+    expect(screen.getByText('단서: △△베이커리 · 광안점')).toBeOnTheScreen();
+    expect(screen.getByLabelText('검색어')).toHaveDisplayValue('△△베이커리 광안점');
+    expect(screen.queryByLabelText('AI로 다시 찾는 중')).toBeNull();
+    expect(screen.getByRole('button', { name: 'AI로 다시 찾기' })).toBeEnabled();
+  });
+
+  it('AI_NO_RESULT면 보던 결과와 고른 장소를 그대로 두고 직접 검색을 안내한다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockRejectedValueOnce(new ApiError('AI_NO_RESULT', '', 422));
+    jest.mocked(searchShare).mockResolvedValueOnce(resolved({ suggestions: [suggestion('9')] }));
+    await openPlaceConfirm();
+    await choosePlace('○○커피 2점');
+    await fireEvent.press(screen.getByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(AI_FAILED);
+    expect(screen.getByText('인스타그램 링크에서 찾았어요')).toBeOnTheScreen();
+    expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.getByRole('radio', { name: '○○커피 2점' })).toBeChecked();
+    expect(screen.getByRole('button', { name: '이 장소로 저장' })).toBeEnabled();
+    const input = screen.getByLabelText('검색어');
+    expect(input).toHaveDisplayValue('○○커피 해운대점');
+
+    await fireEvent.changeText(input, '○○커피 센텀점');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+    expect(searchShare).toHaveBeenCalledWith('share-1', { query: '○○커피 센텀점' });
+    expect(await screen.findByRole('radio', { name: '○○커피 9점' })).toBeOnTheScreen();
+    expect(screen.queryByText(AI_FAILED)).toBeNull();
+  });
+
+  it('결과가 없던 항목도 AI가 못 찾으면 그대로 두고 직접 검색을 안내한다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(
+        resolved({
+          status: 'NEEDS_INPUT',
+          query: null,
+          clues: [],
+          suggestions: [],
+          fail_reason: 'NO_CLUE',
+        }),
+      )
+      .mockRejectedValueOnce(new ApiError('AI_NO_RESULT', '', 422));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(AI_FAILED);
+    expect(screen.getByText('장소를 찾지 못했어요')).toBeOnTheScreen();
+    expect(screen.getByText('장소 단서를 찾지 못했어요.')).toBeOnTheScreen();
+    expect(screen.getByLabelText('검색어')).toHaveDisplayValue('');
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+  });
+
+  it.each([
+    ['서버에 닿지 못함', new ApiError('NETWORK_ERROR', 'offline', null)],
+    ['외부 장애', new ApiError('EXTERNAL_UNAVAILABLE', '', 503)],
+    ['서버 오류', new ApiError('INTERNAL_ERROR', '', 500)],
+    ['계약 밖 응답', new ApiError('UNEXPECTED_RESPONSE', '', 502)],
+  ])('%s도 보던 결과를 두고 직접 검색을 안내한다', async (_case, error) => {
+    jest.mocked(resolveShare).mockResolvedValueOnce(resolved()).mockRejectedValueOnce(error);
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(AI_FAILED);
+    expect(screen.getByRole('radio', { name: '○○커피 2점' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+  });
+
+  it('응답이 제한 시간 안에 오지 않으면 직접 검색을 안내하고 늦은 응답은 반영하지 않는다 (NFR-001)', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    const aiButton = await screen.findByRole('button', { name: 'AI로 다시 찾기' });
+    jest.useFakeTimers();
+    try {
+      await fireEvent.press(aiButton);
+      await act(() => jest.advanceTimersByTime(AI_WAIT_MS - 1));
+      expect(screen.getByLabelText('AI로 다시 찾는 중')).toBeOnTheScreen();
+
+      await act(() => jest.advanceTimersByTime(1));
+      expect(screen.getByRole('alert')).toHaveTextContent(AI_FAILED);
+      expect(screen.queryByLabelText('AI로 다시 찾는 중')).toBeNull();
+      expect(screen.getByRole('button', { name: '다시 검색' })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
+
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+    expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.queryByText('○○커피 9점')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(AI_FAILED);
+  });
+
+  it('호출 한도에 걸리면 Retry-After만큼 기다리라고 안내하고 보던 결과를 둔다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockRejectedValueOnce(new ApiError('RATE_LIMITED', '', 429, null, 20));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('20초 뒤에 다시 시도해 주세요.');
+    expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+  });
+
+  it.each([
+    [
+      '인증이 끝내 실패하면(UNAUTHORIZED)',
+      new ApiError('UNAUTHORIZED', '', 401),
+      '다시 시작해 주세요.',
+    ],
+    [
+      '입력값 오류면(INVALID_INPUT)',
+      new ApiError('INVALID_INPUT', '', 422),
+      '입력값을 확인해 주세요.',
+    ],
+  ])(
+    '%s AI 실패가 아니라 공통 안내를 보여 주고 보던 결과를 둔다 (D48)',
+    async (_case, error, guidance) => {
+      jest.mocked(resolveShare).mockResolvedValueOnce(resolved()).mockRejectedValueOnce(error);
+      await openPlaceConfirm();
+      await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(guidance);
+      expect(screen.queryByText(AI_FAILED)).toBeNull();
+      expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    },
+  );
+
+  it('AI 실패 안내 뒤 빈 검색어로 다시 검색하면 검색어 안내만 남긴다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockRejectedValueOnce(new ApiError('AI_NO_RESULT', '', 422));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(AI_FAILED);
+
+    await fireEvent.changeText(screen.getByLabelText('검색어'), '  ');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.queryByText(AI_FAILED)).toBeNull();
+    expect(searchShare).not.toHaveBeenCalled();
+  });
+
+  it('AI 재해석 중 화면을 떠나면 제한 시간 타이머를 지워 복귀 뒤에도 실패를 안내하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    const aiButton = await screen.findByRole('button', { name: 'AI로 다시 찾기' });
+    jest.useFakeTimers();
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+    try {
+      await fireEvent.press(aiButton);
+      const index = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === AI_WAIT_MS);
+      const aiTimer = setTimeoutSpy.mock.results[index].value as unknown;
+      expect(clearTimeoutSpy).not.toHaveBeenCalledWith(aiTimer);
+
+      await testRouter.push('/');
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(aiTimer);
+      await act(() => jest.advanceTimersByTime(AI_WAIT_MS));
+      await testRouter.back();
+      await act(() => jest.advanceTimersByTime(AI_WAIT_MS));
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      jest.useRealTimers();
+    }
+
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'AI로 다시 찾기' })).toBeEnabled();
+  });
+
+  it('다시 해도 안 되는 오류면 돌아가기만 둔다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockRejectedValueOnce(new ApiError('INVALID_STATE', '', 409));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('이미 처리된 항목이에요.');
+    expect(screen.queryByRole('button', { name: 'AI로 다시 찾기' })).toBeNull();
+    expect(screen.getByRole('button', { name: '돌아가기' })).toBeOnTheScreen();
+  });
+
+  it('한 프레임 안에 AI로 다시 찾기 뒤 다시 검색·저장을 눌러도 AI 재해석만 진행한다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+
+    await pressInOneFrame(
+      screen.getByRole('button', { name: 'AI로 다시 찾기' }),
+      screen.getByRole('button', { name: 'AI로 다시 찾기' }),
+      screen.getByRole('button', { name: '다시 검색' }),
+      screen.getByRole('button', { name: '이 장소로 저장' }),
+    );
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+
+    expect(resolveShare).toHaveBeenCalledTimes(2);
+    expect(searchShare).not.toHaveBeenCalled();
+    expect(confirmShare).not.toHaveBeenCalled();
+    expect(await screen.findByRole('radio', { name: '○○커피 9점' })).toBeOnTheScreen();
+  });
+
+  it('가려진 화면의 AI 응답은 복귀 후에도 표시하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+    await testRouter.push('/');
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+    await testRouter.back();
+
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.queryByText('○○커피 9점')).toBeNull();
+    expect(screen.getByRole('button', { name: 'AI로 다시 찾기' })).toBeEnabled();
   });
 });
