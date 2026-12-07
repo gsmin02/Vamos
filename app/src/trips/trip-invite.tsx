@@ -17,7 +17,7 @@ import {
 
 type InviteState =
   | { name: string; role: Role; invite: RecentInvite | null; storageError: boolean }
-  | { error: string }
+  | { error: string; code: string | null }
   | null;
 
 // 여행방이 없거나 멤버가 아니다. 다시 조회해도 같다(api.md 3장).
@@ -71,10 +71,11 @@ export function TripInvite({ tripId }: { tripId: string }) {
       })
       .catch((error: unknown) => {
         // 다시 등록해 신원이 바뀐 기기처럼 이 여행방에 들어갈 수 없으면 이전 신원의 링크를 남기지 않는다(D30).
-        if (error instanceof ApiError && FINAL_ERRORS.includes(error.code)) {
+        const code = error instanceof ApiError ? error.code : null;
+        if (code !== null && FINAL_ERRORS.includes(code)) {
           void forgetRecentInvite(tripId);
         }
-        if (active) setState({ error: errorGuidance(error) });
+        if (active) setState({ error: errorGuidance(error), code });
       });
     return () => {
       active = false;
@@ -85,6 +86,9 @@ export function TripInvite({ tripId }: { tripId: string }) {
     return <ActivityIndicator accessibilityLabel="초대 정보 불러오는 중" style={styles.loading} />;
   }
   if ('error' in state) {
+    if (state.code !== null && FINAL_ERRORS.includes(state.code)) {
+      return <TripUnavailable message={state.error} />;
+    }
     return (
       <View style={styles.content}>
         <Text style={styles.error} accessibilityRole="alert">
@@ -175,7 +179,8 @@ export function TripInvite({ tripId }: { tripId: string }) {
           </View>
           {storageError ? (
             <Text accessibilityRole="alert" style={styles.error}>
-              기기 보안 저장소에 접근하지 못했어요.
+              기기 보안 저장소에 접근하지 못했어요. 앱을 닫으면 이 링크가 사라질 수 있어요. 그때는
+              초대 링크를 다시 발급해 주세요.
             </Text>
           ) : null}
           {feedback ? (

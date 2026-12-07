@@ -345,6 +345,23 @@ describe('여행방 만들기', () => {
     expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ name, nickname: '빛☀' }));
   });
 
+  it('입력란 오류는 HTTP 상태가 아니라 오류 코드 INVALID_INPUT으로 정한다(api.md 3장)', async () => {
+    jest
+      .mocked(createTrip)
+      .mockRejectedValueOnce(new ApiError('INVALID_INPUT', '서버 내부 문구', 400, 'name'))
+      .mockRejectedValueOnce(new ApiError('INVALID_STATE', '서버 내부 문구', 422, 'name'));
+    await openForm();
+    await fillRequiredFields();
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(await screen.findByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(
+      '입력값을 확인해 주세요.',
+    );
+
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    expect(screen.queryByLabelText('여행방 이름 오류', { exact: false })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('이미 처리된 항목이에요.');
+  });
+
   it.each([
     ['name', '여행방 이름 오류'],
     ['nickname', '내 닉네임 오류'],

@@ -107,7 +107,9 @@ export function CreateTripForm({
     } catch (error) {
       if (!isCurrent()) return;
       const field =
-        error instanceof ApiError && error.status === 422 ? tripFieldFromApi(error.field) : null;
+        error instanceof ApiError && error.code === 'INVALID_INPUT'
+          ? tripFieldFromApi(error.field)
+          : null;
       if (field) {
         setFieldErrors({ [field]: errorGuidance(error) });
       } else {

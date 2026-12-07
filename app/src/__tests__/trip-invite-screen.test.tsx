@@ -129,6 +129,23 @@ describe('초대 공유', () => {
     expect(getTrip).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+  ] as const)(
+    '다시 조회해도 같은 %s는 다시 시도 대신 여행방 목록으로 나가게 한다',
+    async (code, status, message) => {
+      jest.mocked(getTrip).mockRejectedValueOnce(new ApiError(code, 'rejected', status));
+      await openInvite();
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '여행방 목록으로' }));
+      expect(screen).toHavePathname('/');
+      expect(getTrip).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('재발급 중 다시 연 화면에도 거절 안내를 표시하고 기존 링크를 다시 사용할 수 있다', async () => {
     const response = Promise.withResolvers<Invite>();
     jest.mocked(reissueInvite).mockReturnValueOnce(response.promise);
@@ -290,6 +307,9 @@ describe('초대 공유', () => {
 
     expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
     expect(screen.getByRole('alert')).toHaveTextContent(/보안 저장소에 접근하지 못했어요/);
+    // 다음 행동 안내(NFR-003): 앱을 닫으면 링크가 사라질 수 있고 다시 발급할 수 있다.
+    expect(screen.getByRole('alert')).toHaveTextContent(/앱을 닫으면 이 링크가 사라질 수 있어요/);
+    expect(screen.getByRole('alert')).toHaveTextContent(/초대 링크를 다시 발급/);
     expect(items.size).toBe(0);
 
     save.mockRestore();
