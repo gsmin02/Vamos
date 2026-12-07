@@ -40,6 +40,8 @@ class FakeClock:
 
 
 class CountingPlaceSearch:
+    allows_place_persistence = True
+
     def __init__(self) -> None:
         self.calls = 0
         self._fake = FakePlaceSearchProvider()

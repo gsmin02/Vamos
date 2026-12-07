@@ -1,6 +1,7 @@
 """여행방에 표시할 지역과 장소 검색용 WGS84 사각 범위(D36)."""
 
 from vamos.adapters.place_search import Rect, SearchRegion
+from vamos.repositories.models import Trip
 
 REGIONS: dict[str, SearchRegion] = {
     "SEOUL": SearchRegion("서울", Rect(126.76, 37.42, 127.19, 37.71)),
@@ -27,3 +28,9 @@ REGIONS: dict[str, SearchRegion] = {
     "JEONJU": SearchRegion("전주", Rect(126.99, 35.72, 127.25, 35.90)),
     "TONGYEONG": SearchRegion("통영", Rect(128.12, 34.61, 128.57, 34.98)),
 }
+
+
+def search_region(trip: Trip) -> SearchRegion:
+    """목록의 지역은 사각 범위로, 직접 입력한 지역은 이름으로 검색한다(D36, D38)."""
+    region = REGIONS.get(trip.region_code or "")
+    return region if region is not None else SearchRegion(trip.region_name)

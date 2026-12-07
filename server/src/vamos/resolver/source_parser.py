@@ -7,6 +7,7 @@ detect_source_type과 normalize_url을 부른다.
 
 import re
 from enum import StrEnum
+from ipaddress import IPv6Address
 from urllib.parse import SplitResult, urlsplit
 
 MAX_URL_LENGTH = 2048
@@ -107,11 +108,14 @@ def _is_valid_url(link: str) -> bool:
         return False
     try:
         parts = urlsplit(link)  # IPv6 주소의 대괄호가 닫히지 않으면 ValueError다.
-        _ = parts.port  # 포트가 숫자가 아니거나 범위를 벗어나면 ValueError다.
+        port = parts.port  # 포트가 숫자가 아니거나 범위를 벗어나면 ValueError다.
+        if parts.netloc.startswith("["):
+            IPv6Address(parts.hostname or "")
     except ValueError:
         return False
     return (
         parts.scheme in _DEFAULT_PORTS
+        and (port is None or 1 <= port <= 65535)
         and "@" not in parts.netloc  # 사용자 정보는 오류로 다룬다(RFC 9110 4.2.4).
         and _HOST_AND_PORT.fullmatch(parts.netloc) is not None
     )
@@ -149,12 +153,12 @@ def normalize_url(url: str) -> str:
 
 
 def _normalize_netloc(parts: SplitResult) -> str:
-    """호스트를 소문자로 바꾸고 기본 포트를 지운다.
+    """호스트를 소문자로 바꾸고 기본 포트와 빈 포트 구분자를 지운다.
 
     포트는 숫자로 비교하므로 :0443처럼 앞에 0이 붙어도 지운다. 포트는 마지막 : 뒤에 있다.
     """
     netloc = parts.netloc.lower()
-    if parts.port == _DEFAULT_PORTS[parts.scheme]:
+    if netloc.endswith(":") or parts.port == _DEFAULT_PORTS[parts.scheme]:
         netloc = netloc[: netloc.rindex(":")]
     return netloc
 

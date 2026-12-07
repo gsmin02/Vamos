@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -10,11 +11,13 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Engine, event, func, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
+from vamos.api.shares import Share
+from vamos.core.errors import APIError, ErrorCode
 from vamos.repositories import share_repo
 from vamos.repositories.models import (
     Candidate,
@@ -27,6 +30,7 @@ from vamos.repositories.models import (
     TripMember,
 )
 from vamos.resolver import link_fetcher
+from vamos.services import share_service
 
 INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
 
@@ -58,6 +62,8 @@ def _share_count(db_session: Session) -> int:
 
 
 class _ForbiddenPlaceSearch:
+    allows_place_persistence = False
+
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         raise AssertionError("공유 저장 중 장소 검색을 불렀다")
 
@@ -878,3 +884,166 @@ def test_discard_confirmed_share_is_invalid_state(
     share = db_session.get(SharedItem, UUID(share_id))
     assert share is not None
     assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate_id)
+
+
+def test_direct_shared_text_is_normalized(
+    trip_id: str,
+    db_session: Session,
+) -> None:
+    trip = db_session.get_one(Trip, UUID(trip_id))
+    with pytest.raises(APIError) as error:
+        share_service.create_share(
+            db_session,
+            trip.id,
+            trip.host_user_id,
+            client_request_id=uuid4(),
+            url=None,
+            text="  ",
+        )
+    assert error.value.code == ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.parametrize("operation", ["create", "discard"])
+def test_share_response_reads_nickname_before_commit_and_reuses_loaded_fields(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="○○커피").json()["share_id"]
+    steps: list[str] = []
+    get_nickname = share_repo.get_sharer_nickname
+    commit = Session.commit
+
+    def read_nickname(db: Session, share: SharedItem) -> str:
+        steps.append("nickname")
+        return get_nickname(db, share)
+
+    def record_commit(db: Session) -> None:
+        commit(db)
+        steps.append("commit")
+
+    def record_queries(*args: object) -> None:
+        if "commit" in steps:
+            steps.append("query after commit")
+
+    monkeypatch.setattr(share_repo, "get_sharer_nickname", read_nickname)
+    monkeypatch.setattr(Session, "commit", record_commit)
+    event.listen(db_engine, "before_cursor_execute", record_queries)
+    try:
+        response = (
+            _share(client, trip_id, auth_headers, text="바모스커피")
+            if operation == "create"
+            else _discard(client, share_id, auth_headers)
+        )
+    finally:
+        event.remove(db_engine, "before_cursor_execute", record_queries)
+
+    assert response.status_code == (201 if operation == "create" else 200)
+    assert response.json()["shared_by"]["nickname"] == "서윤"
+    assert steps == ["nickname", "commit"]
+
+
+def test_create_share_constructs_saved_response_without_model_dump(
+    client: TestClient, auth_headers: dict[str, str], trip_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reject_round_trip(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Share endpoint serialized an intermediate model")
+
+    monkeypatch.setattr(Share, "model_dump", reject_round_trip)
+    response = _share(client, trip_id, auth_headers, text="○○커피")
+    assert response.status_code == 201
+    assert response.json()["duplicate"] is False
+
+
+def test_create_share_does_not_recover_unrelated_unique_constraint(
+    trip_id: str, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = 0
+    trip = db_session.get_one(Trip, UUID(trip_id))
+    original = sqlite3.IntegrityError("UNIQUE constraint failed: shared_items.id")
+    original.sqlite_errorcode = sqlite3.SQLITE_CONSTRAINT_UNIQUE
+    failure = IntegrityError("INSERT", {}, original)
+
+    def fail_insert(db: Session, share: SharedItem) -> None:
+        raise failure
+
+    def lookup(db: Session, trip_id: UUID, client_request_id: UUID) -> SharedItem | None:
+        nonlocal attempts
+        attempts += 1
+        return None
+
+    monkeypatch.setattr(share_repo, "add_share", fail_insert)
+    monkeypatch.setattr(share_repo, "find_by_client_request_id", lookup)
+    with pytest.raises(IntegrityError) as error:
+        share_service.create_share(
+            db_session,
+            trip.id,
+            trip.host_user_id,
+            client_request_id=uuid4(),
+            url=None,
+            text="커피",
+        )
+    assert error.value is failure
+    assert attempts == 1
+
+
+@pytest.mark.parametrize(
+    ("failures", "code", "expected"),
+    [
+        (3, sqlite3.SQLITE_BUSY_SNAPSHOT, 200),
+        (4, sqlite3.SQLITE_BUSY, 500),
+        (1, sqlite3.SQLITE_LOCKED, 500),
+    ],
+)
+def test_discard_retries_only_sqlite_busy_after_rollback(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: int,
+    code: int,
+    expected: int,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text="커피").json()["share_id"]
+    actions: list[str] = []
+    lock = share_repo.get_share_for_update
+    commit = Session.commit
+    rollback = Session.rollback
+    original = sqlite3.OperationalError("database is busy")
+    original.sqlite_errorcode = code
+
+    def record_lock(db: Session, share_id: UUID) -> SharedItem | None:
+        actions.append("lock")
+        return lock(db, share_id)
+
+    def fail_commit(db: Session) -> None:
+        if actions.count("fail") < failures:
+            actions.append("fail")
+            raise OperationalError("COMMIT", {}, original)
+        actions.append("commit")
+        commit(db)
+
+    def record_rollback(db: Session) -> None:
+        actions.append("rollback")
+        rollback(db)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(share_repo, "get_share_for_update", record_lock)
+        ctx.setattr(Session, "commit", fail_commit)
+        ctx.setattr(Session, "rollback", record_rollback)
+        response = _discard(client, share_id, auth_headers)
+
+    assert response.status_code == expected
+    retried = ["lock", "fail", "rollback"] * failures
+    assert actions[: len(retried)] == retried
+    share = db_session.get_one(SharedItem, UUID(share_id))
+    if expected == 200:
+        assert actions == [*retried, "lock", "commit"]
+        assert share.status == ShareStatus.DISCARDED
+    else:
+        assert "commit" not in actions
+        assert share.status == ShareStatus.RECEIVED
