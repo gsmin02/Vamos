@@ -22,6 +22,9 @@ import { useLatestRequest } from './latest-request';
 import { checkQuery } from './text';
 
 const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.';
+const AI_FAILED_GUIDANCE = errorGuidance(new ApiError('AI_NO_RESULT', '', 422));
+// 서버의 AI 재해석 예산 8초(NFR-001)에 왕복 여유를 더한 시간. 넘으면 응답을 기다리지 않고 직접 검색을 안내한다(D47).
+export const AI_WAIT_MS = 10_000;
 
 // 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
 const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER', 'INVALID_STATE'];
@@ -48,19 +51,25 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   // 다시 그리기 전에 들어온 연타도 막는다.
   // 검색과 저장은 동시에 시작하지 않아 늦은 검색 응답이 확정 화면을 덮지 않는다.
   const searchPending = useRef(false);
   const confirmPending = useRef(false);
+  const aiPending = useRef(false);
+  const aiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const begin = useLatestRequest();
   const resolving = phase.kind === 'resolving';
-  const busy = searching || saving;
+  const busy = searching || saving || aiRunning;
+  const pending = () => searchPending.current || confirmPending.current || aiPending.current;
 
   const showResult = useCallback((result: ResolveResult) => {
     setPhase({ kind: 'result', result });
     setQueryText(result.query ?? '');
     setSelectedId(null);
     setSaveError(null);
+    setAiError(null);
   }, []);
 
   const startResolve = useCallback(() => {
@@ -80,15 +89,18 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   useFocusEffect(
     useCallback(() => {
-      // 포커스를 잃어 무시한 검색 응답이 버튼을 계속 잠그지 않게 한다.
+      // 포커스를 잃어 무시한 검색·AI 재해석 응답이 버튼을 계속 잠그지 않게 한다.
       searchPending.current = false;
       setSearching(false);
+      aiPending.current = false;
+      setAiRunning(false);
       if (resolving) startResolve();
+      return () => clearTimeout(aiTimer.current);
     }, [resolving, startResolve]),
   );
 
   function search() {
-    if (busy || searchPending.current || confirmPending.current) return;
+    if (busy || pending()) return;
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
@@ -96,6 +108,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     }
     searchPending.current = true;
     setQueryError(null);
+    setAiError(null);
     setSearching(true);
     const isCurrent = begin();
     searchShare(shareId, { query: checked.query }).then(
@@ -118,6 +131,49 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     );
   }
 
+  /**
+   * AI 재해석(api.md 7.13, FR-007). 찾으면 결과를 바꾸고, 못 찾으면 보던 결과를 그대로 두고 직접 검색을 안내한다(D25).
+   * 서버 예산을 넘겨도 응답이 없으면 기다리지 않는다(NFR-001). 늦게 온 응답은 반영하지 않는다.
+   */
+  function retryWithAi() {
+    if (busy || pending()) return;
+    aiPending.current = true;
+    setAiRunning(true);
+    setAiError(null);
+    setQueryError(null);
+    const isCurrent = begin();
+    const finish = () => {
+      clearTimeout(aiTimer.current);
+      aiPending.current = false;
+      setAiRunning(false);
+    };
+    aiTimer.current = setTimeout(() => {
+      if (!isCurrent()) return;
+      begin();
+      finish();
+      setAiError(AI_FAILED_GUIDANCE);
+    }, AI_WAIT_MS);
+    resolveShare(shareId, 'ai').then(
+      (result) => {
+        if (!isCurrent()) return;
+        finish();
+        showResult(result);
+      },
+      (error: unknown) => {
+        if (!isCurrent()) return;
+        finish();
+        if (isFinalError(error)) {
+          setPhase({ kind: 'failed', message: errorGuidance(error), final: true });
+        } else if (error instanceof ApiError && error.code === 'RATE_LIMITED') {
+          setAiError(errorGuidance(error));
+        } else {
+          // AI_NO_RESULT, 연결 실패, 서버·외부 장애 모두 다음 행동이 직접 검색이다(D25).
+          setAiError(AI_FAILED_GUIDANCE);
+        }
+      },
+    );
+  }
+
   /** 고른 장소를 확정한다. 검색어는 이 결과를 찾은 ResolveResult의 query다(api.md 7.15). */
   function confirm(
     place: PlaceSuggestion,
@@ -125,7 +181,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     categories: Category[],
     reason: string | null,
   ) {
-    if (busy || searchPending.current || confirmPending.current) return;
+    if (busy || pending()) return;
     // 라우트는 shareId를 키로 사용한다. 이 항목의 확정 결과는 포커스를 잃어도 유지한다.
     confirmPending.current = true;
     setSaving(true);
@@ -185,6 +241,11 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const searchForm = (
     <View style={styles.card}>
       <Text style={styles.label}>검색어 고치기</Text>
+      {aiError ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {aiError}
+        </Text>
+      ) : null}
       <TextInput
         accessibilityLabel="검색어"
         value={queryText}
@@ -281,6 +342,13 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       ) : null}
 
       {searchForm}
+      {aiRunning ? (
+        <View style={styles.aiProgress} accessibilityLiveRegion="polite">
+          <ActivityIndicator accessibilityLabel="AI로 다시 찾는 중" />
+          <Text style={styles.text}>AI로 단서를 다시 찾고 있어요.</Text>
+        </View>
+      ) : null}
+      <Button title="AI로 다시 찾기" disabled={busy} onPress={retryWithAi} />
       <Button title="나중에" disabled={saving} onPress={leave} />
     </ScrollView>
   );
@@ -317,6 +385,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f3f6fa' },
   content: { gap: 12, padding: 20 },
   progress: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20 },
+  aiProgress: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { fontSize: 18, fontWeight: '700', color: '#182a40' },
   text: { fontSize: 15, color: '#475b72' },
   label: { fontSize: 15, fontWeight: '600', color: '#182a40' },
