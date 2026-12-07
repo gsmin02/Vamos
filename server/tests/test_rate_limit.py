@@ -1,20 +1,32 @@
 """Q-01의 사용자별 호출 제한과 외부 호출 경로를 검증한다."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, fields
 from uuid import UUID, uuid4
 
+import httpx2
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from vamos.adapters.cache import CachedLinkMetadata, TTLCache
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
-from vamos.adapters.place_search import PlaceSuggestion, SearchRegion
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
+from vamos.adapters.place_search import PlaceSearchError, PlaceSuggestion, SearchRegion
+from vamos.api import shares
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.rate_limit import RateLimiter
-from vamos.repositories.models import SharedItem
+from vamos.repositories.models import Place, SharedItem
+from vamos.resolver.clue_extractor import Clue, select_clues
+from vamos.resolver.link_fetcher import FetchFailure, LinkFetchError, LinkMetadata
 
 QUERY = "바모스커피 해운대점"
 CONFIRM_BODY = {"query": QUERY, "provider": "KAKAO", "provider_place_id": "fake-1"}
+LINK = "https://place.map.kakao.com/123"
+DESCRIPTION = "📍바모스커피 해운대점 / 개인적인 여행 후기"
+TTL_SECONDS = 86_400
 
 
 class FakeClock:
@@ -28,10 +40,31 @@ class CountingPlaceSearch:
     def __init__(self) -> None:
         self.calls = 0
         self._fake = FakePlaceSearchProvider()
+        self.fail_next = False
 
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         self.calls += 1
+        if self.fail_next:
+            self.fail_next = False
+            raise PlaceSearchError("검색 실패")
         return self._fake.search(query, region)
+
+
+class CacheablePlaceSearch(CountingPlaceSearch):
+    cacheable = True
+
+
+class StubLinkFetcher:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.fail_next = False
+
+    def fetch(self, url: str) -> LinkMetadata:
+        self.calls.append(url)
+        if self.fail_next:
+            self.fail_next = False
+            raise LinkFetchError(FetchFailure.TIMEOUT)
+        return LinkMetadata("여행 후기", DESCRIPTION)
 
 
 def _share(client: TestClient, trip_id: str, headers: dict[str, str], **fields: str) -> str:
@@ -139,3 +172,153 @@ def test_rate_limiter_does_not_overadmit_concurrent_requests() -> None:
     clock.now = 60
     assert try_request(0)
     assert not try_request(0)
+
+
+def test_link_cache_reuses_normalized_url_without_storing_description(
+    app: FastAPI, client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    clock = FakeClock()
+    cache = TTLCache[str, CachedLinkMetadata](clock=clock)
+    app.state.link_metadata_cache = cache
+    fetcher = StubLinkFetcher()
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    first_url = f"{LINK}?utm_source=first"
+    second_url = f"{LINK}?utm_source=second"
+    first = _share(client, trip_id, auth_headers, url=first_url, text="📍없는가게")
+    second = _share(client, _trip(client, auth_headers), auth_headers, url=second_url)
+
+    def resolve(share_id: str) -> httpx2.Response:
+        return client.post(f"/v1/shares/{share_id}/resolve", headers=auth_headers)
+
+    fetcher.fail_next = True
+    assert resolve(second).json()["fail_reason"] == "METADATA_UNAVAILABLE"
+    miss = resolve(first)
+    assert miss.status_code == 200
+    assert miss.json()["query"] == QUERY
+    clock.now = TTL_SECONDS - 1
+    hit = resolve(second)
+    assert hit.status_code == 200
+    assert hit.json()["clues"] == [{"name": "바모스커피", "branch": "해운대점", "region": None}]
+    assert fetcher.calls == [second_url, first_url]
+    cached = cache.get(LINK)
+    assert cached is not None
+    assert {field.name for field in fields(cached)} == {"meta_title", "clues", "kakao_place_id"}
+    assert (cached.meta_title, cached.kakao_place_id) == ("여행 후기", "123")
+    assert select_clues(cached.clues) == [Clue("바모스커피", "해운대점")]
+    assert DESCRIPTION not in str(asdict(cached))
+    assert "개인적인 여행 후기" not in str(asdict(cached))
+    clock.now = TTL_SECONDS
+    assert resolve(second).json() == hit.json()
+    assert fetcher.calls == [second_url, first_url, second_url]
+
+
+def test_place_search_cache_shares_results_between_endpoints(
+    app: FastAPI, client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    clock = FakeClock()
+    app.state.place_search_cache = TTLCache(clock=clock)
+    provider = CacheablePlaceSearch()
+    app.state.place_search_provider = provider
+    share_id = _share(client, trip_id, auth_headers, text=QUERY)
+    url = f"/v1/shares/{share_id}"
+    provider.fail_next = True
+    assert (
+        client.post(f"{url}/search", headers=auth_headers, json={"query": QUERY}).status_code == 503
+    )
+    assert (
+        client.post(f"{url}/resolve", headers=auth_headers).json()["status"] == "NEEDS_CONFIRMATION"
+    )
+
+    clock.now = TTL_SECONDS - 1
+    variant = QUERY.replace(" ", "  ")
+    hit = client.post(f"{url}/search", headers=auth_headers, json={"query": variant})
+    assert hit.json()["status"] == "NEEDS_CONFIRMATION"
+    assert provider.calls == 2
+
+    other_trip = _trip(client, auth_headers, "SEOUL")
+    other_share = _share(client, other_trip, auth_headers, text=QUERY)
+    other = client.post(f"/v1/shares/{other_share}/resolve", headers=auth_headers)
+    assert other.json()["suggestions"] == []
+    assert provider.calls == 3
+    assert client.post(f"{url}/confirm", headers=auth_headers, json=CONFIRM_BODY).status_code == 201
+    assert provider.calls == 3
+
+    clock.now = TTL_SECONDS
+    renewed_share = _share(client, trip_id, auth_headers, text=QUERY)
+    assert (
+        client.post(f"/v1/shares/{renewed_share}/resolve", headers=auth_headers).status_code == 200
+    )
+    assert provider.calls == 4
+
+
+def test_cache_evicts_least_recently_used_entry() -> None:
+    cache = TTLCache[str, str](max_entries=2)
+    cache.put("first", "1")
+    cache.put("second", "2")
+    assert cache.get("first") == "1"
+    cache.put("third", "3")
+    assert cache.get("second") is None
+    assert cache.get("first") == "1"
+    assert cache.get("third") == "3"
+
+
+def test_link_cache_preserves_clue_priority_branch_and_per_share_region(
+    app: FastAPI, client: TestClient, auth_headers: dict[str, str], trip_id: str
+) -> None:
+    fetcher = StubLinkFetcher()
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    for target_trip, region in ((trip_id, "서울"), (_trip(client, auth_headers), "제주")):
+        share_id = _share(
+            client, target_trip, auth_headers, url=LINK, text=f"{region} #바모스국밥 #바모스커피"
+        )
+        response = client.post(f"/v1/shares/{share_id}/resolve", headers=auth_headers)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["query"] == QUERY
+        assert result["clues"] == [
+            {"name": "바모스커피", "branch": "해운대점", "region": region},
+            {"name": "바모스국밥", "branch": None, "region": region},
+        ]
+    assert fetcher.calls == [LINK]
+
+
+def test_kakao_queries_are_live_and_cannot_save_new_place(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200, json={"documents": [{"id": "123", "place_name": QUERY, "x": 129.16, "y": 35.16}]}
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as http_client:
+        provider = KakaoLocalPlaceSearchProvider(SecretStr("mock-value"), http_client)
+        app.state.place_search_provider = provider
+        share_id = _share(client, trip_id, auth_headers, text=QUERY)
+        url = f"/v1/shares/{share_id}"
+        assert (
+            client.post(f"{url}/resolve", headers=auth_headers).json()["status"]
+            == "NEEDS_CONFIRMATION"
+        )
+        assert (
+            client.post(f"{url}/search", headers=auth_headers, json={"query": QUERY}).status_code
+            == 200
+        )
+        before = _snapshot(db_session, share_id)
+        confirmation = client.post(
+            f"{url}/confirm",
+            headers=auth_headers,
+            json={**CONFIRM_BODY, "provider_place_id": "123"},
+        )
+
+    assert len(requests) == 3
+    assert confirmation.status_code == 503
+    assert confirmation.json()["error"]["code"] == "EXTERNAL_UNAVAILABLE"
+    assert db_session.scalar(select(func.count()).select_from(Place)) == 0
+    assert _snapshot(db_session, share_id) == before

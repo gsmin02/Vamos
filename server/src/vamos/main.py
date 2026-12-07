@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from vamos.adapters.cache import TTLCache
 from vamos.adapters.place_search_lifespan import place_search_lifespan
 from vamos.api import devices, health, invites, shares, trips
 from vamos.core.access_log import install_access_log_filter
@@ -17,6 +18,8 @@ def create_app() -> FastAPI:
         lifespan=place_search_lifespan,
     )
     app.state.rate_limiter = RateLimiter()
+    app.state.link_metadata_cache = TTLCache()
+    app.state.place_search_cache = TTLCache()
     app.add_middleware(DeviceAuthMiddleware)
     app.add_middleware(ErrorMiddleware)
     app.include_router(health.router)

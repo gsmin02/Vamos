@@ -10,6 +10,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
+from vamos.adapters.cache import CachedPlaceSearch, LinkMetadataCache
+from vamos.adapters.fake_place_search import FakePlaceSearchProvider
+from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
 from vamos.core.auth import CurrentUserId
 from vamos.core.rate_limit import RateLimitedUserId
@@ -128,6 +131,22 @@ def get_place_search(request: Request) -> PlaceSearchProvider:
     return provider
 
 
+def get_cached_place_search(
+    request: Request, provider: Annotated[PlaceSearchProvider, Depends(get_place_search)]
+) -> PlaceSearchProvider:
+    # D33과 D45는 Kakao Local의 실시간 조회와 원래 제공자 인스턴스를 요구한다.
+    if isinstance(provider, KakaoLocalPlaceSearchProvider):
+        return provider
+    if type(provider) is FakePlaceSearchProvider or getattr(provider, "cacheable", False) is True:
+        return CachedPlaceSearch(provider, request.app.state.place_search_cache)
+    return provider
+
+
+def get_link_metadata_cache(request: Request) -> LinkMetadataCache:
+    cache: LinkMetadataCache = request.app.state.link_metadata_cache
+    return cache
+
+
 def get_link_fetcher() -> LinkMetadataFetcher:
     """LINK_FETCHER 설정으로 고른 링크 메타데이터 조회 구현(R-02, D35)."""
     return build_link_metadata_fetcher()
@@ -217,8 +236,9 @@ def resolve_share(
     share_id: UUID,
     user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
-    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_cached_place_search)],
     link_fetcher: Annotated[LinkMetadataFetcher, Depends(get_link_fetcher)],
+    link_cache: Annotated[LinkMetadataCache, Depends(get_link_metadata_cache)],
     clock: Annotated[Callable[[], float], Depends(get_resolve_clock)],
     mode: resolve_service.ResolveMode = "rule",
 ) -> ResolveResult:
@@ -229,6 +249,7 @@ def resolve_share(
         user_id,
         place_search=place_search,
         link_fetcher=link_fetcher,
+        link_cache=link_cache,
         mode=mode,
         clock=clock,
     )
@@ -241,7 +262,7 @@ def search_share(
     request: ShareSearch,
     user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
-    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_cached_place_search)],
 ) -> ResolveResult:
     """검색어를 고쳐 다시 검색한다. 결과가 없으면 NEEDS_INPUT(NO_RESULT)이다(api.md 7.14)."""
     resolution = resolve_service.search_share(
@@ -256,7 +277,7 @@ def confirm_share(
     request: ShareConfirm,
     user_id: RateLimitedUserId,
     db: Annotated[Session, Depends(get_session)],
-    place_search: Annotated[PlaceSearchProvider, Depends(get_place_search)],
+    place_search: Annotated[PlaceSearchProvider, Depends(get_cached_place_search)],
     response: Response,
 ) -> Confirmation:
     """새 후보면 201, 같은 장소의 기존 후보에 출처를 더했으면 200이다(api.md 7.15)."""
