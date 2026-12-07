@@ -48,6 +48,19 @@ def test_public_base_url_is_normalized(
         "https://",
         "https://vamos example.com",
         "https://vamos.example.com/\ti",
+        # 초대 경로(/i/{token})를 뒤에 붙이므로 쿼리·프래그먼트가 있으면 토큰이 경로를 벗어난다.
+        "https://vamos.example.com?x=1",
+        "https://vamos.example.com/?",
+        "https://vamos.example.com#frag",
+        # 사용자 정보는 모든 초대 링크에 노출된다.
+        "https://user:pass@vamos.example.com",
+        "https://user@vamos.example.com",
+        "http://:8000",
+        "https://vamos.example.com:99999",
+        "https://vamos.example.com:0",
+        "https://vamos.example.com:abc",
+        "https://vamos.example.com/\x1b[31m",
+        "https://vamos.example.com/\x7f",
     ],
 )
 def test_public_base_url_must_be_http_url(monkeypatch: pytest.MonkeyPatch, value: str) -> None:

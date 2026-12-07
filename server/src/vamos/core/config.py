@@ -19,13 +19,20 @@ class Settings(BaseSettings):
     @field_validator("public_base_url")
     @classmethod
     def _normalize_public_base_url(cls, value: str) -> str:
-        """초대 링크의 앞부분. 앞뒤 공백과 끝의 `/`를 지우고 http(s) 절대 주소인지 확인한다."""
+        """초대 링크의 앞부분. 앞뒤 공백과 끝의 `/`를 지우고 http(s) 절대 주소인지 확인한다.
+
+        뒤에 `/i/{token}`을 붙이므로 쿼리·프래그먼트가 없어야 하고, 링크마다 노출되는 사용자 정보도
+        받지 않는다.
+        """
         url = value.strip().rstrip("/")
+        if any(char.isspace() or not char.isprintable() for char in url):
+            raise ValueError("PUBLIC_BASE_URL must not contain whitespace or control characters")
         parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
+        # 범위를 벗어나거나 숫자가 아닌 포트는 parts.port가 ValueError를 낸다.
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
             raise ValueError("PUBLIC_BASE_URL must be an absolute http(s) URL")
-        if any(char.isspace() for char in url):
-            raise ValueError("PUBLIC_BASE_URL must not contain whitespace")
+        if "?" in url or "#" in url or "@" in parts.netloc:
+            raise ValueError("PUBLIC_BASE_URL must not have a query, fragment, or user info")
         return url
 
     def require_kakao_key(self) -> SecretStr:
