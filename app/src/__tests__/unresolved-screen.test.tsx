@@ -107,6 +107,15 @@ it('목록 조회 오류 후 다시 시도할 수 있다', async () => {
   expect(await screen.findByText('해운대 카페')).toBeOnTheScreen();
 });
 
+it('긴 공유 텍스트는 버리기 버튼의 접근성 이름에서 40자로 줄인다', async () => {
+  const long = '해운대 바다가 보이는 카페 '.repeat(20);
+  jest.mocked(listShares).mockResolvedValueOnce({ shares: [{ ...received, shared_text: long }] });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/unresolved' });
+
+  const label = `${[...long].slice(0, 40).join('')}… 버리기`;
+  expect(await screen.findByRole('button', { name: label })).toBeOnTheScreen();
+});
+
 it('버리기 확인을 취소할 수 있고 서버가 성공하면 해당 항목만 지운다', async () => {
   const response = Promise.withResolvers<Share>();
   jest.mocked(discardShare).mockReturnValueOnce(response.promise);

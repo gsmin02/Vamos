@@ -272,4 +272,28 @@ describe('공유 저장 임시 보관함', () => {
     expect(first).toMatchObject([{ outcome: 'saved' }]);
     expect(second).toEqual([]);
   });
+
+  it('전송 중에 여러 번 보내기를 요청해도 진행 중인 전송이 끝난 뒤 한 번만 다시 보낸다', async () => {
+    const first = Promise.withResolvers<Response>();
+    const offline = () => new TypeError('Network request failed');
+    const requests = fakeFetch(BASE_URL, { [SHARES]: [first.promise, offline(), offline()] });
+    const item = addToOutbox(TRIP_ID, { text: '○○커피' });
+    const earlier = jest.fn();
+    const latest = jest.fn();
+
+    const running = flushOutbox();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const queued = [flushOutbox(earlier), flushOutbox(earlier), flushOutbox(latest)];
+    first.reject(offline());
+    await running;
+    const [a, b, c] = await Promise.all(queued);
+
+    // 뒤에 몰린 요청 세 번은 마지막 요청의 콜백으로 한 번만 보낸다.
+    expect(requests).toHaveLength(2);
+    expect(a).toBe(c);
+    expect(b).toBe(c);
+    expect(c).toMatchObject([{ outcome: 'kept', item }]);
+    expect(earlier).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledTimes(1);
+  });
 });
