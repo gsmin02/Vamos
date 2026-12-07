@@ -76,18 +76,22 @@ def _add_candidate(
     created_at: datetime = T0,
     confirmed_at: datetime | None = None,
     candidate_id: UUID | None = None,
+    with_place_details: bool = True,
 ) -> Candidate:
-    """confirmed_at을 주면 added_by가 그 시각에 확정한 후보다."""
+    """confirmed_at을 주면 added_by가 그 시각에 확정한 후보다.
+
+    with_place_details가 거짓이면 장소의 선택 필드(지번·도로명 주소, 장소 링크)가 비어 있다.
+    """
     place = Place(
         provider=Provider.KAKAO,
         provider_place_id=f"place-{uuid4().hex[:8]}",
         name=name,
-        address=f"부산 {name} 지번",
-        road_address=f"부산 {name} 도로명",
+        address=f"부산 {name} 지번" if with_place_details else None,
+        road_address=f"부산 {name} 도로명" if with_place_details else None,
         lat=35.158,
         lng=129.16,
         category_group_code="CE7",
-        place_url="https://place.map.kakao.com/1",
+        place_url="https://place.map.kakao.com/1" if with_place_details else None,
     )
     db_session.add(place)
     db_session.flush()
@@ -567,6 +571,47 @@ def test_decisions_return_decided_candidate(
                             {"source_type": "INSTAGRAM", "source_url": "https://blog.naver.com/b"},
                         ],
                         "confirmed_at": "2026-12-02T10:00:00Z",
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def test_decisions_return_null_place_details_and_empty_sources(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """값이 없는 장소 필드는 null로, 출처가 없으면 빈 배열로 내려준다(api.md 1장, 6.16)."""
+    decided = _add_candidate(
+        db_session,
+        trip_id,
+        host_id,
+        name="이름만",
+        confirmed_at=datetime(2026, 12, 2, 1, 2, 3, 456789, tzinfo=UTC),
+        with_place_details=False,
+    )
+
+    response = _decisions(client, trip_id, auth_headers)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "groups": [
+            {
+                "category": "FOOD",
+                "candidates": [
+                    {
+                        "candidate_id": str(decided.id),
+                        "name": "이름만",
+                        "categories": ["FOOD"],
+                        "address": None,
+                        "road_address": None,
+                        "place_url": None,
+                        "sources": [],
+                        "confirmed_at": "2026-12-02T01:02:03.456789Z",
                     }
                 ],
             }
