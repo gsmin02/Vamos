@@ -242,6 +242,50 @@ describe('여행방 만들기', () => {
     );
   });
 
+  it.each([
+    ['여행방 이름', '부산 여행'],
+    ['지역 이름', '울릉도'],
+    ['시작일 (선택)', '2027-03-01'],
+    ['종료일 (선택)', '2027-03-02'],
+    ['내 닉네임', '서윤'],
+  ])('%s을 고치면 그 입력란의 오류만 지운다', async (label, value) => {
+    const labels = ['여행방 이름', '지역 이름', '시작일 (선택)', '종료일 (선택)', '내 닉네임'];
+    await openForm();
+    await fireEvent.press(await screen.findByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('시작일 (선택)'), '2027-02-30');
+    await fireEvent.changeText(screen.getByLabelText('종료일 (선택)'), '2027-02-31');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '서');
+    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    for (const each of labels) {
+      expect(screen.getByLabelText(`${each} 오류`, { exact: false })).toBeOnTheScreen();
+    }
+
+    await fireEvent.changeText(screen.getByLabelText(label), value);
+
+    expect(screen.queryByLabelText(`${label} 오류`, { exact: false })).toBeNull();
+    for (const other of labels.filter((each) => each !== label)) {
+      expect(screen.getByLabelText(`${other} 오류`, { exact: false })).toBeOnTheScreen();
+    }
+  });
+
+  it('만드는 중에는 지역 다시 불러오기를 누를 수 없다', async () => {
+    jest.mocked(listRegions).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
+    jest.mocked(createTrip).mockReturnValueOnce(new Promise(() => undefined));
+    await openForm();
+    await screen.findByRole('button', { name: '지역 다시 불러오기' });
+    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '여행');
+    await fireEvent.press(screen.getByRole('radio', { name: '직접 입력' }));
+    await fireEvent.changeText(screen.getByLabelText('지역 이름'), '울릉도');
+    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '여행자');
+    await act(async () => {
+      void fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+    });
+
+    expect(screen.getByRole('button', { name: '지역 다시 불러오기' })).toBeDisabled();
+    await fireEvent.press(screen.getByRole('button', { name: '지역 다시 불러오기' }));
+    expect(listRegions).toHaveBeenCalledTimes(1);
+  });
+
   it('지역 목록 조회가 실패하면 안내하고 다시 조회한다', async () => {
     jest.mocked(listRegions).mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', 0));
     await openForm();

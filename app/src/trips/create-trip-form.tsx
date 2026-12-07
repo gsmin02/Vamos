@@ -120,9 +120,21 @@ export function CreateTripForm({
     }
   }
 
+  function clearFieldError(field: keyof TripFieldErrors) {
+    setFieldErrors((current) => ({ ...current, [field]: undefined }));
+  }
+
   function selectRegion(region: RegionSelection) {
     setSelection(region);
-    setFieldErrors((current) => ({ ...current, region_name: undefined }));
+    clearFieldError('region_name');
+  }
+
+  /** 입력을 고치면 그 입력란의 오류를 지운다. */
+  function edit(field: keyof TripFieldErrors, setValue: (value: string) => void) {
+    return (value: string) => {
+      setValue(value);
+      clearFieldError(field);
+    };
   }
 
   const regions = regionState && 'regions' in regionState ? regionState.regions : [];
@@ -136,7 +148,7 @@ export function CreateTripForm({
       <TripField
         label="여행방 이름"
         value={name}
-        onChangeText={setName}
+        onChangeText={edit('name', setName)}
         error={fieldErrors.name}
         editable={!submitting}
       />
@@ -150,6 +162,7 @@ export function CreateTripForm({
             </Text>
             <Button
               title="지역 다시 불러오기"
+              disabled={submitting}
               onPress={() => {
                 setRegionState(null);
                 setRegionAttempt(regionAttempt + 1);
@@ -162,7 +175,7 @@ export function CreateTripForm({
             <RegionOption
               key={region.code}
               label={region.name}
-              selected={selection === region}
+              selected={selection !== 'custom' && selection?.code === region.code}
               disabled={submitting}
               onPress={() => selectRegion(region)}
             />
@@ -178,7 +191,7 @@ export function CreateTripForm({
           <TripField
             label="지역 이름"
             value={customRegion}
-            onChangeText={setCustomRegion}
+            onChangeText={edit('region_name', setCustomRegion)}
             error={fieldErrors.region_name}
             editable={!submitting}
           />
@@ -190,7 +203,7 @@ export function CreateTripForm({
         label="시작일 (선택)"
         placeholder="YYYY-MM-DD"
         value={startDate}
-        onChangeText={setStartDate}
+        onChangeText={edit('start_date', setStartDate)}
         error={fieldErrors.start_date}
         editable={!submitting}
       />
@@ -198,14 +211,14 @@ export function CreateTripForm({
         label="종료일 (선택)"
         placeholder="YYYY-MM-DD"
         value={endDate}
-        onChangeText={setEndDate}
+        onChangeText={edit('end_date', setEndDate)}
         error={fieldErrors.end_date}
         editable={!submitting}
       />
       <TripField
         label="내 닉네임"
         value={nickname}
-        onChangeText={setNickname}
+        onChangeText={edit('nickname', setNickname)}
         error={fieldErrors.nickname}
         editable={!submitting}
       />
