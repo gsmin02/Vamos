@@ -1,13 +1,13 @@
 // 기기 토큰의 등록과 보관. 토큰은 기기 보안 저장소(iOS Keychain, Android Keystore)에 둔다(설계서 16.1).
 
-import { uuid } from 'expo';
-import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
 import { sendRequest } from '@/api/client';
 import { apiBaseUrl } from '@/api/config';
 import { ApiError } from '@/api/errors';
 import type { DeviceRegistration } from '@/api/types';
+
+import { installationPrefix, setSecureItem } from './secure-store';
 
 const LEGACY_TOKEN_KEY = 'vamos.device_token';
 
@@ -73,21 +73,6 @@ function tokenKey(baseUrl: string): string {
   return `${LEGACY_TOKEN_KEY}.${server}`;
 }
 
-function installationPrefix(): string {
-  // iOS Keychain은 앱 삭제 후 남을 수 있지만 앱의 문서 파일은 함께 지워진다(설계서 13.2).
-  const marker = new File(Paths.document, 'vamos.installation');
-  const savedId = marker.exists ? marker.textSync() : '';
-  if (savedId) {
-    return `${savedId}:`;
-  }
-  const id = uuid.v4();
-  if (!marker.exists) {
-    marker.create();
-  }
-  marker.writeSync(id);
-  return `${id}:`;
-}
-
 async function loadOrRegister(baseUrl: string): Promise<string> {
   const key = tokenKey(baseUrl);
   const prefix = installationPrefix();
@@ -108,7 +93,7 @@ async function registerAndSave(baseUrl: string, key: string, prefix: string): Pr
     validateBody: ({ device_token }) =>
       typeof device_token === 'string' && device_token.trim().length > 0,
   });
-  await SecureStore.setItemAsync(key, prefix + token);
+  await setSecureItem(key, prefix + token);
   return token;
 }
 

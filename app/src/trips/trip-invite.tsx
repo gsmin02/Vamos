@@ -4,14 +4,23 @@ import { ActivityIndicator, Button, ScrollView, Share, StyleSheet, Text, View } 
 
 import { getTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { Role } from '@/api/types';
 
-import { loadRecentInvite, useRecentInviteReissue, type RecentInvite } from './recent-invite';
+import {
+  forgetRecentInvite,
+  loadRecentInvite,
+  useRecentInviteReissue,
+  type RecentInvite,
+} from './recent-invite';
 
 type InviteState =
   | { name: string; role: Role; invite: RecentInvite | null; storageError: boolean }
   | { error: string }
   | null;
+
+// 여행방이 없거나 멤버가 아니다. 다시 조회해도 같다(api.md 3장).
+const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER'];
 
 function isActive(invite: RecentInvite | null): invite is RecentInvite {
   return invite !== null && !!invite.url && Date.parse(invite.expires_at) > Date.now();
@@ -39,6 +48,10 @@ export function TripInvite({ tripId }: { tripId: string }) {
         if (active) setState({ name: trip.name, role: trip.my_role, ...stored });
       })
       .catch((error: unknown) => {
+        // 다시 등록해 신원이 바뀐 기기처럼 이 여행방에 들어갈 수 없으면 이전 신원의 링크를 남기지 않는다(D30).
+        if (error instanceof ApiError && FINAL_ERRORS.includes(error.code)) {
+          void forgetRecentInvite(tripId);
+        }
         if (active) setState({ error: errorGuidance(error) });
       });
     return () => {

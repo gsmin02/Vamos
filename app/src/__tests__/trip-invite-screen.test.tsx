@@ -1,5 +1,12 @@
 import * as Clipboard from 'expo-clipboard';
-import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
+import {
+  act,
+  fireEvent,
+  renderRouter,
+  screen,
+  testRouter,
+  waitFor,
+} from 'expo-router/testing-library';
 import { userEvent } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
 import { Share, Text } from 'react-native';
@@ -14,6 +21,7 @@ import { saveRecentInvite } from '@/trips/recent-invite';
 jest.mock('@/api/endpoints', () => ({ getTrip: jest.fn(), reissueInvite: jest.fn() }));
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn() }));
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const trip: Trip = {
   trip_id: 'b89bfa96-cf56-44bc-99fa-1364b859042a',
@@ -193,6 +201,21 @@ describe('초대 공유', () => {
     await testRouter.push(invitePath);
     expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
   });
+
+  it.each([
+    ['NOT_A_MEMBER', 403],
+    ['NOT_FOUND', 404],
+  ] as const)(
+    '다시 등록한 기기처럼 %s를 받으면 저장해 둔 이전 신원의 링크를 지운다',
+    async (code, status) => {
+      await saveRecentInvite(trip.trip_id, invite);
+      jest.mocked(getTrip).mockRejectedValueOnce(new ApiError(code, 'rejected', status));
+      await openInvite();
+
+      expect(await screen.findByRole('alert')).toBeOnTheScreen();
+      await waitFor(() => expect(items.size).toBe(0));
+    },
+  );
 
   it('저장된 링크가 있어도 일반 멤버에게 표시하거나 재발급을 허용하지 않는다', async () => {
     await saveRecentInvite(trip.trip_id, invite);

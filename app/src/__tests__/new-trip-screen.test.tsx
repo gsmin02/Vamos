@@ -22,6 +22,7 @@ jest.mock('@/api/endpoints', () => ({
   listRegions: jest.fn(),
 }));
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
+jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
 
 const created: CreateTripResponse = {
   trip: {
@@ -51,6 +52,11 @@ const created: CreateTripResponse = {
     expires_at: '2099-12-31T10:00:00Z',
   },
 };
+
+/** 보안 저장소에 둔 초대 링크. 값 앞의 설치 표식(UUID:)을 뗀다. */
+function storedInvites() {
+  return [...items.values()].map((value) => JSON.parse(value.slice(value.indexOf(':') + 1)));
+}
 
 async function openForm() {
   await renderRouter(
@@ -93,7 +99,7 @@ describe('여행방 만들기', () => {
 
     expect(screen).toHavePathname('/');
     expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
-    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+    expect(storedInvites()).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
   });
@@ -259,7 +265,7 @@ describe('여행방 만들기', () => {
     });
     expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
     expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`);
-    expect([...items.values()].map((value) => JSON.parse(value))).toEqual([
+    expect(storedInvites()).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
     ]);
   });

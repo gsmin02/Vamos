@@ -109,6 +109,19 @@ describe('첫 실행 기기 등록(FR-014, 설계서 16.1)', () => {
     expect([...device.secureStore.items.values()]).toEqual([expect.stringMatching(/:new-token$/)]);
   });
 
+  it('iOS Keychain 상수가 있으면 이 기기에서 잠금 해제된 동안만 읽도록 토큰을 저장한다', async () => {
+    const device = newDevice();
+    Object.assign(device.secureStore, { WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 });
+    const save = jest.spyOn(device.secureStore, 'setItemAsync');
+    fakeFetch(BASE_URL, { 'POST /v1/devices': [deviceRegistered('token-1')] });
+
+    await launchApp(device).auth.getDeviceToken();
+
+    expect(save).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/:token-1$/), {
+      keychainAccessible: 6,
+    });
+  });
+
   it('여러 요청이 함께 토큰을 찾아도 기기 등록은 한 번만 하고 같은 토큰을 붙인다', async () => {
     const { api } = launchApp(newDevice());
     const requests = fakeFetch(BASE_URL, {

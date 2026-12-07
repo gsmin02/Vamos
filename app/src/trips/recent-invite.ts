@@ -5,6 +5,7 @@ import { apiBaseUrl } from '@/api/config';
 import { reissueInvite } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { Invite } from '@/api/types';
+import { installationPrefix, setSecureItem } from '@/auth/secure-store';
 
 export type RecentInvite = Pick<Invite, 'url' | 'expires_at'>;
 
@@ -32,10 +33,22 @@ export function saveRecentInvite(tripId: string, invite: RecentInvite): Promise<
   return saveInvite(inviteKey(tripId), invite);
 }
 
+/** 여행방의 최근 초대 링크를 지운다. 이 기기가 더 이상 그 여행방의 방장이 아닐 때 쓴다. */
+export async function forgetRecentInvite(tripId: string): Promise<void> {
+  const key = inviteKey(tripId);
+  unsaved.delete(key);
+  await SecureStore.deleteItemAsync(key).catch(() => undefined);
+}
+
+function isExpired(invite: RecentInvite): boolean {
+  return !(Date.parse(invite.expires_at) > Date.now());
+}
+
 async function saveInvite(key: string, invite: RecentInvite): Promise<boolean> {
   const recent = { url: invite.url, expires_at: invite.expires_at };
   try {
-    await SecureStore.setItemAsync(key, JSON.stringify(recent));
+    // 기기 토큰처럼 현재 설치에 묶어 앱을 다시 설치하면 이전 링크를 쓰지 않는다(설계서 13.2, D30).
+    await setSecureItem(key, installationPrefix() + JSON.stringify(recent));
     unsaved.delete(key);
     return true;
   } catch {
@@ -102,18 +115,34 @@ export function useRecentInviteReissue(tripId: string) {
   return { snapshot, getSnapshot, reissue };
 }
 
+/**
+ * 기기에 둔 최근 초대 링크. 만료된 링크는 만료 안내를 위해 한 번 돌려주고 저장소와 메모리에서 지운다.
+ * 이전 설치에서 저장한 링크는 지우고 없는 것으로 본다.
+ */
 export async function loadRecentInvite(tripId: string): Promise<InviteStorage> {
   const key = inviteKey(tripId);
   const inMemory = unsaved.get(key);
-  if (inMemory) return { invite: inMemory, storageError: true };
+  if (inMemory) {
+    if (!isExpired(inMemory)) return { invite: inMemory, storageError: true };
+    unsaved.delete(key);
+    return { invite: inMemory, storageError: false };
+  }
 
   try {
     const stored = await SecureStore.getItemAsync(key);
-    const invite: Partial<RecentInvite> | null = stored === null ? null : JSON.parse(stored);
-    if (typeof invite?.url === 'string' && typeof invite.expires_at === 'string') {
-      return { invite: { url: invite.url, expires_at: invite.expires_at }, storageError: false };
+    if (stored === null) return { invite: null, storageError: false };
+    const prefix = installationPrefix();
+    if (!stored.startsWith(prefix)) {
+      await SecureStore.deleteItemAsync(key);
+      return { invite: null, storageError: false };
     }
-    return { invite: null, storageError: false };
+    const invite: Partial<RecentInvite> | null = JSON.parse(stored.slice(prefix.length));
+    if (typeof invite?.url !== 'string' || typeof invite.expires_at !== 'string') {
+      return { invite: null, storageError: false };
+    }
+    const recent = { url: invite.url, expires_at: invite.expires_at };
+    if (isExpired(recent)) await SecureStore.deleteItemAsync(key);
+    return { invite: recent, storageError: false };
   } catch {
     return { invite: null, storageError: true };
   }
