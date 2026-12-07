@@ -192,7 +192,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           matches &&
           pending.openPlace &&
           AppState.currentState === 'active' &&
-          result.share.status !== 'CONFIRMED'
+          result.share.status !== 'CONFIRMED' &&
+          result.share.status !== 'DISCARDED'
         ) {
           openPlace(result.share);
         }
@@ -260,11 +261,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         );
         tripIds.forEach((tripId) => tripsToRefresh.current.delete(tripId));
         setStaleTrips(new Set(tripsToRefresh.current));
+        // 목록은 버린 항목을 빼고 준다(api.md 7.11). 다시 읽은 여행방에 없는 항목은 버려진 것이다.
+        const discarded = (saved: CreatedShare) =>
+          tripIds.includes(saved.trip_id) && !shares.has(saved.share_id);
         setSavedByRequest((current) =>
           Object.fromEntries(
             Object.entries(current).map(([requestId, saved]) => [
               requestId,
-              { ...saved, ...shares.get(saved.share_id) },
+              discarded(saved)
+                ? { ...saved, status: 'DISCARDED' }
+                : { ...saved, ...shares.get(saved.share_id) },
             ]),
           ),
         );
@@ -464,6 +470,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
                   })
                 }
               />
+            </>
+          ) : saved.status === 'DISCARDED' ? (
+            // 버린 항목은 해석·확정할 수 없다(api.md 8.1). 장소 확인하기를 두지 않는다.
+            <>
+              <Text style={styles.cardTitle}>버린 공유 항목이에요</Text>
+              <Text style={styles.hint} numberOfLines={1}>
+                {saved.source_url ?? saved.shared_text}
+              </Text>
             </>
           ) : (
             <>

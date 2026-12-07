@@ -462,6 +462,43 @@ describe('S5 공유 받기: 저장 완료', () => {
   });
 });
 
+describe('S5 공유 받기: 버린 공유 항목', () => {
+  const LIST_SHARES = `GET /v1/trips/${TRIP_ID}/shares`;
+
+  it('재전송 응답이 이미 버린 항목이면 장소 확인 대신 버렸다고 알린다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(200, share({ status: 'DISCARDED' }))],
+    });
+    await renderShareScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+
+    expect(await screen.findByText('버린 공유 항목이에요')).toBeOnTheScreen();
+    expect(screen.queryByText('저장했어요')).toBeNull();
+    expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
+  });
+
+  it('S6에서 돌아왔을 때 목록에 없는 항목은 버린 것으로 바꿔 장소 확인하기를 없앤다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+      [LIST_SHARES]: [jsonResponse(200, { shares: [] })],
+    });
+    await renderShareScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    await fireEvent.press(await screen.findByRole('button', { name: '장소 확인하기' }));
+    expect(screen).toHavePathname(`/shares/${SHARE_ID}`);
+
+    await testRouter.back();
+
+    expect(await screen.findByText('버린 공유 항목이에요')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: '장소 확인하기' })).toBeNull();
+  });
+});
+
 describe('S5 공유 받기: 이미 후보가 된 링크', () => {
   it('응답 항목이 CONFIRMED면 "이미 후보에 있어요"와 함께 S8 후보 상세로 안내한다 (15 데이터 오류)', async () => {
     fakeFetch(BASE_URL, {
