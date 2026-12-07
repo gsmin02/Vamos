@@ -203,6 +203,25 @@ describe('요청 경계', () => {
     expect(await request).toMatchObject({ code: 'NETWORK_ERROR' });
   });
 
+  // setTimeout은 0 이하·NaN을 0으로, 2^31-1을 넘는 값(Infinity 포함)을 1로 바꿔 바로 멈춘다.
+  it.each([0, -1, NaN, Infinity, 2 ** 31])(
+    'timeoutMs가 %p이면 앱의 오류라 보내지 않고 NETWORK_ERROR가 아닌 RangeError를 던진다',
+    async (timeoutMs) => {
+      const requests = fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, {})] });
+
+      await expect(sendRequest('GET', '/health', { timeoutMs })).rejects.toThrow(RangeError);
+      expect(requests).toHaveLength(0);
+    },
+  );
+
+  it('timeoutMs는 setTimeout이 받는 가장 큰 값(2^31-1)까지 쓴다', async () => {
+    fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, { status: 'ok' })] });
+
+    await expect(sendRequest('GET', '/health', { timeoutMs: 2 ** 31 - 1 })).resolves.toEqual({
+      status: 'ok',
+    });
+  });
+
   it('제한 시간 안에 온 응답은 그대로 받는다', async () => {
     fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, { status: 'ok' })] });
 
