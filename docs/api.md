@@ -466,7 +466,7 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
-| `name` | string | O | 1~30자, 제어 문자(U+0000~U+001F, U+007F) 금지 |
+| `name` | string | O | 1~30자, 제어 문자(U+0000~U+001F, U+007F) 금지. 앞뒤의 공백·개행·탭은 지운 뒤 검사한다(아래 "제어 문자 금지"도 같다) |
 | `region_code` | string | X | `GET /v1/regions`의 코드. 목록에 없는 코드는 422 `INVALID_INPUT` |
 | `region_name` | string | O | 1~30자, 제어 문자 금지. 목록에서 고르면 그 지역 이름을 보낸다. `region_code`가 있는데 이름이 다르면 422 `INVALID_INPUT`(`field`: `region_name`) |
 | `start_date` | date | X | |

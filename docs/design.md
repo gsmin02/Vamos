@@ -678,6 +678,7 @@ Candidate 1 ── N  Comment (Should)
 | shared_by | UUID | O | — | FK User, 멤버여야 함 |
 | source_url | TEXT | X | https://… | http/https, 2048자 이하. 스크린샷이면 NULL |
 | normalized_url | TEXT | X | 추적 파라미터 제거 | 캐시 키 |
+| normalized_url_hash | VARCHAR(64) | X | SHA-256 해시 | normalized_url의 해시. normalized_url과 함께 있거나 함께 없다(DB CHECK). 버리지 않은 항목은 UNIQUE(trip_id, normalized_url_hash)(부분 인덱스, D22·D29) |
 | source_type | ENUM | O | INSTAGRAM | INSTAGRAM, NAVER_BLOG, NAVER_MAP, KAKAO_MAP, SCREENSHOT, OTHER |
 | shared_text | TEXT | X | 공유 텍스트 | 2000자 이하 |
 | meta_title | VARCHAR(200) | X | 링크 제목 | 본문·설명은 저장하지 않음(NFR-007) |
