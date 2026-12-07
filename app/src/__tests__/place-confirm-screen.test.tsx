@@ -796,6 +796,23 @@ describe('S6 장소 확인: AI로 다시 찾기 (FR-007, D25)', () => {
     },
   );
 
+  it('AI 실패 안내 뒤 빈 검색어로 다시 검색하면 검색어 안내만 남긴다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockRejectedValueOnce(new ApiError('AI_NO_RESULT', '', 422));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: 'AI로 다시 찾기' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(AI_FAILED);
+
+    await fireEvent.changeText(screen.getByLabelText('검색어'), '  ');
+    await fireEvent.press(screen.getByRole('button', { name: '다시 검색' }));
+
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.queryByText(AI_FAILED)).toBeNull();
+    expect(searchShare).not.toHaveBeenCalled();
+  });
+
   it('AI 재해석 중 화면을 떠나면 제한 시간 타이머를 지워 복귀 뒤에도 실패를 안내하지 않는다', async () => {
     const response = Promise.withResolvers<ResolveResult>();
     jest

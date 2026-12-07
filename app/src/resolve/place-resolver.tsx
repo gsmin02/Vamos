@@ -113,6 +113,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   function search() {
     if (busy || pending()) return;
+    setAiError(null);
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
@@ -120,7 +121,6 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     }
     searchPending.current = true;
     setQueryError(null);
-    setAiError(null);
     setSearching(true);
     const isCurrent = begin();
     searchShare(shareId, { query: checked.query }).then(
