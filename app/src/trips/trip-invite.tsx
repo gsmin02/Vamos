@@ -178,11 +178,11 @@ export function TripInvite({ tripId }: { tripId: string }) {
                 onPress={() => sendInviteLink('share')}
               />
             </View>
-          ) : (
+          ) : invite || !storageError ? (
             <Text style={styles.text}>
               {invite ? '초대 링크가 만료됐어요.' : '기기에 저장된 초대 링크가 없어요.'}
             </Text>
-          )}
+          ) : null}
           <View style={styles.card}>
             <Text style={styles.text}>새 링크를 발급하면 이전 링크는 사용할 수 없어요.</Text>
             <Button
@@ -193,8 +193,9 @@ export function TripInvite({ tripId }: { tripId: string }) {
           </View>
           {storageError ? (
             <Text accessibilityRole="alert" style={styles.error}>
-              기기 보안 저장소에 접근하지 못했어요. 앱을 닫으면 이 링크가 사라질 수 있어요. 그때는
-              초대 링크를 다시 발급해 주세요.
+              {activeInvite
+                ? '기기 보안 저장소에 접근하지 못했어요. 앱을 닫으면 이 링크가 사라질 수 있어요. 그때는 초대 링크를 다시 발급해 주세요.'
+                : '기기 보안 저장소에 접근하지 못해 저장된 초대 링크를 불러오지 못했어요. 초대 링크를 다시 발급해 주세요.'}
             </Text>
           ) : null}
           {feedback ? (

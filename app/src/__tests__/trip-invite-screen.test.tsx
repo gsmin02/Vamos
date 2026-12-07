@@ -334,4 +334,17 @@ describe('초대 공유', () => {
     save.mockRestore();
     await saveRecentInvite(trip.trip_id, replacement);
   });
+
+  it('보안 저장소를 읽지 못하면 링크가 없다고 하지 않고 불러오지 못했다고 안내한다', async () => {
+    jest.spyOn(SecureStore, 'getItemAsync').mockRejectedValueOnce(new Error('storage unavailable'));
+    await openInvite();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/저장된 초대 링크를 불러오지 못했어요/);
+    expect(alert).toHaveTextContent(/초대 링크를 다시 발급해 주세요/);
+    // 화면에 링크가 없으므로 "이 링크"를 가리키지 않는다.
+    expect(alert).not.toHaveTextContent(/이 링크/);
+    expect(screen.queryByText('기기에 저장된 초대 링크가 없어요.')).toBeNull();
+    expect(screen.getByRole('button', { name: '초대 링크 재발급' })).toBeOnTheScreen();
+  });
 });
