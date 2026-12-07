@@ -618,3 +618,141 @@ it('추천 이유 초안을 쓰는 중 의사 표시를 저장해도 추천 이�
   expect(screen.getByDisplayValue('주차가 편해요')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: '후보 정보 저장' })).toBeEnabled();
 });
+
+function errorResponse(status: number, code: string) {
+  return jsonResponse(status, { error: { code, message: '서버 오류 문구', field: null } });
+}
+
+const OFFLINE = '서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.';
+const NOT_A_MEMBER = '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.';
+const RETRY_LATER = '잠시 후 다시 시도해 주세요.';
+
+/** 오프라인·403·500 실패 응답과 그때의 안내 문구. */
+const writeFailures = [
+  ['오프라인', () => new TypeError('Network request failed'), OFFLINE],
+  ['403 NOT_A_MEMBER', () => errorResponse(403, 'NOT_A_MEMBER'), NOT_A_MEMBER],
+  ['500 INTERNAL_ERROR', () => errorResponse(500, 'INTERNAL_ERROR'), RETRY_LATER],
+] as const;
+
+it.each([
+  ...writeFailures,
+  ['404 NOT_FOUND', () => errorResponse(404, 'NOT_FOUND'), '찾을 수 없어요.'],
+] as const)(
+  '처음 조회가 실패하면(%s) 안내와 다시 시도를 보여 주고 다시 시도로 복구한다',
+  async (_name, failure, message) => {
+    const requests = fakeFetch(BASE_URL, {
+      [GET]: [failure(), jsonResponse(200, candidate)],
+    });
+    await openCandidate();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.queryByText(candidate.place.name)).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
+
+    expect(await screen.findByText(candidate.place.name)).toBeOnTheScreen();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+    expect(requestLines(requests)).toEqual([GET, GET]);
+  },
+);
+
+it.each(writeFailures)(
+  '후보 정보 저장이 실패하면(%s) 잠금을 풀고 안내하며 범주·추천 이유 초안을 남겨 다시 저장할 수 있다',
+  async (_name, failure, message) => {
+    const edited: CandidateDetail = {
+      ...candidate,
+      categories: ['CAFE', 'SHOP'],
+      reason: '노을이 예뻐요',
+    };
+    const requests = fakeFetch(BASE_URL, {
+      [GET]: [candidate, edited].map((detail) => jsonResponse(200, detail)),
+      [PATCH]: [failure(), jsonResponse(200, edited)],
+    });
+    await openCandidate();
+    await fireEvent.press(await screen.findByRole('checkbox', { name: '쇼핑' }));
+    await fireEvent.changeText(screen.getByLabelText('추천 이유'), edited.reason!);
+    await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+
+    expect(await screen.findByText(message)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '후보 정보 저장' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: '쇼핑' })).toBeChecked();
+    expect(screen.getByDisplayValue(edited.reason!)).toBeOnTheScreen();
+    expect(requestLines(requests)).toEqual([GET, PATCH]);
+
+    await fireEvent.press(screen.getByRole('button', { name: '후보 정보 저장' }));
+    await screen.findByRole('button', { name: '후보 정보 저장', disabled: true });
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.getByRole('checkbox', { name: '쇼핑' })).toBeChecked();
+    expect(screen.getByDisplayValue(edited.reason!)).toBeOnTheScreen();
+    expect(requestLines(requests)).toEqual([GET, PATCH, PATCH, GET]);
+    const bodies = requests.filter(({ method }) => method === 'PATCH').map(({ body }) => body);
+    expect(bodies).toEqual([
+      JSON.stringify({ categories: ['CAFE', 'SHOP'], reason: edited.reason }),
+      JSON.stringify({ categories: ['CAFE', 'SHOP'], reason: edited.reason }),
+    ]);
+  },
+);
+
+it.each(writeFailures)(
+  '의사 표시 저장이 409 외로 실패하면(%s) 잠금을 풀고 안내하며 의사·사유·메모 초안을 남겨 다시 저장할 수 있다',
+  async (_name, failure, message) => {
+    const hard: CandidateDetail = {
+      ...candidate,
+      my_vote: { choice: 'HARD', hard_reason: 'BUDGET', memo: '비싸요', updated_at: TIME },
+      votes: { ...candidate.votes, hard: 1, voted: 4, not_voted: 0 },
+      hard_reasons: [{ reason: 'BUDGET', count: 1 }],
+      hard_memos: [{ reason: 'BUDGET', memo: '비싸요' }],
+    };
+    const requests = fakeFetch(BASE_URL, {
+      [GET]: [candidate, hard].map((detail) => jsonResponse(200, detail)),
+      [PUT]: [
+        failure(),
+        jsonResponse(200, { candidate_id: ID, ...hard.my_vote, votes: hard.votes }),
+      ],
+    });
+    await openCandidate();
+    await fireEvent.press(await screen.findByRole('radio', { name: '어려워요' }));
+    await fireEvent.press(screen.getByRole('radio', { name: '예산' }));
+    await fireEvent.changeText(screen.getByLabelText('어려워요 메모'), '비싸요');
+    await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+
+    expect(await screen.findByText(message)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: '의사 표시 저장' })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: '어려워요' })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: '어려워요' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: '예산' })).toBeChecked();
+    expect(screen.getByDisplayValue('비싸요')).toBeOnTheScreen();
+    expect(screen.queryByText('확정된 후보는 의사를 바꿀 수 없어요.')).toBeNull();
+    expect(requestLines(requests)).toEqual([GET, PUT]);
+
+    await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+    expect(await screen.findByText('예산 1명')).toBeOnTheScreen();
+    expect(screen.queryByText(message)).toBeNull();
+    expect(screen.getByRole('radio', { name: '예산' })).toBeChecked();
+    expect(requestLines(requests)).toEqual([GET, PUT, PUT, GET]);
+    const body = JSON.stringify({ choice: 'HARD', hard_reason: 'BUDGET', memo: '비싸요' });
+    expect(requests.filter(({ method }) => method === 'PUT').map((r) => r.body)).toEqual([
+      body,
+      body,
+    ]);
+  },
+);
+
+it('출처 링크를 열지 못하면 안내한다', async () => {
+  fakeFetch(BASE_URL, { [GET]: [jsonResponse(200, candidate)] });
+  const openURL = jest.spyOn(Linking, 'openURL').mockRejectedValueOnce(new Error('no handler'));
+  await openCandidate();
+  await fireEvent.press(await screen.findByRole('link', { name: source.meta_title! }));
+
+  expect(openURL).toHaveBeenCalledWith(URL);
+  expect(await screen.findByRole('alert')).toHaveTextContent('출처 링크를 열지 못했어요.');
+});
+
+it('출처가 없으면 없다고 안내하고 링크를 그리지 않는다', async () => {
+  fakeFetch(BASE_URL, { [GET]: [jsonResponse(200, { ...candidate, sources: [] })] });
+  await openCandidate();
+
+  expect(await screen.findByText('등록된 출처가 없어요.')).toBeOnTheScreen();
+  expect(screen.queryByRole('link')).toBeNull();
+});
