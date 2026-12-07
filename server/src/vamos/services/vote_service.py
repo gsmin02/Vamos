@@ -1,5 +1,6 @@
 """의사 표시 저장과 집계(api.md 7.19)."""
 
+import re
 import sqlite3
 from collections.abc import Callable
 from time import sleep
@@ -16,6 +17,7 @@ from vamos.services.candidate_service import VoteCounts, count_votes
 
 _MAX_SAVE_RETRIES = 3
 _MAX_MEMO_LENGTH = 100
+_UNSTORABLE_MEMO_CHARACTERS = re.compile("[\x00\ud800-\udfff]")
 
 
 def _validate_vote(choice: Choice, hard_reason: HardReason | None, memo: str | None) -> str | None:
@@ -32,7 +34,7 @@ def _validate_vote(choice: Choice, hard_reason: HardReason | None, memo: str | N
     if memo is None:
         return None
     memo = memo.strip()
-    if "\x00" in memo or len(memo) > _MAX_MEMO_LENGTH:
+    if _UNSTORABLE_MEMO_CHARACTERS.search(memo) or len(memo) > _MAX_MEMO_LENGTH:
         raise APIError(ErrorCode.INVALID_INPUT, field="memo")
     return memo or None
 

@@ -1,5 +1,6 @@
 """후보 의사 표시(S-09) 테스트."""
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -192,6 +193,8 @@ def test_vote_counts_ignore_former_member(
         ({"choice": "HARD", "hard_reason": "DIET", "memo": 10}, "INVALID_INPUT", "memo"),
         ({"choice": "HARD", "hard_reason": "DIET", "memo": "가" * 101}, "INVALID_INPUT", "memo"),
         ({"choice": "HARD", "hard_reason": "DIET", "memo": "가\x00나"}, "INVALID_INPUT", "memo"),
+        ({"choice": "HARD", "hard_reason": "DIET", "memo": "\ud800"}, "INVALID_INPUT", "memo"),
+        ({"choice": "HARD", "hard_reason": "DIET", "memo": "\udfff"}, "INVALID_INPUT", "memo"),
         ({"choice": "WANT", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
         ({"choice": "NEUTRAL", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
         ({"choice": "WANT", "memo": "  "}, "INVALID_INPUT", "memo"),
@@ -207,7 +210,11 @@ def test_vote_rejects_invalid_input(
     code: str,
     field: str,
 ) -> None:
-    response = client.put(f"/v1/candidates/{candidate_id}/vote", json=payload, headers=auth_headers)
+    response = client.put(
+        f"/v1/candidates/{candidate_id}/vote",
+        content=json.dumps(payload),
+        headers={**auth_headers, "Content-Type": "application/json"},
+    )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == code
     assert response.json()["error"]["field"] == field
