@@ -379,6 +379,22 @@ describe('S5 공유 받기: 링크가 아닌 입력', () => {
     expect(shareBodies(requests)).toHaveLength(1);
   });
 
+  it('긴 거절 항목은 수정하기·삭제 버튼의 접근성 이름에서 40자로 줄인다', async () => {
+    const long = '해운대 바다가 보이는 카페 '.repeat(20);
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(422, { error: { code: 'INVALID_INPUT', message: '', field: 'text' } }),
+      ],
+    });
+    addToOutbox(TRIP_ID, { text: long });
+    await renderShareScreen();
+
+    const short = `${[...long].slice(0, 40).join('')}…`;
+    expect(await screen.findByRole('button', { name: `${short} 수정하기` })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: `${short} 삭제` })).toBeOnTheScreen();
+  });
+
   it('링크 탭에 붙여넣은 공백 든 장소명은 링크 없이도 text로 보낸다 (D42)', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],

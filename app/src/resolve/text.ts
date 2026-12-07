@@ -9,6 +9,14 @@ export function codePointLength(value: string): number {
   return [...value].length;
 }
 
+const LABEL_MAX = 40;
+
+/** 버튼 접근성 이름에 넣을 항목 이름. 공유 텍스트는 2000자까지라 스크린 리더가 읽을 만큼만 남긴다. */
+export function shortLabel(value: string): string {
+  const chars = [...value];
+  return chars.length > LABEL_MAX ? `${chars.slice(0, LABEL_MAX).join('')}…` : value;
+}
+
 /** 검색어(1~100자, D23). 맞으면 보낼 값, 아니면 안내 문구를 준다. */
 export function checkQuery(input: string): { query: string } | { error: string } {
   const query = trimTripText(input);

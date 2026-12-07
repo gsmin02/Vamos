@@ -17,6 +17,7 @@ import { listShares, listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreatedShare, CreateTripResponse, Trip, TripSummary } from '@/api/types';
+import { shortLabel } from '@/resolve/text';
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
@@ -546,13 +547,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         .filter((item) => item.client_request_id !== editing?.client_request_id)
         .map((item) => {
           const label = item.url ?? item.text;
+          const name = shortLabel(label ?? '');
           return (
             <View key={item.client_request_id} style={styles.card}>
               <Text style={styles.cardTitle}>{label}</Text>
               <Text style={styles.error}>{rejectionGuidance(item)}</Text>
               <Button
                 title="수정하기"
-                accessibilityLabel={`${label} 수정하기`}
+                accessibilityLabel={`${name} 수정하기`}
                 onPress={() => {
                   awaiting.current = null;
                   setDraft(editDraft(item));
@@ -562,7 +564,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
               <Button
                 title="삭제"
                 color="#b3261e"
-                accessibilityLabel={`${label} 삭제`}
+                accessibilityLabel={`${name} 삭제`}
                 onPress={() => remove(item)}
               />
             </View>
