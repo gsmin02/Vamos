@@ -345,8 +345,12 @@ def _wait_until_gone(pid: int, timeout: float = 10) -> bool:
     return False
 
 
-def test_stops_cloudflared_on_sigterm(fake_bin: Path, tmp_path: Path) -> None:
-    """실행 스크립트만 SIGTERM으로 끝나도 cloudflared가 남아 로컬 서버를 계속 노출하지 않는다."""
+# SIGHUP은 터미널 없이 실행 스크립트에만 온 경우다(터미널을 닫으면 cloudflared도 함께 받는다).
+@pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_stops_cloudflared_on_stop_signal(
+    fake_bin: Path, tmp_path: Path, stop_signal: signal.Signals
+) -> None:
+    """실행 스크립트만 종료 신호로 끝나도 cloudflared가 남아 로컬 서버를 계속 노출하지 않는다."""
     pid_file = tmp_path / "cloudflared.pid"
     env = _env_with_fake(
         fake_bin, tmp_path, log=STARTUP_LOG, shutdown_log="", pid_file=str(pid_file)
@@ -365,15 +369,30 @@ def test_stops_cloudflared_on_sigterm(fake_bin: Path, tmp_path: Path) -> None:
             if b"PUBLIC_BASE_URL=" in line:
                 break
         cloudflared = int(pid_file.read_text(encoding="utf-8"))
-        runner.send_signal(signal.SIGTERM)
+        runner.send_signal(stop_signal)
         runner.communicate(timeout=30)
     finally:
         if runner.poll() is None:
             os.killpg(runner.pid, signal.SIGKILL)
             runner.wait()
 
-    assert runner.returncode == 128 + signal.SIGTERM
+    assert runner.returncode == 128 + stop_signal
     assert _wait_until_gone(cloudflared), "cloudflared가 실행 스크립트 종료 뒤에도 남아 있다"
+
+
+def test_ignores_stop_signals_while_stopping(dev_tunnel: ModuleType) -> None:
+    """cloudflared를 끝내는 동안 종료 신호가 다시 와도 정리(terminate 뒤 kill)를 끊지 않는다."""
+    saved = {stop_signal: signal.getsignal(stop_signal) for stop_signal in dev_tunnel.STOP_SIGNALS}
+    try:
+        with pytest.raises(SystemExit) as exited:
+            dev_tunnel._exit_on_signal(signal.SIGTERM, None)
+
+        assert exited.value.code == 128 + signal.SIGTERM
+        for stop_signal in dev_tunnel.STOP_SIGNALS:
+            assert signal.getsignal(stop_signal) == signal.SIG_IGN
+    finally:
+        for stop_signal, handler in saved.items():
+            signal.signal(stop_signal, handler)
 
 
 def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path, tmp_path: Path) -> None:

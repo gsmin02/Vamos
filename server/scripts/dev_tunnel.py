@@ -48,6 +48,8 @@ INHERITED_ENV = frozenset(
 )
 # 종료 요청을 받은 cloudflared가 연결을 정리하며 기다릴 시간(초). 넘기면 강제로 끝낸다.
 STOP_TIMEOUT = 10
+# 이 신호로 스크립트만 끝나도 아래 finally에서 cloudflared를 끝낸다.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 # 새 주소는 cloudflared가 상자로 그린 안내 안에 있다.
 # 오류 로그에 나오는 api.trycloudflare.com 같은 상자 밖 주소는 새 주소가 아니다.
@@ -126,8 +128,9 @@ def main() -> int:
         )
         return 1
 
-    # SIGTERM으로 끝날 때도 아래 finally에서 cloudflared를 끝내도록 예외로 바꾼다.
-    signal.signal(signal.SIGTERM, _exit_on_signal)
+    # 종료 신호로 끝날 때도 아래 finally에서 cloudflared를 끝내도록 예외로 바꾼다.
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, _exit_on_signal)
     with subprocess.Popen(
         tunnel_command(cloudflared),
         stdout=subprocess.PIPE,
@@ -156,6 +159,9 @@ def main() -> int:
 
 
 def _exit_on_signal(signum: int, _frame: FrameType | None) -> None:
+    # 정리 중에 신호가 다시 오면 kill까지 가지 못하고 끝나므로 이후 신호는 무시한다.
+    for stop_signal in STOP_SIGNALS:
+        signal.signal(stop_signal, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 
