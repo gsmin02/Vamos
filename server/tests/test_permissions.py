@@ -269,7 +269,7 @@ def test_allowed_user_passes_permission_check(
 
     response = trip.call(client, endpoint, headers)
 
-    assert 200 <= response.status_code < 300, response.json()
+    assert 200 <= response.status_code < 300, response.text
 
 
 @pytest.mark.parametrize("endpoint", PUBLIC_ENDPOINTS, ids=str)
