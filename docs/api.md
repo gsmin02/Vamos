@@ -595,10 +595,12 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
 | `provider` | Provider | O | `KAKAO` |
-| `provider_place_id` | string | O | 1~40자 |
-| `query` | string | O | 1~100자. 이 장소를 찾은 ResolveResult의 `query` |
-| `categories` | Category[] | X | 1~3개, 중복 없음. 생략하거나 `null`이면 고른 장소의 `category_hint` |
-| `reason` | string \| null | X | 추천 이유, 200자 이하 |
+| `provider_place_id` | string | O | 앞뒤 공백을 지운 뒤 1~40자. NUL 문자(U+0000) 금지 |
+| `query` | string | O | 앞뒤 공백을 지운 뒤 1~100자. NUL 문자 금지. 이 장소를 찾은 ResolveResult의 `query` |
+| `categories` | Category[] | X | 1~3개, 중복 없음. 생략하거나 `null`이면 고른 장소의 `category_hint`. 배열이 아니면 422 `INVALID_INPUT`, 0개·4개 이상·중복·허용값 밖이면 422 `INVALID_CATEGORY`(`field`는 `categories`) |
+| `reason` | string \| null | X | 추천 이유. 앞뒤 공백을 지운 뒤 200자 이하, NUL 문자 금지. 공백만 있으면 `null`로 저장 |
+
+길이를 넘거나 NUL 문자가 있으면 422 `INVALID_INPUT`이다.
 
 서버는 `query`로 여행 지역 범위를 다시 검색해 `provider_place_id`를 찾는다(D14). 캐시는 제공자가 허용할 때 우선 조회하며 Kakao Local은 실시간으로 조회한다(D33).
 
