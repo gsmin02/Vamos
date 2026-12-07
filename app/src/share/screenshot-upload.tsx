@@ -18,20 +18,28 @@ const PICK_FAILED_GUIDANCE = '이미지를 열지 못했어요. 다시 시도해
 // 같은 이미지를 다시 올려도 결과가 같은 오류다.
 const FINAL_ERRORS: readonly string[] = ['INVALID_IMAGE', 'NOT_FOUND', 'NOT_A_MEMBER'];
 
+// 실패·저장 상태는 대상 여행방을 함께 둔다. 다시 올리기는 그 여행방으로 보낸다.
 type Status =
   | { kind: 'idle' }
   | { kind: 'uploading' }
-  | { kind: 'failed'; message: string; retry: ScreenshotImage | null; placeName: boolean }
-  | { kind: 'saved'; result: ResolveResult };
+  | {
+      kind: 'failed';
+      tripId: string;
+      message: string;
+      retry: ScreenshotImage | null;
+      placeName: boolean;
+    }
+  | { kind: 'saved'; tripId: string; result: ResolveResult };
 
-function failure(error: unknown, image: ScreenshotImage): Status {
+function failure(error: unknown, tripId: string, image: ScreenshotImage): Status {
   if (error instanceof ApiError && error.code === 'EXTERNAL_UNAVAILABLE') {
     // 글자 인식 장애. 공유 항목은 만들어지지 않았고 이미지는 기기에 있다(D27).
-    return { kind: 'failed', message: UNAVAILABLE_GUIDANCE, retry: image, placeName: true };
+    return { kind: 'failed', tripId, message: UNAVAILABLE_GUIDANCE, retry: image, placeName: true };
   }
   const final = error instanceof ApiError && FINAL_ERRORS.includes(error.code);
   return {
     kind: 'failed',
+    tripId,
     message: errorGuidance(error),
     retry: final ? null : image,
     placeName: false,
@@ -54,6 +62,12 @@ export function ScreenshotUpload({ tripId, onEnterPlaceName }: Props) {
   const begin = useLatestRequest();
   const uploading = status.kind === 'uploading';
 
+  // 다른 여행방을 고르면 이전 여행방의 안내와 다시 올릴 이미지를 지운다.
+  // 올리는 동안 바꿨다면 응답이 온 뒤 지운다.
+  if ((status.kind === 'failed' || status.kind === 'saved') && status.tripId !== tripId) {
+    setStatus({ kind: 'idle' });
+  }
+
   function openPlace(shareId: string) {
     router.push({ pathname: '/shares/[shareId]', params: { shareId } });
   }
@@ -65,13 +79,13 @@ export function ScreenshotUpload({ tripId, onEnterPlaceName }: Props) {
     uploadScreenshot(targetTripId, image).then(
       (result) => {
         pending.current = false;
-        setStatus({ kind: 'saved', result });
+        setStatus({ kind: 'saved', tripId: targetTripId, result });
         // 화면을 떠난 뒤 받은 응답이면 이동하지 않고 카드로만 알린다.
         if (isCurrent()) openPlace(result.share_id);
       },
       (error: unknown) => {
         pending.current = false;
-        setStatus(failure(error, image));
+        setStatus(failure(error, targetTripId, image));
       },
     );
   }
@@ -88,15 +102,21 @@ export function ScreenshotUpload({ tripId, onEnterPlaceName }: Props) {
     pending.current = false;
     if (picked === null) return;
     if ('error' in picked) {
-      setStatus({ kind: 'failed', message: picked.error, retry: null, placeName: false });
+      setStatus({
+        kind: 'failed',
+        tripId,
+        message: picked.error,
+        retry: null,
+        placeName: false,
+      });
       return;
     }
     upload(tripId, picked.image);
   }
 
-  function retry(image: ScreenshotImage) {
-    if (tripId === null || pending.current) return;
-    upload(tripId, image);
+  function retry(targetTripId: string, image: ScreenshotImage) {
+    if (pending.current) return;
+    upload(targetTripId, image);
   }
 
   return (
@@ -117,8 +137,7 @@ export function ScreenshotUpload({ tripId, onEnterPlaceName }: Props) {
           {status.retry ? (
             <Button
               title="같은 이미지 다시 올리기"
-              disabled={tripId === null}
-              onPress={() => status.retry && retry(status.retry)}
+              onPress={() => status.retry && retry(status.tripId, status.retry)}
             />
           ) : null}
           {status.placeName ? (

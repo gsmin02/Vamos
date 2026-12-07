@@ -82,6 +82,13 @@ const NO_CLUE = resolveResult({
   fail_reason: 'NO_CLUE',
 });
 
+const OTHER_TRIP = {
+  ...TRIP,
+  trip_id: '00000000-0000-4000-8000-000000000009',
+  name: '제주 3박 4일',
+  region_name: '제주',
+};
+
 function picked(asset: { mimeType?: string; fileSize?: number } = {}): ImagePickerResult {
   return {
     canceled: false,
@@ -116,9 +123,9 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-async function renderShareScreen(initialUrl = `/share?tripId=${TRIP_ID}`) {
+async function renderShareScreen(initialUrl = `/share?tripId=${TRIP_ID}`, trips = [TRIP]) {
   const requests = fakeFetch(BASE_URL, {
-    [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+    [TRIPS]: [jsonResponse(200, { trips })],
     [`POST /v1/shares/${SHARE_ID}/resolve`]: [jsonResponse(200, NO_CLUE)],
   });
   await renderRouter(
@@ -380,5 +387,54 @@ describe('S5 스크린샷 올리기 (FR-008, US-06)', () => {
     await testRouter.back();
     expect(screen).toHavePathname('/share');
     expect(await screen.findByText('스크린샷을 저장했어요.')).toBeOnTheScreen();
+  });
+
+  describe('여행방을 바꾸면 이전 여행방의 업로드 상태를 지운다', () => {
+    function retryButton() {
+      return screen.queryByRole('button', { name: '같은 이미지 다시 올리기' });
+    }
+
+    it('실패 안내와 다시 올릴 이미지를 지우고, 원래 여행방으로 돌아와도 되살리지 않는다', async () => {
+      jest
+        .mocked(uploadScreenshot)
+        .mockRejectedValueOnce(new ApiError('EXTERNAL_UNAVAILABLE', '', 503));
+      await renderShareScreen(undefined, [TRIP, OTHER_TRIP]);
+      await fireEvent.press(chooseButton());
+      expect(await screen.findByRole('alert')).toHaveTextContent(UNAVAILABLE);
+
+      await fireEvent.press(screen.getByRole('radio', { name: OTHER_TRIP.name }));
+      expect(screen.queryByText(UNAVAILABLE)).toBeNull();
+      expect(retryButton()).toBeNull();
+      expect(screen.queryByRole('button', { name: '장소명 입력하기' })).toBeNull();
+
+      await fireEvent.press(screen.getByRole('radio', { name: TRIP.name }));
+      expect(screen.queryByText(UNAVAILABLE)).toBeNull();
+      expect(retryButton()).toBeNull();
+      expect(uploadScreenshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('저장 카드를 지운다', async () => {
+      await renderShareScreen(undefined, [TRIP, OTHER_TRIP]);
+      await fireEvent.press(chooseButton());
+      await testRouter.back();
+      expect(await screen.findByText('스크린샷을 저장했어요.')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('radio', { name: OTHER_TRIP.name }));
+      expect(screen.queryByText('스크린샷을 저장했어요.')).toBeNull();
+    });
+
+    it('올리는 동안 바꿨다면 이전 여행방의 실패를 새 여행방에 보여 주지 않는다', async () => {
+      const response = Promise.withResolvers<ResolveResult>();
+      jest.mocked(uploadScreenshot).mockReturnValueOnce(response.promise);
+      await renderShareScreen(undefined, [TRIP, OTHER_TRIP]);
+      await fireEvent.press(chooseButton());
+      await fireEvent.press(screen.getByRole('radio', { name: OTHER_TRIP.name }));
+      await act(() => response.reject(new ApiError('EXTERNAL_UNAVAILABLE', '', 503)));
+
+      expect(screen.queryByText(UNAVAILABLE)).toBeNull();
+      expect(retryButton()).toBeNull();
+      expect(chooseButton()).toBeEnabled();
+      expect(uploadedImages()).toEqual([{ tripId: TRIP_ID, uri: IMAGE_URI }]);
+    });
   });
 });
