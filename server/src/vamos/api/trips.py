@@ -1,7 +1,6 @@
 """여행방 API."""
 
 import re
-from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Annotated
 from uuid import UUID
@@ -12,12 +11,11 @@ from sqlalchemy.orm import Session
 
 from vamos.api import regions
 from vamos.core.auth import CurrentUserId
-from vamos.core.config import Settings
-from vamos.core.permissions import require_trip_member
-from vamos.repositories import trip_repo
 from vamos.repositories.db import get_session
-from vamos.repositories.models import Role, Trip, TripMember
-from vamos.services import trip_service
+from vamos.repositories.models import Role
+from vamos.services import invite_service, trip_service
+from vamos.services.invite_service import IssuedInvite
+from vamos.services.trip_service import TripInfo
 
 router = APIRouter(prefix="/v1")
 router.include_router(regions.router)
@@ -33,13 +31,19 @@ def _require_date_string(value: object) -> object:
 
 
 DateString = Annotated[date, BeforeValidator(_require_date_string)]
+# 앞뒤 공백을 지운 뒤, 안쪽의 제어 문자(NUL·개행·탭 등 U+0000~U+001F와 DEL)는 받지 않는다.
+_NO_CONTROL_CHARS = r"^[^\x00-\x1f\x7f]+$"
 TripName = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=30, pattern=r"^[^\x00]+$"),
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=30, pattern=_NO_CONTROL_CHARS
+    ),
 ]
 Nickname = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=2, max_length=12, pattern=r"^[^\x00]+$"),
+    StringConstraints(
+        strip_whitespace=True, min_length=2, max_length=12, pattern=_NO_CONTROL_CHARS
+    ),
 ]
 
 
@@ -62,8 +66,6 @@ class Member(BaseModel):
 
 
 class TripFields(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     trip_id: UUID = Field(validation_alias="id")
     name: str
     region_name: str
@@ -103,27 +105,30 @@ class TripList(BaseModel):
     trips: list[TripSummary]
 
 
-def _trip_detail(
-    trip: Trip,
-    role: Role,
-    members: Sequence[TripMember],
-    candidate_count: int,
-    confirmed_count: int,
-    unresolved_count: int,
-) -> TripDetail:
+def trip_detail(trip: TripInfo) -> TripDetail:
+    """여행방 상세 응답(api.md Trip). 여행방 생성·조회와 초대 참여가 함께 쓴다."""
     return TripDetail(
-        id=trip.id,
+        id=trip.trip_id,
         name=trip.name,
         region_name=trip.region_name,
         start_date=trip.start_date,
         end_date=trip.end_date,
         created_at=trip.created_at,
         region_code=trip.region_code,
-        my_role=role,
-        members=[Member.model_validate(member) for member in members],
-        candidate_count=candidate_count,
-        confirmed_count=confirmed_count,
-        unresolved_count=unresolved_count,
+        my_role=trip.my_role,
+        members=[Member.model_validate(member) for member in trip.members],
+        candidate_count=trip.candidate_count,
+        confirmed_count=trip.confirmed_count,
+        unresolved_count=trip.unresolved_count,
+    )
+
+
+def invite_body(invite: IssuedInvite) -> Invite:
+    """초대 응답(api.md Invite). 여행방 생성과 초대 재발급이 함께 쓴다."""
+    return Invite(
+        token=invite.token,
+        url=invite_service.invite_url(invite.token),
+        expires_at=invite.expires_at,
     )
 
 
@@ -131,7 +136,7 @@ def _trip_detail(
 def create_trip(
     request: TripCreate, user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]
 ) -> TripCreated:
-    trip, host, token = trip_service.create_trip(
+    trip, invite = trip_service.create_trip(
         db,
         user_id,
         name=request.name,
@@ -141,11 +146,7 @@ def create_trip(
         end_date=request.end_date,
         nickname=request.nickname,
     )
-    base_url = Settings().public_base_url.rstrip("/")
-    return TripCreated(
-        trip=_trip_detail(trip, host.role, [host], 0, 0, 0),
-        invite=Invite(token=token, url=f"{base_url}/i/{token}", expires_at=trip.invite_expires_at),
-    )
+    return TripCreated(trip=trip_detail(trip), invite=invite_body(invite))
 
 
 @router.get("/trips", tags=["trips"])
@@ -164,7 +165,7 @@ def list_trips(user_id: CurrentUserId, db: Annotated[Session, Depends(get_sessio
                 candidate_count=candidates,
                 unresolved_count=unresolved,
             )
-            for trip, role, members, candidates, unresolved in trip_repo.list_trips(db, user_id)
+            for trip, role, members, candidates, unresolved in trip_service.list_trips(db, user_id)
         ]
     )
 
@@ -173,7 +174,4 @@ def list_trips(user_id: CurrentUserId, db: Annotated[Session, Depends(get_sessio
 def get_trip(
     trip_id: UUID, user_id: CurrentUserId, db: Annotated[Session, Depends(get_session)]
 ) -> TripDetail:
-    member = require_trip_member(db, trip_id, user_id)
-    trip, candidates, confirmed, unresolved = trip_repo.get_trip_with_counts(db, trip_id)
-    members = trip_repo.list_trip_members(db, trip_id)
-    return _trip_detail(trip, member.role, members, candidates, confirmed, unresolved)
+    return trip_detail(trip_service.get_trip(db, trip_id, user_id))

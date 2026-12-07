@@ -466,12 +466,12 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
-| `name` | string | O | 1~30자 |
+| `name` | string | O | 1~30자, 제어 문자(U+0000~U+001F, U+007F) 금지. 앞뒤의 공백·개행·탭은 지운 뒤 검사한다(아래 "제어 문자 금지"도 같다) |
 | `region_code` | string | X | `GET /v1/regions`의 코드. 목록에 없는 코드는 422 `INVALID_INPUT` |
-| `region_name` | string | O | 1~30자. 목록에서 고르면 그 지역 이름을 보낸다 |
+| `region_name` | string | O | 1~30자, 제어 문자 금지. 목록에서 고르면 그 지역 이름을 보낸다. `region_code`가 있는데 이름이 다르면 422 `INVALID_INPUT`(`field`: `region_name`) |
 | `start_date` | date | X | |
 | `end_date` | date | X | `start_date`가 있으면 그보다 같거나 늦다 |
-| `nickname` | string | O | 방장 닉네임, 2~12자 |
+| `nickname` | string | O | 방장 닉네임, 2~12자, 제어 문자 금지 |
 
 응답 201 `{ "trip": Trip, "invite": Invite }`. 요청자는 HOST 멤버가 된다. 초대는 생성 후 30일 동안 유효하다.
 
@@ -495,12 +495,12 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 | 필드 | 타입 | 필수 | 규칙 |
 |---|---|---|---|
-| `nickname` | string | O | 2~12자, 여행방 안에서 유일 |
+| `nickname` | string | O | 2~12자, 제어 문자 금지, 여행방 안에서 유일 |
 
 - 새로 참여하면 201 Trip이다.
 - 이미 멤버면 200 Trip이다. 닉네임은 바꾸지 않는다.
 
-오류: 410 `INVITE_EXPIRED`(만료·재발급·없는 토큰), 422 `INVALID_INPUT`(길이), 409 `NICKNAME_TAKEN`.
+오류: 410 `INVITE_EXPIRED`(만료·재발급·없는 토큰), 422 `INVALID_INPUT`(길이·제어 문자), 409 `NICKNAME_TAKEN`.
 
 ### 7.10 `POST /v1/trips/{trip_id}/shares`
 

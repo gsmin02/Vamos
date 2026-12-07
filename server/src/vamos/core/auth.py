@@ -11,7 +11,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from starlette._utils import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from vamos.core.errors import APIError, ErrorCode, error_response
@@ -52,13 +51,23 @@ async def authenticate_device(request: Request) -> UUID | None:
     return await run_in_threadpool(_find_user_id, token)
 
 
+def route_path(scope: Scope) -> str:
+    """앱 마운트 경로(`root_path`)를 뺀 라우팅 경로. ASGI 명세의 `path`는 `root_path`를 포함한다."""
+    path: str = scope["path"]
+    root_path: str = scope.get("root_path", "")
+    if not root_path or not path.startswith(root_path):
+        return path
+    rest = path[len(root_path) :]
+    return rest if rest == "" or rest.startswith("/") else path
+
+
 class DeviceAuthMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            path = get_route_path(scope)
+            path = route_path(scope)
             is_api = path == "/v1" or path.startswith("/v1/")
             is_registration = path == "/v1/devices" and scope["method"] == "POST"
             if is_api and not is_registration:

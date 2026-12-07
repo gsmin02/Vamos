@@ -4,15 +4,17 @@ import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy import Engine, create_engine, event, make_url, text
 from sqlalchemy.orm import Session
 
+from vamos.core.config import get_settings
 from vamos.main import create_app
 from vamos.repositories import db
 from vamos.repositories.db import create_db_engine
@@ -62,6 +64,32 @@ def db_engine(db_url: str, alembic_config: Config) -> Iterator[Engine]:
     engine = create_db_engine(db_url)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def fresh_settings() -> Iterator[None]:
+    """설정 캐시를 테스트마다 비운다. 환경 변수를 바꾼 테스트의 설정이 다음 테스트로 새지 않는다."""
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def executed_sql(db_engine: Engine) -> Iterator[list[str]]:
+    """db_engine에서 실행한 SQL 문과 커밋("COMMIT")을 실행 순서대로 모은다."""
+    executed: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        executed.append(" ".join(statement.split()))
+
+    def record_commit(_conn: Any) -> None:
+        executed.append("COMMIT")
+
+    event.listen(db_engine, "before_cursor_execute", record)
+    event.listen(db_engine, "commit", record_commit)
+    yield executed
+    event.remove(db_engine, "before_cursor_execute", record)
+    event.remove(db_engine, "commit", record_commit)
 
 
 @pytest.fixture
