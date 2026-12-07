@@ -7,7 +7,7 @@ import { apiBaseUrl } from '@/api/config';
 import { ApiError } from '@/api/errors';
 import type { DeviceRegistration } from '@/api/types';
 
-import { installationPrefix, setSecureItem } from './secure-store';
+import { installationPrefix, renewIdentity, setSecureItem } from './secure-store';
 
 const LEGACY_TOKEN_KEY = 'vamos.device_token';
 
@@ -93,6 +93,8 @@ async function registerAndSave(baseUrl: string, key: string, prefix: string): Pr
     validateBody: ({ device_token }) =>
       typeof device_token === 'string' && device_token.trim().length > 0,
   });
+  // 새 등록은 새 신원이다. 이전 신원의 최근 초대 링크를 쓰지 않도록 표식을 바꾼다.
+  await renewIdentity(baseUrl);
   await setSecureItem(key, prefix + token);
   return token;
 }
