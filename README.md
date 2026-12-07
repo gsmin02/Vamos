@@ -101,17 +101,18 @@ Uvicorn의 기본 INFO 로그에 링크 조회와 장소 검색의 결과가 JSO
 {"provider":"kakao_local","kind":"place_search","outcome":"success"}
 ```
 
-하루치 서버 로그에서 아래처럼 제공자별 호출을 센다. 예시의 `server.log`는 로그 수집기에서 한국 시간 기준 하루(00:00~24:00)로 잘라 조회한 파일이다. Uvicorn의 `INFO:` 접두사가 붙은 줄도 집계된다.
+하루치 서버 로그에서 아래처럼 제공자와 호출 종류의 조합별로 호출을 센다. 예시의 `server.log`는 로그 수집기에서 한국 시간 기준 하루(00:00~24:00)로 잘라 조회한 파일이다. Uvicorn의 `INFO:` 접두사가 붙은 줄도 집계된다.
 
 ```sh
 awk -F '"' '
-  /\{"provider":"[^"]+","kind":"(link_metadata|place_search)","outcome":"(success|failure|cache_hit)"\}$/ {
-    total[$4]++
-    if ($12 != "cache_hit") calls[$4]++
+  /\{"provider":"[^"]+","kind":"[^"]+","outcome":"(success|failure|cache_hit)"\}$/ {
+    key = $4 "/" $8
+    total[key]++
+    if ($12 != "cache_hit") calls[key]++
   }
   END {
-    for (provider in total)
-      printf "%s 호출=%d 전체=%d\n", provider, calls[provider], total[provider]
+    for (key in total)
+      printf "%s 호출=%d 전체=%d\n", key, calls[key], total[key]
   }
 ' server.log | sort
 ```

@@ -155,6 +155,28 @@ def test_resolve_search_confirm_share_one_quota(
     assert client.post(f"{url}/confirm", headers=auth_headers, json=CONFIRM_BODY).status_code == 200
 
 
+def test_invalid_and_missing_share_requests_consume_quota(
+    app: FastAPI, client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    app.state.rate_limiter = RateLimiter(clock=FakeClock())
+    url = f"/v1/shares/{uuid4()}"
+    invalid_requests = (
+        (f"{url}/search", {}),
+        ("/v1/shares/invalid-uuid/resolve", None),
+        (f"{url}/resolve?mode=bogus", None),
+    )
+    for path, body in invalid_requests:
+        assert client.post(path, headers=auth_headers, json=body).status_code == 422
+    for _ in range(17):
+        assert client.post(f"{url}/resolve", headers=auth_headers).status_code == 404
+
+    for path, body in invalid_requests:
+        response = client.post(path, headers=auth_headers, json=body)
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "RATE_LIMITED"
+        assert response.headers["Retry-After"] == "60"
+
+
 def test_rate_limiter_does_not_overadmit_concurrent_requests() -> None:
     clock = FakeClock()
     limiter = RateLimiter(clock=clock)

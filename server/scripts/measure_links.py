@@ -28,6 +28,7 @@ from pydantic import (
 )
 from sqlalchemy.engine import URL
 
+from vamos.adapters.cache import TTLCache
 from vamos.adapters.fake_place_search import FAKE_PLACES, FakePlaceSearchProvider
 from vamos.adapters.place_search import MAX_RESULTS, PlaceSuggestion
 from vamos.api.shares import (
@@ -255,6 +256,8 @@ def _measure_samples(samples: Sequence[LinkSample], mode: Mode) -> list[Measurem
     results = []
     with TestClient(app) as client:
         for index, sample in enumerate(samples, 1):
+            app.state.link_metadata_cache = TTLCache()
+            app.state.place_search_cache = TTLCache()
             # 임시 DB의 측정용 사용자도 실제 API의 사용자별 한도를 지킨다(Q-01).
             if (index - 1) % USER_REQUESTS_PER_MINUTE == 0:
                 device, _ = _post(client, "/v1/devices", 201, "Device registration")
