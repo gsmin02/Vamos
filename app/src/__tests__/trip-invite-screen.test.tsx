@@ -56,6 +56,9 @@ const replacement: Invite = {
   url: 'https://api.test/i/new-token',
   expires_at: invite.expires_at,
 };
+// 화면에는 토큰 앞 4자만 보인다.
+const SHOWN_INVITE = 'https://api.test/i/fake••••';
+const SHOWN_REPLACEMENT = 'https://api.test/i/new-••••';
 const invitePath = `/trips/${trip.trip_id}/invite`;
 
 async function openInvite() {
@@ -75,10 +78,26 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('초대 공유', () => {
+  it('화면에는 토큰 대부분을 가린 링크와 만료 예정 시각을 보여 주고 복사에는 전체 링크를 쓴다', async () => {
+    jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
+    await saveRecentInvite(trip.trip_id, invite);
+    await openInvite();
+
+    expect(await screen.findByText(SHOWN_INVITE)).toBeOnTheScreen();
+    expect(screen.queryByText(invite.url)).toBeNull();
+    expect(screen.queryByText(/fake-token/)).toBeNull();
+    // 2099-12-31T10:00:00Z는 UTC-10부터 UTC+13까지 같은 날짜다.
+    expect(screen.getByText(/^2099-12-31 \d{2}:\d{2}까지 쓸 수 있어요\.$/)).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: '링크 복사' }));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(invite.url, {
+      android: { isSensitive: true },
+    });
+  });
+
   it('초대 링크 텍스트에서 시스템 복사 메뉴를 열 수 없다', async () => {
     await saveRecentInvite(trip.trip_id, invite);
     await openInvite();
-    expect((await screen.findByText(invite.url)).props.selectable).not.toBe(true);
+    expect((await screen.findByText(SHOWN_INVITE)).props.selectable).not.toBe(true);
   });
 
   it('재발급 중 나갔다 다시 열면 복사·공유가 잠기고 완료되면 새 링크를 보낸다', async () => {
@@ -94,7 +113,7 @@ describe('초대 공유', () => {
     await screen.findByRole('button', { name: '발급하는 중' });
     await testRouter.replace('/');
     await testRouter.push(invitePath);
-    await screen.findByText(invite.url);
+    await screen.findByText(SHOWN_INVITE);
 
     const copyButton = screen.getByRole('button', { name: '링크 복사' });
     const shareButton = screen.getByRole('button', { name: '공유하기' });
@@ -107,8 +126,8 @@ describe('초대 공유', () => {
     expect(share).not.toHaveBeenCalled();
 
     await act(() => response.resolve(replacement));
-    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
-    expect(screen.queryByText(invite.url)).toBeNull();
+    expect(await screen.findByText(SHOWN_REPLACEMENT)).toBeOnTheScreen();
+    expect(screen.queryByText(SHOWN_INVITE)).toBeNull();
     await fireEvent.press(screen.getByRole('button', { name: '링크 복사' }));
     await fireEvent.press(screen.getByRole('button', { name: '공유하기' }));
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(replacement.url, {
@@ -124,7 +143,7 @@ describe('초대 공유', () => {
     await openInvite();
     expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
     await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
-    expect(await screen.findByText(invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText(SHOWN_INVITE)).toBeOnTheScreen();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(getTrip).toHaveBeenCalledTimes(2);
   });
@@ -159,7 +178,7 @@ describe('초대 공유', () => {
     await act(() => response.reject(new ApiError('RATE_LIMITED', 'limited', 429)));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
-    expect(screen.getByText(invite.url)).toBeOnTheScreen();
+    expect(screen.getByText(SHOWN_INVITE)).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: '링크 복사' })).toBeEnabled();
   });
 
@@ -196,7 +215,7 @@ describe('초대 공유', () => {
     await saveRecentInvite(trip.trip_id, invite);
     await openInvite();
 
-    expect(await screen.findByText(invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText(SHOWN_INVITE)).toBeOnTheScreen();
     await fireEvent.press(screen.getByRole('button', { name: '링크 복사' }));
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(invite.url, {
       android: { isSensitive: true },
@@ -213,11 +232,11 @@ describe('초대 공유', () => {
 
     expect(reissueInvite).toHaveBeenCalledTimes(1);
     expect(reissueInvite).toHaveBeenCalledWith(trip.trip_id);
-    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
-    expect(screen.queryByText(invite.url)).toBeNull();
+    expect(await screen.findByText(SHOWN_REPLACEMENT)).toBeOnTheScreen();
+    expect(screen.queryByText(SHOWN_INVITE)).toBeNull();
     await testRouter.replace('/');
     await testRouter.push(invitePath);
-    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
+    expect(await screen.findByText(SHOWN_REPLACEMENT)).toBeOnTheScreen();
   });
 
   it.each([
@@ -270,7 +289,7 @@ describe('초대 공유', () => {
     await openInvite();
 
     expect(await screen.findByText('방장에게 초대 링크를 요청해 주세요.')).toBeOnTheScreen();
-    expect(screen.queryByText(invite.url)).toBeNull();
+    expect(screen.queryByText(SHOWN_INVITE)).toBeNull();
     expect(screen.queryByRole('button', { name: '초대 링크 재발급' })).toBeNull();
     expect(reissueInvite).not.toHaveBeenCalled();
   });
@@ -284,7 +303,7 @@ describe('초대 공유', () => {
     expect(screen.queryByRole('button', { name: '공유하기' })).toBeNull();
     expect(reissueInvite).not.toHaveBeenCalled();
     await fireEvent.press(screen.getByRole('button', { name: '초대 링크 재발급' }));
-    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
+    expect(await screen.findByText(SHOWN_REPLACEMENT)).toBeOnTheScreen();
   });
 
   it('재발급 요청이 거절되면 오류를 표시하고 기존 링크를 유지한다', async () => {
@@ -294,7 +313,7 @@ describe('초대 공유', () => {
     await fireEvent.press(await screen.findByRole('button', { name: '초대 링크 재발급' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
-    expect(screen.getByText(invite.url)).toBeOnTheScreen();
+    expect(screen.getByText(SHOWN_INVITE)).toBeOnTheScreen();
   });
 
   it('보안 저장에 실패해도 방장이 방금 발급된 링크를 사용할 수 있다', async () => {
@@ -305,7 +324,7 @@ describe('초대 공유', () => {
     await openInvite();
     await fireEvent.press(await screen.findByRole('button', { name: '초대 링크 재발급' }));
 
-    expect(await screen.findByText(replacement.url)).toBeOnTheScreen();
+    expect(await screen.findByText(SHOWN_REPLACEMENT)).toBeOnTheScreen();
     expect(screen.getByRole('alert')).toHaveTextContent(/보안 저장소에 접근하지 못했어요/);
     // 다음 행동 안내(NFR-003): 앱을 닫으면 링크가 사라질 수 있고 다시 발급할 수 있다.
     expect(screen.getByRole('alert')).toHaveTextContent(/앱을 닫으면 이 링크가 사라질 수 있어요/);

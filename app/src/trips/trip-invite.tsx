@@ -27,6 +27,19 @@ function isActive(invite: RecentInvite | null): invite is RecentInvite {
   return invite !== null && !!invite.url && Date.parse(invite.expires_at) > Date.now();
 }
 
+/** 화면에 보일 링크. 화면 캡처로 새지 않도록 토큰(마지막 경로)은 앞 4자만 남기고 가린다. 복사·공유는 전체 링크를 쓴다. */
+function maskedUrl(url: string): string {
+  return url.replace(/([^/]{0,4})[^/]*$/, '$1••••');
+}
+
+/** 만료 예정 시각을 기기 시간대의 YYYY-MM-DD HH:MM으로 안내한다. */
+function expiryText(expiresAt: string): string {
+  const date = new Date(expiresAt);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}까지 쓸 수 있어요.`;
+}
+
 /** 다시 조회해도 같은 오류(없는 여행방, 멤버 아님)를 안내하고 이전 화면이나 여행방 목록으로 나가게 한다(api.md 3장). */
 export function TripUnavailable({ message }: { message: string }) {
   const router = useRouter();
@@ -152,7 +165,8 @@ export function TripInvite({ tripId }: { tripId: string }) {
         <>
           {activeInvite ? (
             <View style={styles.card}>
-              <Text style={styles.text}>{activeInvite.url}</Text>
+              <Text style={styles.text}>{maskedUrl(activeInvite.url)}</Text>
+              <Text style={styles.text}>{expiryText(activeInvite.expires_at)}</Text>
               <Button
                 title="링크 복사"
                 disabled={reissuing}

@@ -261,7 +261,7 @@ describe('여행방 만들기', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('잠시 후 다시 시도해 주세요.');
     expect(screen).toHavePathname('/trips/new');
     await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
-    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText('https://api.test/i/fake••••')).toBeOnTheScreen();
     expect(createTrip).toHaveBeenCalledTimes(2);
   });
 
@@ -283,7 +283,7 @@ describe('여행방 만들기', () => {
       end_date: '2026-12-22',
       nickname: '서윤',
     });
-    expect(await screen.findByText(created.invite.url)).toBeOnTheScreen();
+    expect(await screen.findByText('https://api.test/i/fake••••')).toBeOnTheScreen();
     expect(screen).toHavePathname(`/trips/${created.trip.trip_id}/invite`);
     expect(storedInvites()).toEqual([
       { url: created.invite.url, expires_at: created.invite.expires_at },
