@@ -701,10 +701,34 @@ def test_invite_page_escapes_token(
         ("/health", "/health"),
         ("/health?source=test", "/health?source=test"),
         ("/v1/shares?url=%2Fi%2Fq3ZkP0", "/v1/shares?url=/i/***"),
+        # 경로로 시작하지 않는 문자열(포맷된 로그 줄, 전체 URL)도 초대 경로 뒤 쿼리를 지운다.
+        ('"GET /i/q3ZkP0-_abc?from=kakao HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        (
+            "https://vamos.example.com/v1/invites/q3ZkP0/join?next=room",
+            "https://vamos.example.com/v1/invites/***/join",
+        ),
+        ("ws://127.0.0.1:8000/i/q3ZkP0?source=kakao 403", "ws://127.0.0.1:8000/i/*** 403"),
     ],
 )
 def test_mask_invite_tokens(path: str, logged: str) -> None:
     assert mask_invite_tokens(path) == logged
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(("/i/q3ZkP0?from=kakao",), id="tuple"),
+        pytest.param({"path": "/i/q3ZkP0?from=kakao"}, id="mapping"),
+    ],
+)
+def test_invite_token_filter_masks_log_arguments(args: Any) -> None:
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, "%s", None, None)
+    record.args = args
+
+    assert InviteTokenFilter().filter(record)
+
+    values = record.args.values() if isinstance(record.args, dict) else record.args
+    assert list(values or ()) == ["/i/***"]
 
 
 @pytest.fixture
@@ -794,8 +818,10 @@ def test_access_log_filter_installed_once(app: FastAPI) -> None:
     try:
         create_app()
         logging.config.dictConfig(LOGGING_CONFIG)
-        access_filters = logging.getLogger(ACCESS_LOGGER).filters
-        assert [type(f) for f in access_filters].count(InviteTokenFilter) == 1
+        # 거부된 WebSocket 핸드셰이크 주소는 uvicorn.error에 남는다(D37).
+        for name in (ACCESS_LOGGER, "uvicorn.error"):
+            filters = logging.getLogger(name).filters
+            assert [type(f) for f in filters].count(InviteTokenFilter) == 1, name
     finally:
         for logger, (handlers, level, propagate) in zip(loggers, saved, strict=True):
             logger.handlers[:], logger.level, logger.propagate = handlers, level, propagate
