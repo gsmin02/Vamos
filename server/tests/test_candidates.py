@@ -147,7 +147,12 @@ def _add_source(
     status: ShareStatus = ShareStatus.CONFIRMED,
     share_id: UUID | None = None,
     url: str | None = None,
+    linked: bool = True,
 ) -> SharedItem:
+    """후보에 연결한 공유 항목. 상태와 관계없이 연결해 출처 조회의 상태 필터를 검증한다.
+
+    linked=False는 아직 후보가 없는 공유 항목(RECEIVED 등)이다.
+    """
     share = SharedItem(
         id=share_id or uuid4(),
         trip_id=candidate.trip_id,
@@ -159,7 +164,7 @@ def _add_source(
         shared_text=None if url else "장소명",
         meta_title="제목" if url else None,
         status=status,
-        candidate_id=candidate.id if status == ShareStatus.CONFIRMED else None,
+        candidate_id=candidate.id if linked else None,
         created_at=created_at,
     )
     db_session.add(share)
@@ -575,7 +580,7 @@ def test_detail_keeps_each_read_consistent_during_a_concurrent_write(
 ) -> None:
     _allow_sqlite_writer_during_read(db_engine)
     candidate_id = candidate.id
-    pending = _add_source(db_session, candidate, host_id, status=ShareStatus.RECEIVED)
+    pending = _add_source(db_session, candidate, host_id, status=ShareStatus.RECEIVED, linked=False)
     pending_id = pending.id
     _add_source(db_session, candidate, host_id)
     _, voter_id = _add_member(client, db_session, str(candidate.trip_id), "동료")
