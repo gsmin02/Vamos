@@ -14,7 +14,14 @@ from vamos.services import invite_service
 router = APIRouter(tags=["invites"])
 
 # 토큰이 든 주소가 캐시나 다른 사이트의 Referer로 퍼지지 않게 한다(설계서 16.1).
-_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+# HTML을 읽지 않는 크롤러의 색인, MIME 추측, 다른 사이트의 프레임 삽입도 막는다.
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
 
 _PAGE = """<!doctype html>
 <html lang="ko">

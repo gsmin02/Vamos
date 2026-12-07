@@ -619,6 +619,10 @@ def _assert_page_headers(response: Any) -> None:
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert '<meta name="robots" content="noindex">' in response.text
+    # HTML을 읽지 않는 크롤러, MIME 추측, 다른 사이트의 프레임 삽입도 막는다.
+    assert response.headers["x-robots-tag"] == "noindex"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
 
 
 def test_invite_page(client: TestClient, created: dict[str, Any]) -> None:
