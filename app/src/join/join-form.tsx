@@ -8,7 +8,7 @@ import { ApiError } from '@/api/errors';
 import type { Trip } from '@/api/types';
 import { trimTripText } from '@/trips/create-trip-validation';
 
-import { NICKNAME_RULE, validateNickname } from './nickname';
+import { hasNicknameLength, NICKNAME_RULE, validateNickname } from './nickname';
 
 // 서버의 INVITE_EXPIRED 응답과 같은 문구를 쓰도록 공용 안내 표에서 가져온다.
 const INVITE_EXPIRED_GUIDANCE = errorGuidance(new ApiError('INVITE_EXPIRED', '', null));
@@ -20,7 +20,14 @@ export function ExpiredInvite() {
       <Text accessibilityRole="alert" style={styles.title}>
         {INVITE_EXPIRED_GUIDANCE}
       </Text>
-      <Button onPress={() => router.replace('/')} title="처음 화면으로" />
+      <Button
+        onPress={() => {
+          // 다른 화면 위에 딥링크로 열렸으면 쌓인 화면을 정리해 처음 화면이 겹치지 않게 한다.
+          if (router.canDismiss()) router.dismissAll();
+          router.replace('/');
+        }}
+        title="처음 화면으로"
+      />
     </View>
   );
 }
@@ -90,8 +97,11 @@ export function JoinForm({
     } else if (error.code === 'NICKNAME_TAKEN') {
       setNicknameError(errorGuidance(error));
     } else if (error.code === 'INVALID_INPUT' && error.field === 'nickname') {
-      // 서버 규칙과 앱 규칙이 어긋난 경우다. 서버가 거절한 이유(길이)를 입력란에 보여 준다(TC-10).
-      setNicknameError(NICKNAME_RULE);
+      // 서버 규칙과 앱 규칙이 어긋난 경우다. 길이가 규칙을 벗어났을 때만 길이 규칙을 보여 주고(TC-10),
+      // 다른 이유면 입력값을 확인하도록 입력란에 안내한다.
+      setNicknameError(
+        hasNicknameLength(trimTripText(nickname)) ? errorGuidance(error) : NICKNAME_RULE,
+      );
     } else {
       setError(errorGuidance(error));
     }

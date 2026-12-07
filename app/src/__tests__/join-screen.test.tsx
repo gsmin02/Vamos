@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen } from 'expo-router/testing-library';
 import { Text } from 'react-native';
 
@@ -155,8 +155,25 @@ describe('초대 딥링크', () => {
     expect(requestLines(requests)).toEqual([join]);
   });
 
-  it.each(['a%2Fb%3Fc', 'invite-token%20', 'a%252Fb', 'invite%252Dtoken'])(
-    '발급 형식에 맞지 않는 토큰은 참여 요청 없이 만료로 안내한다 (%s)',
+  it.each([
+    ['패딩 =', 'abc=', 'abc%3D'],
+    ['인코딩한 패딩 =', 'abc%3D', 'abc%3D'],
+    ['마침표와 물결표', 'a.b~c', 'a.b~c'],
+  ])(
+    '앱은 토큰 형식을 해석하지 않으므로 경로에 안전한 새 형식(%s)도 참여를 요청한다(api.md 6.3)',
+    async (_case, token, sent) => {
+      const join = `POST /v1/invites/${sent}/join`;
+      const requests = fakeFetch(BASE_URL, { [join]: [jsonResponse(201, trip)] });
+      await openDeepLink(`vamos://join/${token}`);
+
+      await submitNickname('지우');
+
+      expect(requestLines(requests)).toEqual([join]);
+    },
+  );
+
+  it.each(['a%2Fb%3Fc', 'invite-token%20', 'a%252Fb', 'invite%252Dtoken', 'a%01b', 'a%5Cb'])(
+    '경로를 나누거나 이중 인코딩·공백·제어 문자가 든 토큰은 참여 요청 없이 만료로 안내한다 (%s)',
     async (token) => {
       const requests = fakeFetch(BASE_URL);
       await openDeepLink(`vamos://join/${token}`);
@@ -170,6 +187,22 @@ describe('초대 딥링크', () => {
       expect(screen).toHavePathname('/');
     },
   );
+
+  it('다른 화면 위에 열린 만료 초대에서 처음 화면으로 가면 쌓인 화면을 정리한다', async () => {
+    await renderRouter({
+      _layout: () => <Stack />,
+      ...routes,
+      other: () => <Text>다른 화면</Text>,
+    });
+    await act(async () => router.push('/other'));
+    await sendDeepLink('vamos://join/a%252Fb');
+    expect(screen.getByRole('alert')).toHaveTextContent(/^만료된 초대예요/);
+
+    await fireEvent.press(screen.getByRole('button', { name: '처음 화면으로' }));
+
+    expect(screen).toHavePathname('/');
+    expect(router.canGoBack()).toBe(false);
+  });
 
   it('앱이 꺼진 상태에서 받은 초기 딥링크가 닉네임 입력 화면을 연다', async () => {
     os.initialUrl = `vamos://join/${TOKEN}`;
@@ -272,7 +305,7 @@ describe('참여 예외', () => {
     expect(JSON.parse(String(requests[1].body))).toEqual({ nickname: '서윤2' });
   });
 
-  it('서버가 닉네임 길이를 거절하면(422) 입력란에 규칙을 안내한다', async () => {
+  it('글자 수가 맞는 닉네임을 서버가 거절하면(422) 길이 규칙 대신 입력값 확인을 입력란에 안내한다', async () => {
     fakeFetch(BASE_URL, {
       [JOIN]: [
         jsonResponse(422, {
@@ -284,8 +317,19 @@ describe('참여 예외', () => {
 
     await submitNickname('지우');
 
-    expect(screen.getByText('닉네임을 2~12자로 입력해 주세요.')).toBeOnTheScreen();
+    expect(screen.getByText('입력값을 확인해 주세요.')).toBeOnTheScreen();
+    expect(screen.queryByText('닉네임을 2~12자로 입력해 주세요.')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('NUL 문자가 든 닉네임은 서버처럼 거절하고 요청하지 않는다', async () => {
+    const requests = fakeFetch(BASE_URL);
+    await openInvite();
+
+    await submitNickname('지\u0000우');
+
+    expect(screen.getByText('닉네임에 쓸 수 없는 문자가 있어요.')).toBeOnTheScreen();
+    expect(requests).toHaveLength(0);
   });
 
   it('입력란과 무관한 422는 화면 안내로 보여 준다', async () => {

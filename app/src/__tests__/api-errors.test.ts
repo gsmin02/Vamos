@@ -1,3 +1,4 @@
+import { sendRequest } from '@/api/client';
 import { getTrip, joinTrip, resolveShare } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import { getDeviceToken } from '@/auth/device-token';
@@ -155,5 +156,77 @@ describe('오류 응답 해석(api.md 3장)', () => {
     const error = await caughtError(getTrip('trip-1'));
 
     expect(error).toMatchObject({ status: null, code: 'NETWORK_ERROR', field: null });
+  });
+});
+
+describe('요청 경계', () => {
+  it('본문을 JSON으로 바꾸지 못하면 보내지 않고 NETWORK_ERROR가 아닌 원래 오류를 던진다', async () => {
+    const requests = fakeFetch(BASE_URL);
+
+    await expect(sendRequest('POST', '/v1/trips', { json: { count: BigInt(1) } })).rejects.toThrow(
+      TypeError,
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  /** 받은 signal이 중단되면 실패하는 fetch. 응답은 오지 않는다. */
+  function hangingFetch() {
+    return jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+  }
+
+  it('timeoutMs가 지나도 응답이 없으면 요청을 중단하고 NETWORK_ERROR로 본다', async () => {
+    jest.useFakeTimers();
+    try {
+      hangingFetch();
+      const request = caughtError(sendRequest('GET', '/health', { timeoutMs: 5000 }));
+
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(await request).toMatchObject({ code: 'NETWORK_ERROR', status: null });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('호출자가 signal을 중단하면 요청을 멈추고 NETWORK_ERROR로 본다', async () => {
+    hangingFetch();
+    const controller = new AbortController();
+    const request = caughtError(sendRequest('GET', '/health', { signal: controller.signal }));
+
+    controller.abort();
+
+    expect(await request).toMatchObject({ code: 'NETWORK_ERROR' });
+  });
+
+  // setTimeout은 0 이하·NaN을 0으로, 2^31-1을 넘는 값(Infinity 포함)을 1로 바꿔 바로 멈춘다.
+  it.each([0, -1, NaN, Infinity, 2 ** 31])(
+    'timeoutMs가 %p이면 앱의 오류라 보내지 않고 NETWORK_ERROR가 아닌 RangeError를 던진다',
+    async (timeoutMs) => {
+      const requests = fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, {})] });
+
+      await expect(sendRequest('GET', '/health', { timeoutMs })).rejects.toThrow(RangeError);
+      expect(requests).toHaveLength(0);
+    },
+  );
+
+  it('timeoutMs는 setTimeout이 받는 가장 큰 값(2^31-1)까지 쓴다', async () => {
+    fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, { status: 'ok' })] });
+
+    await expect(sendRequest('GET', '/health', { timeoutMs: 2 ** 31 - 1 })).resolves.toEqual({
+      status: 'ok',
+    });
+  });
+
+  it('제한 시간 안에 온 응답은 그대로 받는다', async () => {
+    fakeFetch(BASE_URL, { 'GET /health': [jsonResponse(200, { status: 'ok' })] });
+
+    await expect(sendRequest('GET', '/health', { timeoutMs: 5000 })).resolves.toEqual({
+      status: 'ok',
+    });
   });
 });

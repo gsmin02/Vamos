@@ -31,6 +31,12 @@ describe('오류 코드별 안내 문구(설계서 12.4, 15)', () => {
     expect(errorGuidance(error)).toBe(guidance);
   });
 
+  it('호출 한도에 걸렸고 Retry-After가 있으면 기다릴 초를 안내한다(api.md 3장)', () => {
+    const error = new ApiError('RATE_LIMITED', 'limited', 429, null, 30);
+
+    expect(errorGuidance(error)).toBe('30초 뒤에 다시 시도해 주세요.');
+  });
+
   it('ApiError가 아닌 오류는 다시 시도하도록 안내한다', () => {
     expect(errorGuidance(new TypeError('undefined is not a function'))).toBe(
       '잠시 후 다시 시도해 주세요.',

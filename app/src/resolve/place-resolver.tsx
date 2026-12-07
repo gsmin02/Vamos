@@ -32,14 +32,6 @@ function isFinalError(error: unknown, codes = FINAL_ERRORS): boolean {
   return error instanceof ApiError && codes.includes(error.code);
 }
 
-/** 호출 한도에 걸렸으면 Retry-After만큼 기다리라고 안내한다(api.md 3장). */
-function failureGuidance(error: unknown): string {
-  if (error instanceof ApiError && error.code === 'RATE_LIMITED' && error.retryAfter) {
-    return `${error.retryAfter}초 뒤에 다시 시도해 주세요.`;
-  }
-  return errorGuidance(error);
-}
-
 type Phase =
   | { kind: 'resolving' }
   | { kind: 'failed'; message: string; final: boolean }
@@ -80,7 +72,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       },
       (error: unknown) => {
         if (isCurrent()) {
-          setPhase({ kind: 'failed', message: failureGuidance(error), final: isFinalError(error) });
+          setPhase({ kind: 'failed', message: errorGuidance(error), final: isFinalError(error) });
         }
       },
     );
@@ -118,9 +110,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         searchPending.current = false;
         setSearching(false);
         if (isFinalError(error)) {
-          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+          setPhase({ kind: 'failed', message: errorGuidance(error), final: true });
         } else {
-          setQueryError(failureGuidance(error));
+          setQueryError(errorGuidance(error));
         }
       },
     );
@@ -154,9 +146,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         confirmPending.current = false;
         setSaving(false);
         if (isFinalError(error, FINAL_CONFIRM_ERRORS)) {
-          setPhase({ kind: 'failed', message: failureGuidance(error), final: true });
+          setPhase({ kind: 'failed', message: errorGuidance(error), final: true });
         } else {
-          setSaveError(failureGuidance(error));
+          setSaveError(errorGuidance(error));
         }
       },
     );
