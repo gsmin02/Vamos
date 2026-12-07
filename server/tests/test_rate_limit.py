@@ -1,10 +1,13 @@
 """Q-01의 사용자별 호출 제한과 외부 호출 경로를 검증한다."""
 
+import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, fields
 from uuid import UUID, uuid4
 
 import httpx2
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -322,3 +325,76 @@ def test_kakao_queries_are_live_and_cannot_save_new_place(
     assert confirmation.json()["error"]["code"] == "EXTERNAL_UNAVAILABLE"
     assert db_session.scalar(select(func.count()).select_from(Place)) == 0
     assert _snapshot(db_session, share_id) == before
+
+
+def _call_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, str]]:
+    return [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "uvicorn.error.external_api"
+    ]
+
+
+def test_call_log_contains_only_provider_kind_and_outcome(
+    app: FastAPI,
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="uvicorn.error.external_api")
+    fetcher = StubLinkFetcher()
+    fetcher.fail_next = True
+    provider = CacheablePlaceSearch()
+    provider.fail_next = True
+    app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
+    app.state.place_search_provider = provider
+    raw_url = "https://example.test/private/link?token=private-marker"
+    shared_text = "개인용 공유 문장 원문"
+    share_id = _share(client, trip_id, auth_headers, url=raw_url, text=shared_text)
+    url = f"/v1/shares/{share_id}"
+    for _ in range(3):
+        assert client.post(f"{url}/resolve", headers=auth_headers).status_code == 200
+    assert (
+        client.post(f"{url}/search", headers=auth_headers, json={"query": QUERY}).status_code == 200
+    )
+
+    assert _call_events(caplog) == [
+        {"provider": "other", "kind": "link_metadata", "outcome": "failure"},
+        {"provider": "other", "kind": "link_metadata", "outcome": "success"},
+        {"provider": "other", "kind": "place_search", "outcome": "failure"},
+        {"provider": "other", "kind": "link_metadata", "outcome": "cache_hit"},
+        {"provider": "other", "kind": "place_search", "outcome": "success"},
+        {"provider": "other", "kind": "place_search", "outcome": "cache_hit"},
+    ]
+    for private_value in (raw_url, "private-marker", shared_text, QUERY, DESCRIPTION):
+        assert private_value not in caplog.text
+
+
+def test_kakao_call_log_counts_retry_and_invalid_response(caplog: pytest.LogCaptureFixture) -> None:
+    key = "mock-private-key"
+    query = "private-query"
+    responses = iter(
+        (
+            httpx2.Response(429),
+            httpx2.Response(200, json={"documents": []}),
+            httpx2.Response(200, json={"invalid": query}),
+        )
+    )
+    with (
+        caplog.at_level(logging.INFO),
+        httpx2.Client(transport=httpx2.MockTransport(lambda _: next(responses))) as client,
+    ):
+        provider = KakaoLocalPlaceSearchProvider(SecretStr(key), client)
+        region = SearchRegion("부산")
+        assert provider.search(query, region) == []
+        with pytest.raises(PlaceSearchError, match="Invalid Kakao Local search response"):
+            provider.search(query, region)
+
+    assert _call_events(caplog) == [
+        {"provider": "kakao_local", "kind": "place_search", "outcome": "failure"},
+        {"provider": "kakao_local", "kind": "place_search", "outcome": "success"},
+        {"provider": "kakao_local", "kind": "place_search", "outcome": "failure"},
+    ]
+    assert query not in caplog.text
+    assert key not in caplog.text

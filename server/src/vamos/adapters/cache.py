@@ -1,11 +1,16 @@
 """Q-01의 프로세스 내 24시간 캐시."""
 
+import json
+import logging
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
+from typing import Literal
 
+from vamos.adapters.fake_place_search import FakePlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion, SearchRegion
 from vamos.core.regions import REGIONS
 from vamos.resolver.clue_extractor import ClueCandidates
@@ -13,6 +18,29 @@ from vamos.resolver.clue_extractor import ClueCandidates
 _TTL_SECONDS = 86_400
 _MAX_ENTRIES = 1024
 _REGION_CODES = {region: code for code, region in REGIONS.items()}
+_logger = logging.getLogger("uvicorn.error.external_api")
+
+type CallKind = Literal["link_metadata", "place_search"]
+type CallOutcome = Literal["success", "failure", "cache_hit"]
+
+
+def log_external_call(provider: str, kind: CallKind, outcome: CallOutcome) -> None:
+    _logger.info(
+        "%s",
+        json.dumps({"provider": provider, "kind": kind, "outcome": outcome}, separators=(",", ":")),
+    )
+
+
+@contextmanager
+def record_external_call(provider: str, kind: CallKind) -> Iterator[None]:
+    """호출 결과를 한 줄로 기록한다. 예외 메시지는 로그에 넘기지 않는다."""
+    try:
+        yield
+    except Exception:
+        log_external_call(provider, kind, "failure")
+        raise
+    else:
+        log_external_call(provider, kind, "success")
 
 
 class TTLCache[K, V]:
@@ -56,20 +84,28 @@ type PlaceSearchCache = TTLCache[
 class CachedPlaceSearch:
     """캐시를 허용한 제공자의 성공 결과를 해석·재검색·확정에서 함께 쓴다."""
 
-    def __init__(self, provider: PlaceSearchProvider, cache: PlaceSearchCache) -> None:
+    def __init__(self, provider: PlaceSearchProvider, cache: PlaceSearchCache | None) -> None:
         self._provider = provider
         self._cache = cache
+        self._provider_name = "fake" if isinstance(provider, FakePlaceSearchProvider) else "other"
 
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+        cache = self._cache
+        if cache is None:
+            with record_external_call(self._provider_name, "place_search"):
+                return self._provider.search(query, region)
+
         # 지역 목록 밖의 직접 입력 지역은 이름과 검색 범위로 구분한다(D36, D38).
         key = (
             self._provider,
             _REGION_CODES.get(region) or region,
             " ".join(query.casefold().split()),
         )
-        cached = self._cache.get(key)
+        cached = cache.get(key)
         if cached is not None:
+            log_external_call(self._provider_name, "place_search", "cache_hit")
             return list(cached)
-        results = self._provider.search(query, region)
-        self._cache.put(key, tuple(results))
+        with record_external_call(self._provider_name, "place_search"):
+            results = self._provider.search(query, region)
+        cache.put(key, tuple(results))
         return results

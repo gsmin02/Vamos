@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, BeforeValidator, StringConstraints
 from sqlalchemy.orm import Session
 
-from vamos.adapters.cache import CachedPlaceSearch, LinkMetadataCache
+from vamos.adapters.cache import CachedPlaceSearch, LinkMetadataCache, PlaceSearchCache
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
 from vamos.adapters.kakao_local import KakaoLocalPlaceSearchProvider
 from vamos.adapters.place_search import PlaceSearchProvider, PlaceSuggestion
@@ -137,9 +137,10 @@ def get_cached_place_search(
     # D33과 D45는 Kakao Local의 실시간 조회와 원래 제공자 인스턴스를 요구한다.
     if isinstance(provider, KakaoLocalPlaceSearchProvider):
         return provider
+    cache: PlaceSearchCache | None = None
     if type(provider) is FakePlaceSearchProvider or getattr(provider, "cacheable", False) is True:
-        return CachedPlaceSearch(provider, request.app.state.place_search_cache)
-    return provider
+        cache = request.app.state.place_search_cache
+    return CachedPlaceSearch(provider, cache)
 
 
 def get_link_metadata_cache(request: Request) -> LinkMetadataCache:

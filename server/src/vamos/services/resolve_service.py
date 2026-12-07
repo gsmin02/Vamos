@@ -18,7 +18,12 @@ from uuid import UUID
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from vamos.adapters.cache import CachedLinkMetadata, LinkMetadataCache
+from vamos.adapters.cache import (
+    CachedLinkMetadata,
+    LinkMetadataCache,
+    log_external_call,
+    record_external_call,
+)
 from vamos.adapters.place_search import (
     MAX_RESULTS,
     PlaceSearchError,
@@ -32,7 +37,12 @@ from vamos.core.regions import REGIONS
 from vamos.repositories import share_repo
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType, Trip
 from vamos.resolver.clue_extractor import Clue, collect_clues, extract_map_share, select_clues
-from vamos.resolver.link_fetcher import LinkFetchError, LinkMetadataFetcher
+from vamos.resolver.link_fetcher import (
+    FakeLinkMetadataFetcher,
+    LinkFetchError,
+    LinkMetadataFetcher,
+    SafeLinkFetcher,
+)
 from vamos.resolver.source_parser import normalize_url
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
@@ -300,10 +310,18 @@ def _link_metadata(
     fetcher: LinkMetadataFetcher,
     cache: LinkMetadataCache | None,
 ) -> CachedLinkMetadata:
+    if isinstance(fetcher, SafeLinkFetcher):
+        provider = "http"
+    elif isinstance(fetcher, FakeLinkMetadataFetcher):
+        provider = "fake"
+    else:
+        provider = "other"
     key = normalized_url or normalize_url(url)
     if cache is not None and (cached := cache.get(key)) is not None:
+        log_external_call(provider, "link_metadata", "cache_hit")
         return cached
-    metadata = fetcher.fetch(url)
+    with record_external_call(provider, "link_metadata"):
+        metadata = fetcher.fetch(url)
     clues = collect_clues(value for value in (metadata.title, metadata.description) if value)
     result = CachedLinkMetadata(metadata.title, clues, place_id)
     if cache is not None:

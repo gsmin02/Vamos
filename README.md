@@ -93,6 +93,31 @@ uv run mypy                  # 타입 검사
 uv run pytest                # 테스트
 ```
 
+#### 외부 API 호출 수 집계
+
+Uvicorn의 기본 INFO 로그에 링크 조회와 장소 검색의 결과가 JSON 한 줄로 남는다. 예시는 카카오 장소 검색이 성공한 경우다.
+
+```json
+{"provider":"kakao_local","kind":"place_search","outcome":"success"}
+```
+
+하루치 서버 로그에서 아래처럼 제공자별 호출을 센다. 예시의 `server.log`는 로그 수집기에서 한국 시간 기준 하루(00:00~24:00)로 잘라 조회한 파일이다. Uvicorn의 `INFO:` 접두사가 붙은 줄도 집계된다.
+
+```sh
+awk -F '"' '
+  /\{"provider":"[^"]+","kind":"(link_metadata|place_search)","outcome":"(success|failure|cache_hit)"\}$/ {
+    total[$4]++
+    if ($12 != "cache_hit") calls[$4]++
+  }
+  END {
+    for (provider in total)
+      printf "%s 호출=%d 전체=%d\n", provider, calls[provider], total[provider]
+  }
+' server.log | sort
+```
+
+호출 열은 과금 대조에 쓰는 실제 시도(`success`, `failure`)의 수다. 전체 열은 캐시 적중까지 센다. `kakao_local`의 재시도는 실제 HTTP 시도마다 한 건이다. 일반 링크 조회(`http`)는 리다이렉트를 포함한 조회 한 번을 한 건으로 센다. `fake`는 외부 요청을 하지 않는 테스트용 제공자이고, `other`는 다른 주입 구현이다.
+
 ### 앱
 
 ```bash
