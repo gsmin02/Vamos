@@ -488,7 +488,11 @@ def race_requests(
                     second_response = executor.submit(second)
                     if postgres:
                         deadline = monotonic() + 5
-                        with db_engine.connect() as observer:
+                        # PG17은 트랜잭션의 첫 pg_stat_activity 스냅샷을 재사용한다.
+                        # 각 조회가 새 연결도 관찰하도록 트랜잭션을 나눈다.
+                        with db_engine.connect().execution_options(
+                            isolation_level="AUTOCOMMIT"
+                        ) as observer:
                             while not second_response.done():
                                 blocked = observer.scalar(
                                     text(
