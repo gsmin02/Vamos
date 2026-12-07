@@ -124,6 +124,26 @@ def list_member_votes(
     return db.scalars(statement).all()
 
 
+def list_members_with_votes(
+    db: Session, trip_id: UUID, candidate_ids: Collection[UUID]
+) -> list[tuple[UUID, Vote | None]]:
+    """지금 여행방 멤버와 그 멤버가 후보들에 남긴 의사를 한 SQL 문으로 읽는다.
+
+    한 SQL 문이라 READ COMMITTED에서도 멤버 목록과 의사가 같은 스냅샷에서 나온다. 의사가 없는
+    멤버는 (사용자 ID, None) 한 줄이고, 의사가 여럿이면 의사마다 한 줄이다. 후보가 없어도 멤버를
+    모두 읽는다.
+    """
+    statement = (
+        select(TripMember.user_id, Vote)
+        .select_from(TripMember)
+        .outerjoin(
+            Vote, (Vote.user_id == TripMember.user_id) & Vote.candidate_id.in_(candidate_ids)
+        )
+        .where(TripMember.trip_id == trip_id)
+    )
+    return [(user_id, vote) for user_id, vote in db.execute(statement)]
+
+
 def list_sources(db: Session, candidate_id: UUID) -> list[tuple[SharedItem, str]]:
     """후보로 확정된 공유 항목과 공유한 사람의 닉네임. 등록순이다."""
     statement = (
