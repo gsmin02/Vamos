@@ -2,6 +2,8 @@
 
 실제 cloudflared와 네트워크는 쓰지 않는다. 받은 인자를 기록하고 정해진 로그를 내는 가짜
 cloudflared를 PATH 맨 앞에 둔다. 가짜 로그는 cloudflared 2026.12.0의 터미널 출력 형식을 따른다.
+실행 스크립트는 허용한 환경 변수만 cloudflared에 넘기므로, 가짜의 동작은 HOME 디렉터리의
+설정 파일로 정한다.
 """
 
 import json
@@ -12,6 +14,7 @@ import subprocess
 import sys
 from http.client import HTTPConnection
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 from sqlalchemy import Engine
@@ -20,23 +23,33 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dev_tunnel.py"
 
 TUNNEL_URL = "https://seasonal-example-words-here.trycloudflare.com"
 
-FAKE_CLOUDFLARED = """\
+FAKE_CONFIG = "fake_cloudflared.json"
+
+FAKE_CLOUDFLARED = f"""\
 import json
 import os
 import sys
 import time
 
-if "FAKE_ARGS_FILE" in os.environ:
-    with open(os.environ["FAKE_ARGS_FILE"], "w", encoding="utf-8") as file:
+with open(os.path.join(os.environ["HOME"], "{FAKE_CONFIG}"), encoding="utf-8") as file:
+    fake = json.load(file)
+if "args_file" in fake:
+    with open(fake["args_file"], "w", encoding="utf-8") as file:
         json.dump(sys.argv[1:], file)
-sys.stderr.write(os.environ["FAKE_LOG"])
+if "env_file" in fake:
+    with open(fake["env_file"], "w", encoding="utf-8") as file:
+        json.dump(sorted(os.environ), file)
+if "pid_file" in fake:
+    with open(fake["pid_file"], "w", encoding="utf-8") as file:
+        file.write(str(os.getpid()))
+sys.stderr.write(fake["log"])
 sys.stderr.flush()
-if "FAKE_SHUTDOWN_LOG" in os.environ:
+if "shutdown_log" in fake:
     try:
         time.sleep(30)
     except KeyboardInterrupt:
-        sys.stderr.write(os.environ["FAKE_SHUTDOWN_LOG"])
-sys.exit(int(os.environ.get("FAKE_EXIT_CODE", "0")))
+        sys.stderr.write(fake["shutdown_log"])
+sys.exit(int(fake.get("exit_code", "0")))
 """
 
 
@@ -93,12 +106,14 @@ def fake_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return bin_dir
 
 
-def _env(path: str, **fake: str) -> dict[str, str]:
-    return {**os.environ, "PATH": path, "PYTHONIOENCODING": "utf-8", **fake}
+def _env(path: str) -> dict[str, str]:
+    return {**os.environ, "PATH": path, "PYTHONIOENCODING": "utf-8"}
 
 
-def _env_with_fake(bin_dir: Path, **fake: str) -> dict[str, str]:
-    return _env(f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **fake)
+def _env_with_fake(bin_dir: Path, home: Path, **fake: str) -> dict[str, str]:
+    """가짜 cloudflared를 PATH 앞에 두고, 그 동작(fake)을 home의 설정 파일에 적은 환경."""
+    (home / FAKE_CONFIG).write_text(json.dumps(fake), encoding="utf-8")
+    return {**_env(f"{bin_dir}{os.pathsep}{os.environ['PATH']}"), "HOME": str(home)}
 
 
 def _run_dev_tunnel(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -121,7 +136,7 @@ def test_opens_quick_tunnel_to_local_server(fake_bin: Path, tmp_path: Path) -> N
     args_file = tmp_path / "args.json"
 
     result = _run_dev_tunnel(
-        _env_with_fake(fake_bin, FAKE_LOG=STARTUP_LOG, FAKE_ARGS_FILE=str(args_file))
+        _env_with_fake(fake_bin, tmp_path, log=STARTUP_LOG, args_file=str(args_file))
     )
 
     assert result.returncode == 0
@@ -139,7 +154,7 @@ def test_opens_quick_tunnel_to_local_server(fake_bin: Path, tmp_path: Path) -> N
     ]
 
 
-def test_shows_settings_for_new_address(fake_bin: Path) -> None:
+def test_shows_settings_for_new_address(fake_bin: Path, tmp_path: Path) -> None:
     log = STARTUP_LOG + _log(
         "05:00",
         "ERR",
@@ -147,7 +162,7 @@ def test_shows_settings_for_new_address(fake_bin: Path) -> None:
         f"dest={TUNNEL_URL}/health event=0 ip=198.41.192.7 type=http",
     )
 
-    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=log))
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=log))
 
     assert _cloudflared_lines(result.stdout) == log.splitlines()
     assert result.stdout.count(f"PUBLIC_BASE_URL={TUNNEL_URL}\n") == 1
@@ -189,24 +204,128 @@ def _request_failed(path: str, *, quoted: bool = False) -> str:
         pytest.param("/health", "/health", id="other-path"),
     ],
 )
-def test_masks_invite_token_in_tunnel_log(fake_bin: Path, path: str, logged_path: str) -> None:
-    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=_request_failed(path)))
+def test_masks_invite_token_in_tunnel_log(
+    fake_bin: Path, tmp_path: Path, path: str, logged_path: str
+) -> None:
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=_request_failed(path)))
 
     assert result.stdout == _request_failed(logged_path)
     assert not result.stderr
 
 
-def test_removes_query_from_quoted_destination(fake_bin: Path) -> None:
+def test_removes_query_from_quoted_destination(fake_bin: Path, tmp_path: Path) -> None:
     log = _request_failed(r"/health?next=\"private room\"", quoted=True)
 
-    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=log))
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=log))
 
     assert result.stdout == _request_failed("/health", quoted=True)
 
 
-def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path) -> None:
+@pytest.mark.parametrize(
+    ("field", "logged_field"),
+    [
+        pytest.param("path=/i/test-token?from=test-query", "path=/i/***", id="relative-invite"),
+        pytest.param(
+            "path=/v1/invites/test-token/join?next=%2Froom",
+            "path=/v1/invites/***/join",
+            id="relative-join",
+        ),
+        pytest.param(
+            r'path="/i/test-token?next=\"private room\""', 'path="/i/***"', id="quoted-relative"
+        ),
+        pytest.param(
+            r'error="origin rejected /i/test-token?next=\"private room\" with 502"',
+            'error="origin rejected /i/***"',
+            id="relative-inside-quoted-message",
+        ),
+        pytest.param(
+            r"path=/i/test-token?next=private\"room", "path=/i/***", id="escape-in-unquoted"
+        ),
+        pytest.param(
+            rf"dest={TUNNEL_URL}/health?next=private\"room",
+            f"dest={TUNNEL_URL}/health",
+            id="escape-in-unquoted-url",
+        ),
+    ],
+)
+def test_removes_query_after_relative_invite_path(
+    fake_bin: Path, tmp_path: Path, field: str, logged_field: str
+) -> None:
+    def line(value: str) -> str:
+        return _log("05:00", "ERR", f"Request failed {value} connIndex=0 type=http")
+
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=line(field)))
+
+    assert result.stdout == line(logged_field)
+    assert "test-query" not in result.stdout
+    assert "private" not in result.stdout
+
+
+def test_passes_only_allowed_environment_to_cloudflared(fake_bin: Path, tmp_path: Path) -> None:
+    """cloudflared 설정 환경 변수(TUNNEL_*)와 앱 비밀 값은 cloudflared에 넘기지 않는다."""
+    env_file = tmp_path / "env.json"
+    env = _env_with_fake(fake_bin, tmp_path, log=STARTUP_LOG, env_file=str(env_file))
+    env |= {
+        "TUNNEL_METRICS": "0.0.0.0:2000",
+        "TUNNEL_TRANSPORT_LOGLEVEL": "debug",
+        "KAKAO_REST_API_KEY": "test-kakao-key",
+        "DATABASE_URL": "postgresql+psycopg://vamos:secret@localhost/vamos",
+    }
+
+    result = _run_dev_tunnel(env)
+
+    assert result.returncode == 0
+    passed = set(json.loads(env_file.read_text(encoding="utf-8")))
+    assert {"PATH", "HOME"} <= passed
+    assert not {name for name in passed if name.startswith("TUNNEL_")}
+    assert not passed & {"KAKAO_REST_API_KEY", "DATABASE_URL", "TEST_DATABASE_URL"}
+
+
+def _wait_until_gone(pid: int, timeout: float = 10) -> bool:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        sleep(0.05)
+    return False
+
+
+def test_stops_cloudflared_on_sigterm(fake_bin: Path, tmp_path: Path) -> None:
+    """실행 스크립트만 SIGTERM으로 끝나도 cloudflared가 남아 로컬 서버를 계속 노출하지 않는다."""
+    pid_file = tmp_path / "cloudflared.pid"
+    env = _env_with_fake(
+        fake_bin, tmp_path, log=STARTUP_LOG, shutdown_log="", pid_file=str(pid_file)
+    )
+    runner = subprocess.Popen(
+        [sys.executable, str(SCRIPT)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+        start_new_session=True,
+    )
+    try:
+        assert runner.stdout is not None
+        for line in runner.stdout:
+            if b"PUBLIC_BASE_URL=" in line:
+                break
+        cloudflared = int(pid_file.read_text(encoding="utf-8"))
+        runner.send_signal(signal.SIGTERM)
+        runner.communicate(timeout=30)
+    finally:
+        if runner.poll() is None:
+            os.killpg(runner.pid, signal.SIGKILL)
+            runner.wait()
+
+    assert runner.returncode == 128 + signal.SIGTERM
+    assert _wait_until_gone(cloudflared), "cloudflared가 실행 스크립트 종료 뒤에도 남아 있다"
+
+
+def test_suppresses_encoded_invite_path_in_tunnel_log(fake_bin: Path, tmp_path: Path) -> None:
     path = "/%69/test-token"
-    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=_request_failed(path)))
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=_request_failed(path)))
 
     assert result.stdout == "[dev_tunnel] 인코딩된 초대 경로가 포함된 로그를 가렸습니다.\n"
     assert not result.stderr
@@ -281,7 +400,7 @@ def test_local_server_omits_invite_paths_from_request_logs(db_url: str, db_engin
     assert "GET /health" not in logs
 
 
-def test_exits_with_cloudflared_exit_code(fake_bin: Path) -> None:
+def test_exits_with_cloudflared_exit_code(fake_bin: Path, tmp_path: Path) -> None:
     log = _log(
         "00:01",
         "ERR",
@@ -289,7 +408,7 @@ def test_exits_with_cloudflared_exit_code(fake_bin: Path) -> None:
         'dial tcp: lookup api.trycloudflare.com: no such host"',
     )
 
-    result = _run_dev_tunnel(_env_with_fake(fake_bin, FAKE_LOG=log, FAKE_EXIT_CODE="1"))
+    result = _run_dev_tunnel(_env_with_fake(fake_bin, tmp_path, log=log, exit_code="1"))
 
     assert result.returncode == 1
     assert result.stdout == log
@@ -303,9 +422,9 @@ def test_explains_missing_cloudflared(tmp_path: Path) -> None:
     assert "Traceback" not in result.stderr
 
 
-def test_stops_with_cloudflared_on_interrupt(fake_bin: Path) -> None:
+def test_stops_with_cloudflared_on_interrupt(fake_bin: Path, tmp_path: Path) -> None:
     shutdown_log = _log("10:00", "INF", "Initiating graceful shutdown due to signal interrupt ...")
-    env = _env_with_fake(fake_bin, FAKE_LOG=STARTUP_LOG, FAKE_SHUTDOWN_LOG=shutdown_log)
+    env = _env_with_fake(fake_bin, tmp_path, log=STARTUP_LOG, shutdown_log=shutdown_log)
     runner = subprocess.Popen(
         [sys.executable, str(SCRIPT)],
         env=env,
