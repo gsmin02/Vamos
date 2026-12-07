@@ -115,6 +115,42 @@ def test_put_vote_replaces_choice_and_memo(
         db_session.rollback()
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"choice": "HARD", "hard_reason": "DIET", "memo": "회는 못 먹어요"},
+        {"choice": "WANT"},
+        {"choice": "HARD", "hard_reason": "DIET", "memo": "날것은 못 먹어요"},
+    ],
+    ids=["same-vote", "changed-choice", "changed-memo"],
+)
+def test_put_vote_updates_timestamp(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    member: tuple[dict[str, str], UUID],
+    payload: dict[str, str],
+) -> None:
+    headers, user_id = member
+    previous_updated_at = datetime(2000, 1, 1, tzinfo=UTC)
+    vote = Vote(
+        candidate_id=candidate_id,
+        user_id=user_id,
+        choice=Choice.HARD,
+        hard_reason=HardReason.DIET,
+        memo="회는 못 먹어요",
+        updated_at=previous_updated_at,
+    )
+    db_session.add(vote)
+    db_session.commit()
+
+    response = client.put(f"/v1/candidates/{candidate_id}/vote", json=payload, headers=headers)
+
+    assert response.status_code == 200
+    db_session.refresh(vote)
+    assert vote.updated_at > previous_updated_at
+
+
 def test_vote_counts_ignore_former_member(
     client: TestClient,
     db_session: Session,
