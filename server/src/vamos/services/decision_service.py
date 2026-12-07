@@ -16,6 +16,7 @@ from vamos.adapters.place_search import Category
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_host, require_trip_member
 from vamos.repositories import candidate_repo
+from vamos.repositories.db import retry_sqlite_busy
 from vamos.repositories.models import (
     Candidate,
     CandidateStatus,
@@ -28,7 +29,6 @@ from vamos.repositories.models import (
 from vamos.services.candidate_service import (
     CandidateView,
     VoteCounts,
-    _retry_sqlite_busy,
     count_hard_reasons,
     count_votes,
     summarize_candidates,
@@ -166,7 +166,7 @@ def set_confirmed[Result](
         db.commit()
         return response
 
-    return _retry_sqlite_busy(db, save)
+    return retry_sqlite_busy(db, save)
 
 
 @dataclass(frozen=True)
