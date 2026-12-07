@@ -160,7 +160,7 @@ def test_invalid_and_missing_share_requests_consume_quota(
 ) -> None:
     app.state.rate_limiter = RateLimiter(clock=FakeClock())
     url = f"/v1/shares/{uuid4()}"
-    invalid_requests = (
+    invalid_requests: tuple[tuple[str, dict[str, str] | None], ...] = (
         (f"{url}/search", {}),
         ("/v1/shares/invalid-uuid/resolve", None),
         (f"{url}/resolve?mode=bogus", None),
