@@ -70,6 +70,18 @@ function category(name: string) {
   return screen.getByRole('checkbox', { name });
 }
 
+type Fiber = { memoizedProps?: { onPress?: unknown }; return: Fiber | null };
+
+/** 화면을 다시 그리기 전에 같은 렌더의 onPress들을 차례로 부른다. 한 프레임 안에 들어온 연타다. */
+async function pressInOneFrame(...elements: { unstable_fiber: unknown }[]) {
+  const handlers = elements.map((element) => {
+    let fiber = element.unstable_fiber as Fiber | null;
+    while (fiber && typeof fiber.memoizedProps?.onPress !== 'function') fiber = fiber.return;
+    return fiber?.memoizedProps?.onPress as () => void;
+  });
+  await act(() => handlers.forEach((onPress) => onPress()));
+}
+
 describe('S6 장소 확인: 해석 결과', () => {
   it('해석하는 동안 진행을 표시하고 단서와 검색 결과를 보여 준다', async () => {
     const response = Promise.withResolvers<ResolveResult>();
@@ -191,6 +203,32 @@ describe('S6 장소 확인: 검색어 고치기와 나중에', () => {
 
     await act(() => response.resolve(resolved()));
     expect(await screen.findByRole('button', { name: '다시 검색' })).toBeEnabled();
+  });
+
+  it('한 프레임 안에 다시 검색을 두 번 눌러도 한 번만 검색한다', async () => {
+    jest.mocked(searchShare).mockResolvedValue(resolved());
+    await openPlaceConfirm();
+    const search = await screen.findByRole('button', { name: '다시 검색' });
+
+    await pressInOneFrame(search, search);
+
+    expect(searchShare).toHaveBeenCalledTimes(1);
+  });
+
+  it('한 프레임 안에 다시 검색 뒤 저장을 누르면 검색만 진행하고 저장하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest.mocked(searchShare).mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    await choosePlace('○○커피 1점');
+
+    await pressInOneFrame(
+      screen.getByRole('button', { name: '다시 검색' }),
+      screen.getByRole('button', { name: '이 장소로 저장' }),
+    );
+    await act(() => response.resolve(resolved({ suggestions: [suggestion('9')] })));
+
+    expect(confirmShare).not.toHaveBeenCalled();
+    expect(await screen.findByRole('radio', { name: '○○커피 9점' })).toBeOnTheScreen();
   });
 
   it('나중에를 누르면 공유 항목을 바꾸지 않고 이전 화면으로 돌아간다', async () => {

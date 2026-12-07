@@ -38,6 +38,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // 다시 그리기 전에 들어온 연타도 막는다.
+  // 검색과 저장은 동시에 시작하지 않아 늦은 검색 응답이 확정 화면을 덮지 않는다.
+  const searchPending = useRef(false);
   const confirmPending = useRef(false);
   const begin = useLatestRequest();
   const resolving = phase.kind === 'resolving';
@@ -66,29 +69,33 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   useFocusEffect(
     useCallback(() => {
       // 포커스를 잃어 무시한 검색 응답이 버튼을 계속 잠그지 않게 한다.
+      searchPending.current = false;
       setSearching(false);
       if (resolving) startResolve();
     }, [resolving, startResolve]),
   );
 
   function search() {
-    if (busy || confirmPending.current) return;
+    if (busy || searchPending.current || confirmPending.current) return;
     const checked = checkQuery(queryText);
     if ('error' in checked) {
       setQueryError(checked.error);
       return;
     }
+    searchPending.current = true;
     setQueryError(null);
     setSearching(true);
     const isCurrent = begin();
     searchShare(shareId, { query: checked.query }).then(
       (result) => {
         if (!isCurrent()) return;
+        searchPending.current = false;
         setSearching(false);
         showResult(result);
       },
       (error: unknown) => {
         if (!isCurrent()) return;
+        searchPending.current = false;
         setSearching(false);
         setQueryError(errorGuidance(error));
       },
@@ -102,7 +109,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
     categories: Category[],
     reason: string | null,
   ) {
-    if (busy || confirmPending.current) return;
+    if (busy || searchPending.current || confirmPending.current) return;
     // 라우트는 shareId를 키로 사용한다. 이 항목의 확정 결과는 포커스를 잃어도 유지한다.
     confirmPending.current = true;
     setSaving(true);
