@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 
 from vamos.adapters.place_search_lifespan import place_search_lifespan
-from vamos.api import candidates, devices, health, invites, shares, trips
+from vamos.api import candidates, devices, health, invites, shares, trips, votes
 from vamos.core.access_log import install_access_log_filter
 from vamos.core.auth import DeviceAuthMiddleware
 from vamos.core.errors import ErrorMiddleware, exception_handlers
@@ -23,6 +23,7 @@ def create_app() -> FastAPI:
     app.include_router(shares.router)
     app.include_router(invites.router)
     app.include_router(candidates.router)
+    app.include_router(votes.router)
     return app
 
 
