@@ -1,4 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
+import { useCanGoBack, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Button, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
@@ -24,6 +25,27 @@ const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER'];
 
 function isActive(invite: RecentInvite | null): invite is RecentInvite {
   return invite !== null && !!invite.url && Date.parse(invite.expires_at) > Date.now();
+}
+
+/** 다시 조회해도 같은 오류(없는 여행방, 멤버 아님)를 안내하고 이전 화면이나 여행방 목록으로 나가게 한다(api.md 3장). */
+export function TripUnavailable({ message }: { message: string }) {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  return (
+    <View style={styles.content}>
+      <Text style={styles.error} accessibilityRole="alert">
+        {message}
+      </Text>
+      {canGoBack ? <Button title="이전 화면으로" onPress={() => router.back()} /> : null}
+      <Button
+        title="여행방 목록으로"
+        onPress={() => {
+          if (router.canDismiss()) router.dismissAll();
+          router.replace('/');
+        }}
+      />
+    </View>
+  );
 }
 
 export function TripInvite({ tripId }: { tripId: string }) {

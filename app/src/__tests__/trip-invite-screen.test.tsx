@@ -1,4 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
+import { Stack } from 'expo-router';
 import {
   act,
   fireEvent,
@@ -216,6 +217,35 @@ describe('초대 공유', () => {
       await waitFor(() => expect(items.size).toBe(0));
     },
   );
+
+  it.each(['not-a-uuid', 'trip-1', 'b89bfa96-cf56-44bc-99fa-1364b859042'])(
+    '여행방 ID가 UUID가 아니면(%s) 조회하지 않고 찾을 수 없다고 안내한다',
+    async (tripId) => {
+      await renderRouter(
+        { index: () => <Text>목록</Text>, 'trips/[tripId]/invite': InviteScreen },
+        { initialUrl: `/trips/${tripId}/invite` },
+      );
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('찾을 수 없어요.');
+      expect(getTrip).not.toHaveBeenCalled();
+      await fireEvent.press(screen.getByRole('button', { name: '여행방 목록으로' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it('목록에서 연 잘못된 여행방 ID 화면은 이전 화면으로 돌아갈 수 있다', async () => {
+    await renderRouter({
+      _layout: () => <Stack />,
+      index: () => <Text>목록</Text>,
+      'trips/[tripId]/invite': InviteScreen,
+    });
+    await testRouter.push('/trips/not-a-uuid/invite');
+
+    await fireEvent.press(await screen.findByRole('button', { name: '이전 화면으로' }));
+
+    expect(screen).toHavePathname('/');
+    expect(screen.getByText('목록')).toBeOnTheScreen();
+  });
 
   it('저장된 링크가 있어도 일반 멤버에게 표시하거나 재발급을 허용하지 않는다', async () => {
     await saveRecentInvite(trip.trip_id, invite);
