@@ -424,6 +424,45 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
   });
 });
 
+describe('S6 장소 확인: 다시 해도 안 되는 오류와 호출 한도', () => {
+  it.each([
+    ['NOT_FOUND', 404, '찾을 수 없어요.'],
+    ['NOT_A_MEMBER', 403, '여행방 멤버만 볼 수 있어요. 방장에게 초대 링크를 요청해 주세요.'],
+    ['INVALID_STATE', 409, '이미 처리된 항목이에요.'],
+  ] as const)(
+    '해석이 %s로 실패하면 다시 시도와 검색을 숨기고 돌아가기만 둔다',
+    async (code, status, message) => {
+      jest.mocked(resolveShare).mockRejectedValueOnce(new ApiError(code, '', status));
+      await openPlaceConfirm();
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(screen.queryByRole('button', { name: '다시 시도' })).toBeNull();
+      expect(screen.queryByLabelText('검색어')).toBeNull();
+      expect(screen.queryByText(/장소 이름으로 다시 검색하거나/)).toBeNull();
+      await fireEvent.press(screen.getByRole('button', { name: '돌아가기' }));
+      expect(screen).toHavePathname('/');
+    },
+  );
+
+  it('해석이 호출 한도에 걸리면 Retry-After만큼 기다리라고 안내한다', async () => {
+    jest
+      .mocked(resolveShare)
+      .mockRejectedValueOnce(new ApiError('RATE_LIMITED', '', 429, null, 30));
+    await openPlaceConfirm();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('30초 뒤에 다시 시도해 주세요.');
+    expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+  });
+
+  it('재검색이 호출 한도에 걸려도 Retry-After만큼 기다리라고 안내한다', async () => {
+    jest.mocked(searchShare).mockRejectedValueOnce(new ApiError('RATE_LIMITED', '', 429, null, 12));
+    await openPlaceConfirm();
+    await fireEvent.press(await screen.findByRole('button', { name: '다시 검색' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('12초 뒤에 다시 시도해 주세요.');
+  });
+});
+
 describe('S6 장소 확인: 실패 안내와 화면 전환', () => {
   it.each([
     ['METADATA_UNAVAILABLE', '링크 내용을 읽지 못했어요.'],

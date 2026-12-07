@@ -13,6 +13,7 @@ import {
 
 import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
+import { ApiError } from '@/api/errors';
 import type { Category, ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
 
 import { ConfirmForm } from './confirm-form';
@@ -22,9 +23,24 @@ import { checkQuery } from './text';
 
 const SEARCH_GUIDANCE = '장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.';
 
+// 항목이 없거나, 멤버가 아니거나, 이미 확정·버린 항목이다. 다시 해석·검색해도 같다(api.md 3장, 8.1).
+const FINAL_ERRORS: readonly string[] = ['NOT_FOUND', 'NOT_A_MEMBER', 'INVALID_STATE'];
+
+function isFinalError(error: unknown): boolean {
+  return error instanceof ApiError && FINAL_ERRORS.includes(error.code);
+}
+
+/** 호출 한도에 걸렸으면 Retry-After만큼 기다리라고 안내한다(api.md 3장). */
+function failureGuidance(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'RATE_LIMITED' && error.retryAfter) {
+    return `${error.retryAfter}초 뒤에 다시 시도해 주세요.`;
+  }
+  return errorGuidance(error);
+}
+
 type Phase =
   | { kind: 'resolving' }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; final: boolean }
   | { kind: 'result'; result: ResolveResult }
   | { kind: 'confirmed'; confirmed: ConfirmShareResult };
 
@@ -61,7 +77,9 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         if (isCurrent()) showResult(result);
       },
       (error: unknown) => {
-        if (isCurrent()) setPhase({ kind: 'failed', message: errorGuidance(error) });
+        if (isCurrent()) {
+          setPhase({ kind: 'failed', message: failureGuidance(error), final: isFinalError(error) });
+        }
       },
     );
   }, [begin, shareId, showResult]);
@@ -97,7 +115,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
         if (!isCurrent()) return;
         searchPending.current = false;
         setSearching(false);
-        setQueryError(errorGuidance(error));
+        setQueryError(failureGuidance(error));
       },
     );
   }
@@ -129,7 +147,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       (error: unknown) => {
         confirmPending.current = false;
         setSaving(false);
-        setSaveError(errorGuidance(error));
+        setSaveError(failureGuidance(error));
       },
     );
   }
@@ -182,6 +200,17 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
     </View>
   );
+
+  if (phase.kind === 'failed' && phase.final) {
+    return (
+      <View style={styles.content}>
+        <Text style={styles.error} accessibilityRole="alert">
+          {phase.message}
+        </Text>
+        <Button title="돌아가기" onPress={leave} />
+      </View>
+    );
+  }
 
   if (phase.kind === 'failed') {
     return (
