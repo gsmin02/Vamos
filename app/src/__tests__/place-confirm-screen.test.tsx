@@ -772,6 +772,39 @@ describe('S6 장소 확인: AI로 다시 찾기 (FR-007, D25)', () => {
     expect(screen.getByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
   });
 
+  it('AI 재해석 중 화면을 떠나면 제한 시간 타이머를 지워 복귀 뒤에도 실패를 안내하지 않는다', async () => {
+    const response = Promise.withResolvers<ResolveResult>();
+    jest
+      .mocked(resolveShare)
+      .mockResolvedValueOnce(resolved())
+      .mockReturnValueOnce(response.promise);
+    await openPlaceConfirm();
+    const aiButton = await screen.findByRole('button', { name: 'AI로 다시 찾기' });
+    jest.useFakeTimers();
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+    try {
+      await fireEvent.press(aiButton);
+      const index = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === AI_WAIT_MS);
+      const aiTimer = setTimeoutSpy.mock.results[index].value as unknown;
+      expect(clearTimeoutSpy).not.toHaveBeenCalledWith(aiTimer);
+
+      await testRouter.push('/');
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(aiTimer);
+      await act(() => jest.advanceTimersByTime(AI_WAIT_MS));
+      await testRouter.back();
+      await act(() => jest.advanceTimersByTime(AI_WAIT_MS));
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      jest.useRealTimers();
+    }
+
+    expect(await screen.findByRole('radio', { name: '○○커피 1점' })).toBeOnTheScreen();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'AI로 다시 찾기' })).toBeEnabled();
+  });
+
   it('다시 해도 안 되는 오류면 돌아가기만 둔다', async () => {
     jest
       .mocked(resolveShare)
