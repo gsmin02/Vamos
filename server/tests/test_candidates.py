@@ -415,6 +415,35 @@ def test_list_sorts_votes_by_neutral_after_want(
     assert _names(_list(client, trip_id, auth_headers)) == ["나중", "먼저"]
 
 
+def test_list_sorts_votes_regardless_of_hard_count(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """가고 싶어요와 상관없어요가 같으면 어려워요 수와 관계없이 먼저 등록한 순이다(api.md 9장)."""
+    _, first = _add_member(client, db_session, trip_id, "민준")
+    _, second = _add_member(client, db_session, trip_id, "지우")
+    early = _add_candidate(db_session, trip_id, host_id, name="먼저, 어려워요 2", created_at=T0)
+    later = _add_candidate(
+        db_session, trip_id, host_id, name="나중, 어려워요 0", created_at=T0 + timedelta(1)
+    )
+    _add_candidate(db_session, trip_id, host_id, name="의사 없음", created_at=T0 + timedelta(2))
+    hard_only = _add_candidate(
+        db_session, trip_id, host_id, name="어려워요만", created_at=T0 + timedelta(3)
+    )
+    _vote(db_session, early, host_id, Choice.WANT)
+    _vote(db_session, early, first, Choice.HARD, HardReason.DIET)
+    _vote(db_session, early, second, Choice.HARD, HardReason.BUDGET)
+    _vote(db_session, later, host_id, Choice.WANT)
+    _vote(db_session, hard_only, first, Choice.HARD, HardReason.DIET)
+
+    expected = ["먼저, 어려워요 2", "나중, 어려워요 0", "의사 없음", "어려워요만"]
+    assert _names(_list(client, trip_id, auth_headers)) == expected
+    assert _names(_list(client, trip_id, auth_headers, sort="votes")) == expected
+
+
 def test_list_queries_do_not_grow_with_candidates(
     client: TestClient,
     db_session: Session,
