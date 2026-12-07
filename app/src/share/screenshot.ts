@@ -37,5 +37,5 @@ export async function pickScreenshot(): Promise<PickResult> {
   const error = checkScreenshot(asset);
   if (error !== null) return { error };
   // expo-file-system의 File은 이름·MIME 타입·바이트를 가진 Blob이라 multipart로 보낼 수 있다(D30).
-  return { image: new File(asset.uri) as unknown as ScreenshotImage };
+  return { image: new File(asset.uri) };
 }
