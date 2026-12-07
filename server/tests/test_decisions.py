@@ -364,3 +364,59 @@ def test_concurrent_confirm_and_unconfirm_leave_a_consistent_candidate(
     else:
         assert (confirmed_at, confirmed_by) == (None, None)
     assert status in {response.json()["status"] for response in responses}
+
+
+# --- 확정 권한 ---
+
+
+@pytest.mark.parametrize("request_confirm", [_confirm, _unconfirm])
+@pytest.mark.parametrize("confirmed_at", [None, T0 + timedelta(days=1)])
+def test_member_cannot_confirm_or_unconfirm(
+    client: TestClient,
+    db_session: Session,
+    trip_id: str,
+    host_id: UUID,
+    request_confirm: Any,
+    confirmed_at: datetime | None,
+) -> None:
+    """일행의 확정·확정 취소는 403 HOST_ONLY이고 후보를 바꾸지 않는다(TC-16, NFR-005)."""
+    friend_headers, _ = _add_member(client, db_session, trip_id, "민준")
+    target = _add_candidate(db_session, trip_id, host_id, name="후보", confirmed_at=confirmed_at)
+    before = _stored(db_session, target.id)
+
+    response = request_confirm(client, target.id, friend_headers)
+
+    assert _error(response) == (403, "HOST_ONLY", None)
+    assert _stored(db_session, target.id) == before
+
+
+@pytest.mark.parametrize("request_confirm", [_confirm, _unconfirm])
+def test_confirm_error_precedence(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    candidate: Candidate,
+    request_confirm: Any,
+) -> None:
+    """401 → 422(경로) → 404(후보 없음) → 403(비멤버) → 403(일행) 순이다."""
+    missing = uuid4()
+    stranger, _ = _register_device(client)
+    friend_headers, _ = _add_member(client, db_session, trip_id, "민준")
+
+    assert _error(request_confirm(client, "not-a-uuid", {})) == (401, "UNAUTHORIZED", None)
+    assert _error(request_confirm(client, missing, {})) == (401, "UNAUTHORIZED", None)
+    assert _error(request_confirm(client, "not-a-uuid", stranger)) == (
+        422,
+        "INVALID_INPUT",
+        "candidate_id",
+    )
+    assert _error(request_confirm(client, missing, stranger)) == (404, "NOT_FOUND", None)
+    assert _error(request_confirm(client, missing, friend_headers)) == (404, "NOT_FOUND", None)
+    assert _error(request_confirm(client, candidate.id, stranger)) == (403, "NOT_A_MEMBER", None)
+    assert _error(request_confirm(client, candidate.id, friend_headers)) == (
+        403,
+        "HOST_ONLY",
+        None,
+    )
+    assert _stored(db_session, candidate.id) == (CandidateStatus.ACTIVE, None, None)

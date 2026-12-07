@@ -13,7 +13,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from vamos.core.errors import APIError, ErrorCode
-from vamos.core.permissions import require_trip_member
+from vamos.core.permissions import require_trip_host, require_trip_member
 from vamos.repositories import candidate_repo
 from vamos.repositories.models import Candidate, CandidateStatus, HardReason, Vote, utc_now
 from vamos.services.candidate_service import (
@@ -132,7 +132,8 @@ def set_confirmed[Result](
 ) -> Result:
     """방장 확정(confirmed=True)과 확정 취소(False)(api.md 7.21, 8.2).
 
-    후보 행을 잠근 뒤 멤버십을 다시 본다. 후보가 없으면 404, 멤버가 아니면 403이다. 이미 그
+    후보 행을 잠근 뒤 권한을 다시 본다. 후보가 없으면 404, 멤버가 아니면 403 NOT_A_MEMBER,
+    일행이면 403 HOST_ONLY이고 후보를 바꾸지 않는다(TC-16, NFR-005). 이미 그
     상태면 바꾸지 않고 200이다. 다시 확정해도 처음 확정한 시각과 사람이 남는다. 의사 묶음과
     관계없이 확정한다. 저장한 값에서 응답을 조립한 뒤 커밋한다.
     """
@@ -141,7 +142,7 @@ def set_confirmed[Result](
         candidate = candidate_repo.get_candidate_for_update(db, candidate_id)
         if candidate is None:
             raise APIError(ErrorCode.NOT_FOUND)
-        require_trip_member(db, candidate.trip_id, user_id)
+        require_trip_host(db, candidate.trip_id, user_id)
         if confirmed and candidate.status != CandidateStatus.CONFIRMED:
             candidate.status = CandidateStatus.CONFIRMED
             candidate.confirmed_at = utc_now()
