@@ -24,12 +24,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import Engine, ExceptionContext, event, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter
 from uvicorn.protocols.utils import get_path_with_query_string
 
 from vamos.core.access_log import ACCESS_LOGGER, InviteTokenFilter, mask_invite_tokens
+from vamos.core.config import get_settings
 from vamos.main import create_app
 from vamos.repositories import trip_repo
 from vamos.repositories.models import Role, Trip, TripMember
@@ -97,6 +99,7 @@ def test_reissue_invite(
     expected_prefix: str,
 ) -> None:
     monkeypatch.setenv("PUBLIC_BASE_URL", public_base_url)
+    get_settings.cache_clear()
     old_token = created["invite"]["token"]
 
     response = client.post(_reissue_path(created), headers=auth_headers)
@@ -191,6 +194,48 @@ def test_join_trip(
     assert client.get(f"/v1/trips/{trip['trip_id']}", headers=headers).json() == trip
     listed = client.get("/v1/trips", headers=auth_headers).json()["trips"]
     assert [t["member_count"] for t in listed] == [2]
+
+
+def test_join_reads_only_trip_detail_after_commit(
+    client: TestClient, created: dict[str, Any], executed_sql: list[str]
+) -> None:
+    """커밋 뒤에는 응답의 여행방 상세(집계·멤버 목록)만 읽는다. 만료된 멤버를 다시 읽지 않는다."""
+    device = client.post("/v1/devices").json()
+    headers = {"Authorization": f"Bearer {device['device_token']}"}
+    executed_sql.clear()
+
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": "민준"}, headers=headers
+    )
+
+    assert response.status_code == 201
+    after_commit = executed_sql[executed_sql.index("COMMIT") + 1 :]
+    assert len(after_commit) == 2, after_commit
+    assert after_commit[0].startswith("SELECT trips.id")
+    assert after_commit[1].startswith("SELECT trip_members.")
+    assert "ORDER BY" in after_commit[1]
+
+
+def test_sqlite_busy_retry_spreads_waits(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """동시에 막힌 쓰기가 같은 간격으로 다시 부딪히지 않게 대기 시간에 무작위 값을 더한다."""
+    waits: list[float] = []
+    monkeypatch.setattr(invite_service, "sleep", waits.append)
+    monkeypatch.setattr(invite_service, "uniform", lambda low, high: high)
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    attempts = 0
+
+    def operation() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise OperationalError("UPDATE trips", {}, busy)
+        return "done"
+
+    assert invite_service._retry_sqlite_busy(db_session, operation) == "done"
+    assert waits == pytest.approx([0.02, 0.04])
 
 
 def test_join_again_keeps_membership(
