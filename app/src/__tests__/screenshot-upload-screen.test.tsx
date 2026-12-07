@@ -366,4 +366,19 @@ describe('S5 스크린샷 올리기 (FR-008, US-06)', () => {
     expect(screen).toHavePathname('/share');
     expect(await screen.findByText('스크린샷을 저장했어요.')).toBeOnTheScreen();
   });
+
+  it('다른 화면에 머무는 동안 응답이 와도 그 화면을 유지하고, 돌아오면 저장했다고 알린다', async () => {
+    const OTHER_SHARE = '00000000-0000-4000-8000-000000000003';
+    const response = Promise.withResolvers<ResolveResult>();
+    jest.mocked(uploadScreenshot).mockReturnValueOnce(response.promise);
+    await renderShareScreen();
+    await fireEvent.press(chooseButton());
+    await testRouter.push(`/shares/${OTHER_SHARE}`);
+    await act(() => response.resolve(resolveResult()));
+
+    expect(screen).toHavePathname(`/shares/${OTHER_SHARE}`);
+    await testRouter.back();
+    expect(screen).toHavePathname('/share');
+    expect(await screen.findByText('스크린샷을 저장했어요.')).toBeOnTheScreen();
+  });
 });
