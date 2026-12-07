@@ -5,17 +5,14 @@
 """
 
 import re
-import sqlite3
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
-from time import monotonic, sleep
+from time import monotonic
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from vamos.adapters.cache import (
@@ -31,10 +28,12 @@ from vamos.adapters.place_search import (
     PlaceSuggestion,
     SearchRegion,
 )
+from vamos.adapters.place_search_lifespan import PlaceSearchPool
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
-from vamos.core.regions import REGIONS
+from vamos.core.regions import search_region
 from vamos.repositories import share_repo
+from vamos.repositories.db import retry_sqlite_busy
 from vamos.repositories.models import FailReason, SharedItem, ShareStatus, SourceType, Trip
 from vamos.resolver.clue_extractor import Clue, collect_clues, extract_map_share, select_clues
 from vamos.resolver.link_fetcher import (
@@ -53,13 +52,6 @@ ResolveMode = Literal["rule", "ai"]
 _RESOLVABLE = frozenset(
     {ShareStatus.RECEIVED, ShareStatus.NEEDS_INPUT, ShareStatus.NEEDS_CONFIRMATION}
 )
-_MAX_SAVE_RETRIES = 3
-
-# 장소 검색을 기다리는 시간을 예산으로 끊기 위한 스레드. 링크 조회의 동시 실행 상한과 같다.
-_SEARCH_WORKERS = 16
-_SEARCH_POOL = ThreadPoolExecutor(max_workers=_SEARCH_WORKERS)
-# 스레드가 모두 쓰이고 있으면 대기열에서 예산을 다 쓰지 않고 바로 실패하게 자리를 센다.
-_SEARCH_SLOTS = threading.BoundedSemaphore(_SEARCH_WORKERS)
 
 _PLACE_ID = re.compile("[0-9]+")
 _PLACE_PATH = re.compile("/(?:m/)?([0-9]+)/?")  # place.map.kakao.com/{id}, /m/{id}
@@ -118,6 +110,7 @@ def resolve_share(
     mode: ResolveMode = "rule",
     clock: Callable[[], float] = monotonic,
     budget_seconds: float = RESOLVE_BUDGET_SECONDS,
+    search_pool: PlaceSearchPool | None = None,
 ) -> Resolution:
     """출처 판별 → 지도 앱 텍스트 해석 → 메타데이터 조회 → 단서 추출 → 지역 범위 검색.
 
@@ -128,19 +121,23 @@ def resolve_share(
     share_input = _read_share(db, share_id, user_id)
     if mode == "ai":
         raise APIError(ErrorCode.AI_NO_RESULT)
-    budgeted_search = _BudgetedPlaceSearch(place_search, clock, deadline)
-    outcome = _resolve(
-        share_input,
-        budgeted_search,
-        link_fetcher,
-        link_cache,
-        budget_expired=lambda: clock() >= deadline,
-    )
+    pool = search_pool if search_pool is not None else PlaceSearchPool()
+    try:
+        outcome = _resolve(
+            share_input,
+            _BudgetedPlaceSearch(place_search, clock, deadline, pool),
+            link_fetcher,
+            link_cache,
+            budget_expired=lambda: clock() >= deadline,
+        )
+    finally:
+        if search_pool is None:
+            pool.shutdown(wait=False)
     if clock() > deadline:
         outcome = replace(outcome, suggestions=[], fail_reason=FailReason.EXTERNAL_TIMEOUT)
     # 순위를 매긴 뒤 자른다(api.md 6.10).
     outcome = replace(outcome, suggestions=outcome.suggestions[:MAX_RESULTS])
-    return _save(db, share_id, share_input.source_type, outcome)
+    return _save(db, share_id, user_id, share_input.source_type, outcome)
 
 
 def search_share(
@@ -164,7 +161,7 @@ def search_share(
         _rank(suggestions, place_id=share_input.place_id)[:MAX_RESULTS],
         fail_reason=None if suggestions else FailReason.NO_RESULT,
     )
-    return _save(db, share_id, share_input.source_type, outcome)
+    return _save(db, share_id, user_id, share_input.source_type, outcome)
 
 
 class _BudgetedPlaceSearch:
@@ -174,22 +171,29 @@ class _BudgetedPlaceSearch:
     요청은 단계마다 1초 제한이 있어 스레드가 오래 남지 않는다(D33).
     """
 
+    allows_place_persistence = False
+
     def __init__(
-        self, provider: PlaceSearchProvider, clock: Callable[[], float], deadline: float
+        self,
+        provider: PlaceSearchProvider,
+        clock: Callable[[], float],
+        deadline: float,
+        pool: PlaceSearchPool,
     ) -> None:
         self._provider = provider
         self._clock = clock
         self._deadline = deadline
+        self._pool = pool
 
     def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
         remaining = self._deadline - self._clock()
         if remaining <= 0:
             raise PlaceSearchError("Resolve time budget exceeded")
-        slots = _SEARCH_SLOTS
+        slots = self._pool.slots
         if not slots.acquire(blocking=False):
             raise PlaceSearchError("Place search pool is full")
         try:
-            future = _SEARCH_POOL.submit(self._search_and_release, slots, query, region)
+            future = self._pool.submit(self._search_and_release, slots, query, region)
         except BaseException:
             slots.release()
             raise
@@ -224,7 +228,7 @@ def _read_share(db: Session, share_id: UUID, user_id: UUID) -> _ShareInput:
         source_url=share.source_url,
         normalized_url=share.normalized_url,
         shared_text=share.shared_text,
-        region=_search_region(trip),
+        region=search_region(trip),
         stored_clues=[_stored_clue(clue) for clue in share.clues or []],
     )
     db.rollback()
@@ -240,12 +244,6 @@ def _require_unresolved(share: SharedItem) -> None:
     """확정·버린 항목은 해석·재검색할 수 없다(api.md 8.1)."""
     if share.status not in _RESOLVABLE:
         raise APIError(ErrorCode.INVALID_STATE)
-
-
-def _search_region(trip: Trip) -> SearchRegion:
-    """목록의 지역은 사각 범위로, 직접 입력한 지역은 이름으로 검색한다(D36, D38)."""
-    region = REGIONS.get(trip.region_code or "")
-    return region if region is not None else SearchRegion(trip.region_name)
 
 
 def _resolve(
@@ -275,12 +273,12 @@ def _resolve(
         return replace(outcome, suggestions=ranked)
 
     meta_title = None
-    metadata_unavailable = False
+    no_clue_reason = FailReason.NO_CLUE
     text_clues = collect_clues([text] if text else [])
     metadata = None
     if url is not None and budget_expired():
         # 항목을 읽는 동안 예산을 다 썼으면 링크를 조회하지 않고 텍스트의 단서만 저장한다.
-        metadata_unavailable = True
+        no_clue_reason = FailReason.EXTERNAL_TIMEOUT
     elif url is not None:
         try:
             metadata = _link_metadata(
@@ -288,7 +286,7 @@ def _resolve(
             )
         except LinkFetchError:
             # 차단·시간 초과여도 공유 텍스트의 단서로 이어 간다(설계서 15장 API 오류).
-            metadata_unavailable = True
+            no_clue_reason = FailReason.METADATA_UNAVAILABLE
     if metadata is None:
         clues = select_clues(text_clues)
     else:
@@ -296,8 +294,7 @@ def _resolve(
         place_id = metadata.kakao_place_id
         clues = select_clues(text_clues, metadata.clues)
     if not clues:
-        reason = FailReason.METADATA_UNAVAILABLE if metadata_unavailable else FailReason.NO_CLUE
-        return _Outcome(None, [], [], meta_title, reason)
+        return _Outcome(None, [], [], meta_title, no_clue_reason)
     outcome = _search_clues(clues, share_input.region, place_search)
     ranked = _rank(outcome.suggestions, place_id=place_id)
     return replace(outcome, suggestions=ranked, meta_title=meta_title)
@@ -401,34 +398,20 @@ def _compact(address: str | None) -> str:
     return "".join((address or "").split())
 
 
-def _save(db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcome) -> Resolution:
-    """결과를 저장한다. SQLite가 잠겨 있으면 되돌린 뒤 최대 3회 다시 시도한다(D41)."""
-    retries = 0
-    while True:
-        try:
-            return _save_once(db, share_id, source_type, outcome)
-        except OperationalError as error:
-            # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
-            db.rollback()
-            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
-                raise
-            sleep(0.01 * 2**retries)
-            retries += 1
-
-
-def _is_sqlite_busy(error: OperationalError) -> bool:
-    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
-    code = getattr(error.orig, "sqlite_errorcode", 0)
-    return (code & 0xFF) == sqlite3.SQLITE_BUSY
+def _save(
+    db: Session, share_id: UUID, user_id: UUID, source_type: SourceType, outcome: _Outcome
+) -> Resolution:
+    return retry_sqlite_busy(db, lambda: _save_once(db, share_id, user_id, source_type, outcome))
 
 
 def _save_once(
-    db: Session, share_id: UUID, source_type: SourceType, outcome: _Outcome
+    db: Session, share_id: UUID, user_id: UUID, source_type: SourceType, outcome: _Outcome
 ) -> Resolution:
     """행을 잠근 뒤 최신 상태를 다시 본다. 외부 호출 중 확정·버린 항목은 덮어쓰지 않는다."""
     share = share_repo.get_share_for_update(db, share_id)
     if share is None:
         raise APIError(ErrorCode.NOT_FOUND)
+    require_trip_member(db, share.trip_id, user_id)
     _require_unresolved(share)
     status = ShareStatus.NEEDS_CONFIRMATION if outcome.suggestions else ShareStatus.NEEDS_INPUT
     share.status = status

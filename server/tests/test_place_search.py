@@ -1,9 +1,11 @@
 import logging
+import threading
 from pathlib import Path
 from urllib.parse import unquote_plus
 
 import httpx2
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -135,6 +137,16 @@ def test_kakao_request_log_omits_private_values(
     assert query not in log
     assert "128.75,34.88,129.35,35.4" not in log
     assert key not in log
+
+
+def test_kakao_request_log_omits_query_from_string_url(caplog: pytest.LogCaptureFixture) -> None:
+    logger = logging.getLogger("httpx2")
+    endpoint = "https://dapi.kakao.com/v2/local/search/keyword.json"
+    with httpx2.Client() as client, caplog.at_level(logging.INFO, logger="httpx2"):
+        KakaoLocalPlaceSearchProvider(SecretStr("test-key"), client)
+        logger.info("HTTP Request: %s %s", "GET", f"{endpoint}?query=private")
+    assert f"GET {endpoint}" in caplog.text
+    assert "query=private" not in caplog.text
 
 
 def test_kakao_queries_rect_and_keeps_at_most_five_results() -> None:
@@ -310,3 +322,45 @@ def test_app_fails_startup_without_kakao_key(
     app = create_app()
     with pytest.raises(RuntimeError, match="KAKAO_REST_API_KEY is required"), TestClient(app):
         pass
+
+
+def test_app_owns_named_search_pool_and_can_restart(app: FastAPI) -> None:
+    with TestClient(app) as first:
+        pool = app.state.search_pool
+        auth = first.post("/v1/devices").json()
+        headers = {"Authorization": f"Bearer {auth['device_token']}"}
+        trip = first.post(
+            "/v1/trips",
+            headers=headers,
+            json={
+                "name": "부산 여행",
+                "region_code": "BUSAN",
+                "region_name": "부산",
+                "nickname": "서윤",
+            },
+        ).json()["trip"]
+        worker_names: list[str] = []
+
+        class RecordThread(FakePlaceSearchProvider):
+            def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
+                worker_names.append(threading.current_thread().name)
+                return super().search(query, region)
+
+        app.state.place_search_provider = RecordThread()
+        share_id = first.post(
+            f"/v1/trips/{trip['trip_id']}/shares",
+            headers=headers,
+            json={
+                "client_request_id": "f382fd68-9ca1-4f94-8fbb-48fd37871b9a",
+                "text": "바모스커피",
+            },
+        ).json()["share_id"]
+        assert first.post(f"/v1/shares/{share_id}/resolve", headers=headers).status_code == 200
+        assert len(worker_names) == 1
+        assert worker_names[0].startswith("vamos-place-search")
+    with pytest.raises(RuntimeError, match="shutdown"):
+        pool.submit(threading.current_thread)
+
+    with TestClient(app) as second:
+        assert app.state.search_pool is not pool
+        assert second.post(f"/v1/shares/{share_id}/resolve", headers=headers).status_code == 200

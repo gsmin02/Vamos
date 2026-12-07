@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import Engine
+from sqlalchemy import Engine, delete
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -49,6 +49,8 @@ BUSAN = REGIONS["BUSAN"]
 
 class RecordingPlaceSearch:
     """fake 장소 검색을 감싸 검색어와 지역을 기록한다."""
+
+    allows_place_persistence = False
 
     def __init__(self, places: Sequence[PlaceSuggestion] = FAKE_PLACES) -> None:
         self._provider = FakePlaceSearchProvider(places)
@@ -220,6 +222,8 @@ def test_resolve_returns_at_most_five_suggestions(
     client: TestClient, app: FastAPI, auth_headers: dict[str, str], trip_id: str
 ) -> None:
     class ManyResults:
+        allows_place_persistence = False
+
         def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
             return [_place(str(number), f"바모스커피 {number}호점") for number in range(7)]
 
@@ -239,6 +243,8 @@ def test_place_with_same_id_beyond_fifth_result_comes_first(
     """결과를 순위대로 정렬한 뒤 5개로 자른다."""
 
     class ManyResults:
+        allows_place_persistence = False
+
         def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
             return [_place(str(number), f"바모스커피 {number}호점") for number in range(7)]
 
@@ -1006,6 +1012,8 @@ def test_resolve_stops_waiting_for_place_search_at_budget(
     release = threading.Event()
 
     class HangingPlaceSearch:
+        allows_place_persistence = False
+
         def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
             release.wait(timeout=10)
             return list(FAKE_PLACES[:1])
@@ -1033,6 +1041,7 @@ def test_resolve_stops_waiting_for_place_search_at_budget(
 
 def test_resolve_does_not_wait_when_search_pool_is_full(
     client: TestClient,
+    app: FastAPI,
     auth_headers: dict[str, str],
     trip_id: str,
     db_session: Session,
@@ -1044,7 +1053,8 @@ def test_resolve_does_not_wait_when_search_pool_is_full(
     db_session.rollback()
     full = threading.BoundedSemaphore(1)
     full.acquire()
-    monkeypatch.setattr(resolve_service, "_SEARCH_SLOTS", full)
+    pool = app.state.search_pool
+    monkeypatch.setattr(pool, "slots", full)
     provider = RecordingPlaceSearch()
 
     started = monotonic()
@@ -1055,6 +1065,7 @@ def test_resolve_does_not_wait_when_search_pool_is_full(
         place_search=provider,
         link_fetcher=StubLinkFetcher(),
         budget_seconds=5.0,
+        search_pool=pool,
     )
 
     assert monotonic() - started < 1
@@ -1067,6 +1078,7 @@ def test_resolve_does_not_wait_when_search_pool_is_full(
 
 def test_search_slot_is_released_after_search(
     client: TestClient,
+    app: FastAPI,
     auth_headers: dict[str, str],
     trip_id: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -1074,7 +1086,7 @@ def test_search_slot_is_released_after_search(
     link_fetcher: StubLinkFetcher,
 ) -> None:
     """검색이 끝나면 스레드 자리를 돌려줘 다음 해석이 검색할 수 있다."""
-    monkeypatch.setattr(resolve_service, "_SEARCH_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(app.state.search_pool, "slots", threading.BoundedSemaphore(1))
     share_id = _share(client, trip_id, auth_headers, text="바모스커피 해운대점")
 
     for _ in range(2):
@@ -1448,6 +1460,8 @@ def test_search_failure_is_unavailable_and_keeps_share(
     before = _snapshot(db_session, share_id)
 
     class FailingPlaceSearch:
+        allows_place_persistence = False
+
         def search(self, query: str, region: SearchRegion) -> list[PlaceSuggestion]:
             raise PlaceSearchError("Kakao Local request failed")
 
@@ -1677,3 +1691,60 @@ def test_save_does_not_retry_other_operational_error(
     assert events[:3] == ["lock", "fail", "rollback"]
     assert events.count("lock") == 1
     assert _stored(db_session, share_id).status == ShareStatus.RECEIVED
+
+
+def test_skipped_metadata_at_exact_deadline_is_external_timeout(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    clock: FakeClock,
+    link_fetcher: StubLinkFetcher,
+    place_search: RecordingPlaceSearch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    read_share = resolve_service._read_share
+
+    def read_until_deadline(
+        db: Session, share_id: UUID, user_id: UUID
+    ) -> resolve_service._ShareInput:
+        share = read_share(db, share_id, user_id)
+        clock.now += resolve_service.RESOLVE_BUDGET_SECONDS
+        return share
+
+    monkeypatch.setattr(resolve_service, "_read_share", read_until_deadline)
+    response = _resolve(client, share_id, auth_headers)
+    assert response.json()["fail_reason"] == "EXTERNAL_TIMEOUT"
+    assert _stored(db_session, share_id).fail_reason == "EXTERNAL_TIMEOUT"
+    assert not link_fetcher.calls
+    assert not place_search.calls
+
+
+@pytest.mark.parametrize("endpoint", ["resolve", "search"])
+def test_membership_removed_during_external_call_prevents_save(
+    client: TestClient,
+    app: FastAPI,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    db_engine: Engine,
+    link_fetcher: StubLinkFetcher,
+    endpoint: str,
+) -> None:
+    share_id = _share(client, trip_id, auth_headers, text=f"📍바모스커피 {NAVER_BLOG}")
+    member_headers = _add_member(client, db_session, trip_id)
+
+    def remove_member() -> None:
+        with Session(db_engine) as other:
+            other.execute(
+                delete(TripMember).where(
+                    TripMember.trip_id == UUID(trip_id), TripMember.role == Role.MEMBER
+                )
+            )
+            other.commit()
+
+    app.dependency_overrides[shares.get_place_search] = lambda: DuringSearch(remove_member)
+    assert _error(_call(endpoint, client, share_id, member_headers)) == (403, "NOT_A_MEMBER", None)
+    share = _stored(db_session, share_id)
+    assert (share.status, share.clues, share.fail_reason) == (ShareStatus.RECEIVED, None, None)

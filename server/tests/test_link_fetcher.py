@@ -218,6 +218,30 @@ def test_cuts_title_to_200_characters() -> None:
     assert fetch_page(http_response(page)).title == "가" * 200
 
 
+def test_trims_title_after_truncation() -> None:
+    prefix = "가" * 199
+    assert fetch_page(http_response(html_page(f"<title>{prefix} 나</title>"))).title == prefix
+
+
+@pytest.mark.parametrize("value", [b"abc", b"42, 42", b"9" * 4301], ids=["text", "list", "long"])
+def test_invalid_content_length_becomes_link_fetch_error(value: bytes) -> None:
+    response = httpcore2.Response(200, headers=[(b"content-length", value)], content=b"")
+    with pytest.raises(LinkFetchError) as error:
+        link_fetcher._read_body(response)
+    assert error.value.reason == FetchFailure.NETWORK
+
+
+def test_dns_exception_cause_is_suppressed() -> None:
+    def fail_dns(host: str, port: int) -> list[str]:
+        raise OSError(host)
+
+    with pytest.raises(LinkFetchError) as error:
+        SafeLinkFetcher(resolver=fail_dns).fetch("https://example.com/private")
+    assert error.value.reason == FetchFailure.NETWORK
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__
+
+
 @pytest.mark.parametrize(
     ("page", "content_type"),
     [

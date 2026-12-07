@@ -273,7 +273,8 @@ def _branch_clues(text: str) -> list[Clue]:
     for line in text.splitlines():
         # 📍 뒤 문구는 위치 표시 규칙에서 전체 상호를 뽑는다.
         before_pin, *pinned = _PIN.split(line)
-        phrases = [before_pin, *(part[len(_cut_phrase(part)) :] for part in pinned)]
+        values = map(_unlabel, pinned)
+        phrases = [before_pin, *(value[len(_cut_phrase(value)) :] for value in values)]
         for phrase in phrases:
             clues.extend(_branch_pairs(phrase))
     return clues

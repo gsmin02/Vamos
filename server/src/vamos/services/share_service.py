@@ -13,16 +13,19 @@ from sqlalchemy.orm import Session
 from vamos.core.errors import APIError, ErrorCode
 from vamos.core.permissions import require_trip_member
 from vamos.repositories import share_repo
+from vamos.repositories.db import is_sqlite_busy, retry_sqlite_busy
 from vamos.repositories.models import SharedItem, ShareStatus, SourceType, utc_now
 from vamos.resolver import source_parser
 
 _MAX_SAVE_RETRIES = 3
-_LINK_INDEX = "uq_shared_items_trip_id_normalized_url_hash"
+_REQUEST_KEY = ("uq_shared_items_trip_id_client_request_id", "client_request_id")
+_LINK_INDEX = ("uq_shared_items_trip_id_normalized_url_hash", "normalized_url_hash")
 
 
 @dataclass(frozen=True)
 class SaveResult:
     share: SharedItem
+    nickname: str
     created: bool  # 새로 만들었으면 True(201), 기존 항목이면 False(200)
     duplicate: bool  # 같은 링크의 기존 항목이면 True
 
@@ -44,7 +47,7 @@ def create_share(
     않은 항목이 있으면 그 항목을 duplicate로 돌려준다.
     """
     url = _validate_url(url)
-    text = text or None
+    text = (text.strip() or None) if text is not None else None
     if url is None and text is None:
         raise APIError(ErrorCode.INVALID_INPUT, field="text")
     source_url = url if url is not None else source_parser.find_first_url(text or "")
@@ -71,20 +74,19 @@ def create_share(
                 updated_at=now,
             )
             share_repo.add_share(db, share)
-            db.commit()
-            return SaveResult(share, created=True, duplicate=False)
+            nickname = share_repo.get_sharer_nickname(db, share)
+            _commit_share(db, share)
+            return SaveResult(share, nickname, created=True, duplicate=False)
         except OperationalError as error:
             # 읽기 트랜잭션을 되돌려 먼저 쓰기를 시작한 요청이 커밋할 수 있게 한다.
             db.rollback()
-            if retries == _MAX_SAVE_RETRIES or not _is_sqlite_busy(error):
+            if retries == _MAX_SAVE_RETRIES or not is_sqlite_busy(error):
                 raise
             sleep(0.01 * 2**retries)
         except IntegrityError as error:
             db.rollback()
-            original = error.orig
-            if not isinstance(original, UniqueViolation) and (
-                getattr(original, "sqlite_errorcode", None) != sqlite3.SQLITE_CONSTRAINT_UNIQUE
-            ):
+            link_conflict = _violates(error, _LINK_INDEX)
+            if not link_conflict and not _violates(error, _REQUEST_KEY):
                 raise
             existing = _find_existing(db, trip_id, client_request_id, normalized_url)
             if existing is not None:
@@ -92,18 +94,31 @@ def create_share(
             # PostgreSQL에서 충돌을 낸 활성 링크가 재조회 전에 버려질 수 있다.
             if not (
                 retries < _MAX_SAVE_RETRIES
-                and isinstance(original, UniqueViolation)
-                and original.diag.constraint_name == _LINK_INDEX
+                and link_conflict
+                and isinstance(error.orig, UniqueViolation)
             ):
                 raise
             db.rollback()
         retries += 1
 
 
-def _is_sqlite_busy(error: OperationalError) -> bool:
-    # 확장 오류 코드의 하위 8비트는 기본 결과 코드다.
-    code = getattr(error.orig, "sqlite_errorcode", 0)
-    return (code & 0xFF) == sqlite3.SQLITE_BUSY
+def _violates(error: IntegrityError, key: tuple[str, str]) -> bool:
+    constraint, column = key
+    original = error.orig
+    if isinstance(original, UniqueViolation):
+        return original.diag.constraint_name == constraint
+    return (
+        isinstance(original, sqlite3.IntegrityError)
+        and original.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+        and str(original)
+        == f"UNIQUE constraint failed: shared_items.trip_id, shared_items.{column}"
+    )
+
+
+def _commit_share(db: Session, share: SharedItem) -> None:
+    # 커밋 뒤 응답에서 만료된 ORM 필드를 다시 조회하지 않도록 세션에서 분리한다.
+    db.expunge(share)
+    db.commit()
 
 
 def _find_existing(
@@ -111,12 +126,14 @@ def _find_existing(
 ) -> SaveResult | None:
     resent = share_repo.find_by_client_request_id(db, trip_id, client_request_id)
     if resent is not None:
-        return SaveResult(resent, created=False, duplicate=False)
+        nickname = share_repo.get_sharer_nickname(db, resent)
+        return SaveResult(resent, nickname, created=False, duplicate=False)
     if normalized_url is None:
         return None
     same_link = share_repo.find_kept_by_link(db, trip_id, normalized_url)
     if same_link is not None:
-        return SaveResult(same_link, created=False, duplicate=True)
+        nickname = share_repo.get_sharer_nickname(db, same_link)
+        return SaveResult(same_link, nickname, created=False, duplicate=True)
     return None
 
 
@@ -130,11 +147,15 @@ def list_shares(
     return share_repo.list_shares(db, trip_id, statuses)
 
 
-def discard_share(db: Session, share_id: UUID, user_id: UUID) -> SharedItem:
+def discard_share(db: Session, share_id: UUID, user_id: UUID) -> tuple[SharedItem, str]:
     """공유 항목을 버린다. 이미 버린 항목은 그대로 돌려준다(api.md 7.12, 8.1).
 
     확정된 항목은 후보와 연결되어 있어 버릴 수 없다(409 INVALID_STATE).
     """
+    return retry_sqlite_busy(db, lambda: _discard_once(db, share_id, user_id))
+
+
+def _discard_once(db: Session, share_id: UUID, user_id: UUID) -> tuple[SharedItem, str]:
     trip_id = share_repo.get_share_trip_id(db, share_id)
     if trip_id is None:
         raise APIError(ErrorCode.NOT_FOUND)
@@ -145,10 +166,12 @@ def discard_share(db: Session, share_id: UUID, user_id: UUID) -> SharedItem:
         raise APIError(ErrorCode.NOT_FOUND)
     if share.status == ShareStatus.CONFIRMED:
         raise APIError(ErrorCode.INVALID_STATE)
+    nickname = share_repo.get_sharer_nickname(db, share)
     if share.status != ShareStatus.DISCARDED:
         share.status = ShareStatus.DISCARDED
-        db.commit()
-    return share
+        db.flush()
+        _commit_share(db, share)
+    return share, nickname
 
 
 def _validate_url(url: str | None) -> str | None:

@@ -240,7 +240,9 @@ def test_same_clue_appears_once() -> None:
     assert extract_clues(texts) == [Clue("○○커피", "해운대점")]
 
 
-@pytest.mark.parametrize("text", ["📍파도 커피 해운대점에서", "“파도 커피 해운대점”"])
+@pytest.mark.parametrize(
+    "text", ["📍파도 커피 해운대점에서", "“파도 커피 해운대점”", "📍 상호: 파도 커피 해운대점"]
+)
 def test_marked_multiword_name_stays_whole(text: str) -> None:
     assert extract_clues([text]) == [Clue("파도 커피", "해운대점")]
 
