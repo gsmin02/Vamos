@@ -5,6 +5,7 @@ import logging
 import httpx2
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
+from vamos.adapters.cache import record_external_call
 from vamos.adapters.place_search import MAX_RESULTS, PlaceSearchError, PlaceSuggestion, SearchRegion
 
 _KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
@@ -61,24 +62,23 @@ class KakaoLocalPlaceSearchProvider:
             rect = region.rect
             params["rect"] = f"{rect.min_lng},{rect.min_lat},{rect.max_lng},{rect.max_lat}"
 
-        response = self._request(params)
-        try:
-            results = _KakaoResults.model_validate_json(response.content)
-        except ValidationError:
-            raise PlaceSearchError("Invalid Kakao Local search response") from None
+        results = self._request(params)
         return [document.to_suggestion() for document in results.documents[:MAX_RESULTS]]
 
-    def _request(self, params: dict[str, str]) -> httpx2.Response:
+    def _request(self, params: dict[str, str]) -> _KakaoResults:
         for _ in range(2):
             try:
-                response = self._client.get(
-                    _KEYWORD_URL,
-                    params=params,
-                    headers={"Authorization": f"KakaoAK {self._api_key.get_secret_value()}"},
-                    follow_redirects=False,
-                )
-                response.raise_for_status()
-                return response
+                with record_external_call("kakao_local", "place_search"):
+                    response = self._client.get(
+                        _KEYWORD_URL,
+                        params=params,
+                        headers={"Authorization": f"KakaoAK {self._api_key.get_secret_value()}"},
+                        follow_redirects=False,
+                    )
+                    response.raise_for_status()
+                    return _KakaoResults.model_validate_json(response.content)
+            except ValidationError:
+                raise PlaceSearchError("Invalid Kakao Local search response") from None
             except httpx2.TimeoutException:
                 pass
             except httpx2.HTTPStatusError as error:

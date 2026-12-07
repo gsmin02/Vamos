@@ -225,6 +225,31 @@ def test_cli_accepts_json_dataset_and_defaults_to_fake_stdout(
     assert "| BLOG | 1/1 | 100.0% |" in result.stdout
 
 
+def test_fake_measures_same_url_independently_in_each_region(
+    measure_links: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    url = "https://blog.naver.com/vamos-fixture/1"
+    samples = [
+        {
+            "url": url,
+            "region_code": "BUSAN",
+            "expected_name": "바모스커피 해운대점",
+            "expected_address": "부산광역시 해운대구 바모스로 1",
+        },
+        {
+            "url": url,
+            "region_code": "SEOUL",
+            "expected_name": "바모스국밥 해운대점",
+            "expected_address": "서울특별시 종로구 바모스로 2",
+        },
+    ]
+    path = tmp_path / "links.json"
+    path.write_text(json.dumps(samples, ensure_ascii=False), encoding="utf-8")
+
+    assert measure_links.main(["--mode", "fake", "--dataset", str(path)]) == 0
+    assert "| 전체 | 2/2 | 100.0% |" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("field", "value", "location"),
     [
