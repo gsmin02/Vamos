@@ -26,16 +26,23 @@ export function validateTrip(input: CreateTripRequest): TripFieldErrors {
   const nameLength = [...input.name].length;
   if (nameLength < 1 || nameLength > 30) {
     errors.name = '여행방 이름을 1~30자로 입력해 주세요.';
+  } else if (input.name.includes('\0')) {
+    // 서버 TripName·Nickname처럼 NUL 문자(U+0000)는 받지 않는다.
+    errors.name = '여행방 이름에 쓸 수 없는 문자가 있어요.';
   }
   const nicknameLength = [...input.nickname].length;
   if (nicknameLength < 2 || nicknameLength > 12) {
     errors.nickname = '닉네임을 2~12자로 입력해 주세요.';
+  } else if (input.nickname.includes('\0')) {
+    errors.nickname = '닉네임에 쓸 수 없는 문자가 있어요.';
   }
   const regionLength = [...input.region_name].length;
   if (regionLength < 1 || regionLength > 30) {
     errors.region_name = input.region_name
       ? '지역 이름을 1~30자로 입력해 주세요.'
       : '지역을 선택하거나 이름을 입력해 주세요.';
+  } else if (input.region_name.includes('\0')) {
+    errors.region_name = '지역 이름에 쓸 수 없는 문자가 있어요.';
   }
   if (input.start_date && !isCalendarDate(input.start_date)) {
     errors.start_date = '시작일을 YYYY-MM-DD 형식의 실제 날짜로 입력해 주세요.';

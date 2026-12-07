@@ -272,7 +272,7 @@ describe('참여 예외', () => {
     expect(JSON.parse(String(requests[1].body))).toEqual({ nickname: '서윤2' });
   });
 
-  it('서버가 닉네임 길이를 거절하면(422) 입력란에 규칙을 안내한다', async () => {
+  it('글자 수가 맞는 닉네임을 서버가 거절하면(422) 길이 규칙 대신 입력값 확인을 입력란에 안내한다', async () => {
     fakeFetch(BASE_URL, {
       [JOIN]: [
         jsonResponse(422, {
@@ -284,8 +284,19 @@ describe('참여 예외', () => {
 
     await submitNickname('지우');
 
-    expect(screen.getByText('닉네임을 2~12자로 입력해 주세요.')).toBeOnTheScreen();
+    expect(screen.getByText('입력값을 확인해 주세요.')).toBeOnTheScreen();
+    expect(screen.queryByText('닉네임을 2~12자로 입력해 주세요.')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('NUL 문자가 든 닉네임은 서버처럼 거절하고 요청하지 않는다', async () => {
+    const requests = fakeFetch(BASE_URL);
+    await openInvite();
+
+    await submitNickname('지\u0000우');
+
+    expect(screen.getByText('닉네임에 쓸 수 없는 문자가 있어요.')).toBeOnTheScreen();
+    expect(requests).toHaveLength(0);
   });
 
   it('입력란과 무관한 422는 화면 안내로 보여 준다', async () => {
