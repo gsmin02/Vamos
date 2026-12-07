@@ -134,6 +134,33 @@ def test_only_neutral_or_no_votes_is_low_interest() -> None:
     assert (empty.votes.want, empty.votes.neutral, empty.votes.hard) == (0, 0, 0)
 
 
+def test_all_members_neutral_is_low_interest() -> None:
+    """TC-06: 멤버 4명 모두 상관없어요 → 관심 낮음이다."""
+    candidate = _candidate()
+    votes = _votes(candidate, *[Choice.NEUTRAL] * len(MEMBERS))
+
+    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, MEMBERS)
+
+    assert results.agreeable == results.needs_discussion == []
+    [entry] = results.low_interest
+    assert (entry.votes.want, entry.votes.neutral, entry.votes.hard) == (0, 4, 0)
+    assert (entry.votes.voted, entry.votes.not_voted) == (4, 0)
+
+
+@pytest.mark.parametrize(("member_count", "voters"), [(0, 0), (1, 1), (2, 1), (3, 3), (4, 2)])
+def test_member_count_bounds(member_count: int, voters: int) -> None:
+    """멤버 0~4명에서 member_count, voted, not_voted가 맞다."""
+    members = MEMBERS[:member_count]
+    candidate = _candidate()
+    votes = _votes(candidate, *[Choice.WANT] * voters, voters=members)
+
+    results = aggregate_results([candidate], {candidate.id: "카페"}, votes, members)
+
+    assert results.member_count == member_count
+    [entry] = [*results.agreeable, *results.needs_discussion, *results.low_interest]
+    assert (entry.votes.voted, entry.votes.not_voted) == (voters, member_count - voters)
+
+
 def test_any_hard_needs_discussion_with_reasons() -> None:
     """TC-07: 가고 싶어요 3, 어려워요 1 → 조율 필요이고 사유별 인원을 싣는다."""
     popular = _candidate(created_at=T0)
