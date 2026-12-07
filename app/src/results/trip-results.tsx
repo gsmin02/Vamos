@@ -18,6 +18,7 @@ import { CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
 
 import {
+  needsReload,
   onDecisionSettled,
   sendDecision,
   usePendingDecisions,
@@ -50,6 +51,8 @@ export function TripResults({ tripId }: { tripId: string }) {
 
   const load = useCallback(() => {
     const isCurrent = begin();
+    // 다시 읽으면 이전 확정·확정 취소 실패 안내는 지운다.
+    setActionError(null);
     setState({ kind: 'loading' });
     Promise.all([getTrip(tripId), getResults(tripId)]).then(
       ([trip, results]) => {
@@ -89,8 +92,9 @@ export function TripResults({ tripId }: { tripId: string }) {
       setActionError(null);
       const unsubscribe = onDecisionSettled((settledTripId, outcome) => {
         if (settledTripId !== tripId) return;
+        // 연결 실패처럼 서버 상태가 그대로인 실패는 지금 목록을 둔 채 안내만 한다.
+        if (needsReload(outcome)) load();
         if (!outcome.ok) setActionError(errorGuidance(outcome.error));
-        load();
       });
       load();
       return () => {
@@ -115,7 +119,8 @@ export function TripResults({ tripId }: { tripId: string }) {
           <Text style={styles.link}>확정 목록 보기</Text>
         </Pressable>
       </Link>
-      {actionError ? (
+      {/* 다시 읽기가 실패하면 그 안내와 '다시 시도'만 보여 준다. */}
+      {actionError && state.kind !== 'failed' ? (
         <Text style={styles.error} accessibilityRole="alert">
           {actionError}
         </Text>

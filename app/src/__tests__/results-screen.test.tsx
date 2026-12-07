@@ -488,6 +488,67 @@ describe('방장 확정', () => {
     expect(screen.getByRole('button', { name: '○○커피 해운대점 확정' })).toBeEnabled();
   });
 
+  it.each([
+    [new ApiError('HOST_ONLY', 'no', 403), '방장만 할 수 있어요.'],
+    [new ApiError('INVALID_STATE', 'no', 409), '이미 처리된 항목이에요.'],
+  ])('확정 취소에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)', async (error, message) => {
+    jest
+      .mocked(getResults)
+      .mockResolvedValue({ ...results, agreeable: [{ ...allVoted, status: 'CONFIRMED' }] });
+    jest.mocked(unconfirmCandidate).mockRejectedValueOnce(error);
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(getResults).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` })).toBeEnabled();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it.each([
+    { action: '확정', status: 'ACTIVE', request: confirmCandidate },
+    { action: '확정 취소', status: 'CONFIRMED', request: unconfirmCandidate },
+  ] as const)(
+    '오프라인으로 $action에 실패하면 목록을 그대로 두고 오류를 한 번만 안내한다',
+    async ({ action, status, request }) => {
+      const offline = new ApiError('NETWORK_ERROR', 'offline', null);
+      jest
+        .mocked(getResults)
+        .mockResolvedValueOnce({ ...results, agreeable: [{ ...allVoted, status }] })
+        .mockRejectedValueOnce(offline);
+      jest.mocked(request).mockRejectedValueOnce(offline);
+      await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+      await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} ${action}` }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: `${cafe.name} ${action}` })).toBeEnabled();
+      expect(screen.getByText('○○횟집')).toBeOnTheScreen();
+      expect(screen.queryByLabelText('결과 불러오는 중')).toBeNull();
+      expect(getResults).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('확정 실패 뒤 재조회도 실패하면 오류를 한 번만 안내하고 다시 시도로 복구하면 오류가 남지 않는다', async () => {
+    jest
+      .mocked(getResults)
+      .mockResolvedValueOnce({ ...results, agreeable: [allVoted] })
+      .mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', null))
+      .mockResolvedValueOnce({ ...results, agreeable: [allVoted] });
+    jest.mocked(confirmCandidate).mockRejectedValueOnce(new ApiError('HOST_ONLY', 'no', 403));
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+    await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정` }));
+
+    expect(await screen.findByRole('button', { name: '다시 시도' })).toBeOnTheScreen();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
+
+    await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
+    expect(await screen.findByRole('button', { name: `${cafe.name} 확정` })).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(getResults).toHaveBeenCalledTimes(3);
+  });
+
   it('요청 중에 포커스를 잃었다 돌아와도 같은 후보를 다시 보내지 않고 완료 뒤 최신 결과를 보여 준다', async () => {
     const response = Promise.withResolvers<CandidateSummary>();
     jest.mocked(confirmCandidate).mockReturnValueOnce(response.promise);
