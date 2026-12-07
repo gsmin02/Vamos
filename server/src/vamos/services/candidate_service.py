@@ -497,7 +497,13 @@ def update_candidate(
     본문 오류(422)를 후보 확인(404, 403)보다 먼저 알린다. 범주는 보낸 순서대로 저장한다
     (categories[0]이 대표 범주, D17). reason이 None이면 추천 이유를 지운다. 확정된 후보도 고친다.
     """
-    chosen = None if categories is None else _validate_categories(categories)
+    if "categories" not in fields and "reason" not in fields:
+        raise APIError(ErrorCode.INVALID_INPUT)
+    chosen: list[Category] | None = None
+    if "categories" in fields:
+        if categories is None:
+            raise APIError(ErrorCode.INVALID_CATEGORY, field="categories")
+        chosen = _validate_categories(categories)
     candidate = get_candidate_for_member(db, candidate_id, user_id)
     if chosen is not None:
         candidate.categories = list(chosen)

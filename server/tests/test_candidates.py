@@ -661,3 +661,91 @@ def test_patched_categories_apply_to_list_filter(
     assert _names(_list(client, trip_id, auth_headers, category="CAFE")) == []
     assert _names(_list(client, trip_id, auth_headers, category="FOOD")) == ["바모스커피"]
     assert _names(_list(client, trip_id, auth_headers, category="CULTURE")) == ["바모스커피"]
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        [],  # TC-08: 0개
+        ["FOOD", "CAFE", "SHOP", "ETC"],  # TC-08: 4개
+        ["FOOD", "FOOD"],
+        ["FOOD", " FOOD "],
+        ["SPOT"],
+        ["food"],
+        [""],
+        [1],
+        [None],
+        None,
+    ],
+)
+def test_patch_rejects_invalid_categories(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    categories: object,
+) -> None:
+    response = _patch(client, candidate.id, auth_headers, {"categories": categories})
+
+    assert _error(response) == (422, "INVALID_CATEGORY", "categories")
+    assert _stored(db_session, candidate) == (["CAFE"], "루프탑")
+
+
+@pytest.mark.parametrize(
+    ("body", "field"),
+    [
+        ({}, None),
+        ({"ignored": "CAFE"}, None),
+        ({"categories": "CAFE"}, "categories"),
+        ({"categories": {"0": "CAFE"}}, "categories"),
+        ({"reason": "가" * 201}, "reason"),  # TC-09
+        ({"reason": "a\x00b"}, "reason"),
+        ({"reason": 1}, "reason"),
+        ({"categories": ["FOOD"], "reason": "가" * 201}, "reason"),
+    ],
+)
+def test_patch_rejects_invalid_input(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    candidate: Candidate,
+    body: dict[str, Any],
+    field: str | None,
+) -> None:
+    response = _patch(client, candidate.id, auth_headers, body)
+
+    assert _error(response) == (422, "INVALID_INPUT", field)
+    assert _stored(db_session, candidate) == (["CAFE"], "루프탑")
+
+
+def test_patch_rejects_non_object_body(
+    client: TestClient, auth_headers: dict[str, str], candidate: Candidate
+) -> None:
+    response = _patch(client, candidate.id, auth_headers, ["CAFE"])
+
+    assert _error(response)[:2] == (422, "INVALID_INPUT")
+
+
+def test_patch_error_precedence(
+    client: TestClient, db_session: Session, auth_headers: dict[str, str], candidate: Candidate
+) -> None:
+    """401 → 422(본문) → 404(후보 없음) → 403(비멤버) 순이다."""
+    missing = uuid4()
+    stranger, _ = _register_device(client)
+    valid = {"reason": "좋아요"}
+
+    no_token = client.patch(f"/v1/candidates/{missing}", json={})
+    assert _error(no_token) == (401, "UNAUTHORIZED", None)
+    assert _error(_patch(client, missing, auth_headers, {}))[1] == "INVALID_INPUT"
+    assert _error(_patch(client, missing, auth_headers, {"categories": []}))[1] == (
+        "INVALID_CATEGORY"
+    )
+    assert _error(_patch(client, candidate.id, stranger, {"categories": None}))[1] == (
+        "INVALID_CATEGORY"
+    )
+    assert _error(_patch(client, candidate.id, stranger, {"reason": "가" * 201}))[1] == (
+        "INVALID_INPUT"
+    )
+    assert _error(_patch(client, missing, stranger, valid)) == (404, "NOT_FOUND", None)
+    assert _error(_patch(client, candidate.id, stranger, valid)) == (403, "NOT_A_MEMBER", None)
+    assert _stored(db_session, candidate) == (["CAFE"], "루프탑")
