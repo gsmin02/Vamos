@@ -4,6 +4,7 @@ from vamos.adapters.cache import TTLCache
 from vamos.adapters.place_search_lifespan import place_search_lifespan
 from vamos.api import (
     candidates,
+    comments,
     decisions,
     devices,
     health,
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     app.include_router(votes.router)
     app.include_router(results.router)
     app.include_router(decisions.router)
+    app.include_router(comments.router)
     return app
 
 

@@ -273,3 +273,20 @@ class Vote(Base):
     hard_reason: Mapped[HardReason | None] = mapped_column(_enum(HardReason, "hard_reason"))
     memo: Mapped[str | None] = mapped_column(String(100))
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now, onupdate=utc_now)
+
+
+class Comment(Base):
+    """후보 의견(설계서 13.2, Should)."""
+
+    __tablename__ = "comments"
+    __table_args__ = (
+        # 후보별 의견 목록을 작성순(같으면 의견 ID 순)으로 읽는다.
+        Index("ix_comments_candidate_id_created_at_id", "candidate_id", "created_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # 의견은 후보에 딸린다. 후보 행이 지워지면 의견도 함께 지운다.
+    candidate_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("candidates.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    body: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utc_now)
