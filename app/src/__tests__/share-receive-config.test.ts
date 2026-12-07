@@ -34,7 +34,9 @@ type IntrospectedConfig = {
         infoPlist: Record<string, unknown>;
       };
       android: {
-        manifest: { manifest: { application: { activity: Activity[] }[] } };
+        manifest: {
+          manifest: { application: { activity: Activity[] }[]; 'uses-permission'?: XmlNode[] };
+        };
       };
     };
   };
@@ -106,5 +108,39 @@ describe('공유 수신 설정', () => {
   it('iOS 번들 ID와 Android 패키지 이름이 같다', () => {
     expect(config.ios.bundleIdentifier).toBe(BUNDLE_ID);
     expect(config.android.package).toBe(BUNDLE_ID);
+  });
+});
+
+describe('스크린샷 고르기 설정 (D49)', () => {
+  let config: IntrospectedConfig;
+
+  beforeAll(() => {
+    config = introspectAppConfig();
+  }, 60_000);
+
+  it('iOS 사진 보관함 권한 문구는 한국어이고, 쓰지 않는 카메라·마이크 권한 문구는 없다', () => {
+    const { infoPlist } = config._internal.modResults.ios;
+
+    expect(infoPlist.NSPhotoLibraryUsageDescription).toBe(
+      '장소명이 보이는 스크린샷을 고르려면 사진 보관함에 접근해야 해요.',
+    );
+    expect(infoPlist).not.toHaveProperty('NSCameraUsageDescription');
+    expect(infoPlist).not.toHaveProperty('NSMicrophoneUsageDescription');
+  });
+
+  it('Android 매니페스트는 쓰지 않는 카메라·녹음 권한을 빼도록 막는다', () => {
+    const permissions = config._internal.modResults.android.manifest.manifest['uses-permission'];
+    const removed = (permissions ?? [])
+      .filter((node) => node.$?.['tools:node'] === 'remove')
+      .map((node) => node.$?.['android:name']);
+    const requested = (permissions ?? [])
+      .filter((node) => node.$?.['tools:node'] !== 'remove')
+      .map((node) => node.$?.['android:name']);
+
+    expect(removed).toEqual(
+      expect.arrayContaining(['android.permission.CAMERA', 'android.permission.RECORD_AUDIO']),
+    );
+    expect(requested).not.toContain('android.permission.CAMERA');
+    expect(requested).not.toContain('android.permission.RECORD_AUDIO');
   });
 });
