@@ -169,10 +169,12 @@ def test_route_path_strips_root_path(scope: dict[str, str], expected: str) -> No
     assert route_path({"type": "http", **scope}) == expected
 
 
-def test_authentication_applies_below_root_path(app: FastAPI) -> None:
+# 프록시가 마운트 경로를 남겨 두면 ASGI 명세대로 `path`에 root_path가 함께 들어온다.
+@pytest.mark.parametrize("prefix", ["", "/api"])
+def test_authentication_applies_below_root_path(app: FastAPI, prefix: str) -> None:
     with TestClient(app, root_path="/api") as client:
-        assert client.get("/v1/trips").status_code == 401
-        registered = client.post("/v1/devices")
+        assert client.get(f"{prefix}/v1/trips").status_code == 401
+        registered = client.post(f"{prefix}/v1/devices")
         assert registered.status_code == 201
         headers = {"Authorization": f"Bearer {registered.json()['device_token']}"}
-        assert client.get("/v1/trips", headers=headers).status_code == 200
+        assert client.get(f"{prefix}/v1/trips", headers=headers).status_code == 200
