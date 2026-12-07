@@ -482,48 +482,52 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           <Button title="공유 상태 다시 불러오기" onPress={refreshShares} />
         </View>
       ) : null}
-      {Object.entries(savedByRequest).map(([requestId, saved]) => (
-        <View key={requestId} style={styles.card} accessibilityLiveRegion="polite">
-          {saved.status === 'CONFIRMED' && saved.candidate_id !== null ? (
-            // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
-            <>
-              <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
-              <Text style={styles.hint} numberOfLines={1}>
-                {saved.source_url ?? saved.shared_text}
-              </Text>
-              <Button
-                title="후보 보기"
-                onPress={() =>
-                  router.push({
-                    pathname: '/candidates/[candidateId]',
-                    params: { candidateId: saved.candidate_id },
-                  })
-                }
-              />
-            </>
-          ) : saved.status === 'DISCARDED' ? (
-            // 버린 항목은 해석·확정할 수 없다(api.md 8.1). 장소 확인하기를 두지 않는다.
-            <>
-              <Text style={styles.cardTitle}>버린 공유 항목이에요</Text>
-              <Text style={styles.hint} numberOfLines={1}>
-                {saved.source_url ?? saved.shared_text}
-              </Text>
-            </>
-          ) : (
-            <>
-              <Text style={styles.cardTitle}>저장했어요</Text>
-              <Text style={styles.hint} numberOfLines={1}>
-                {saved.source_url ?? saved.shared_text}
-              </Text>
-              <Button
-                title="장소 확인하기"
-                disabled={staleTrips.has(saved.trip_id)}
-                onPress={() => openPlace(saved)}
-              />
-            </>
-          )}
-        </View>
-      ))}
+      {Object.entries(savedByRequest).map(([requestId, saved]) => {
+        // 클로저 안에서도 null이 아님을 유지하도록 지역 상수로 받는다.
+        const candidateId = saved.candidate_id;
+        return (
+          <View key={requestId} style={styles.card} accessibilityLiveRegion="polite">
+            {saved.status === 'CONFIRMED' && candidateId !== null ? (
+              // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
+              <>
+                <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+                <Button
+                  title="후보 보기"
+                  onPress={() =>
+                    router.push({
+                      pathname: '/candidates/[candidateId]',
+                      params: { candidateId },
+                    })
+                  }
+                />
+              </>
+            ) : saved.status === 'DISCARDED' ? (
+              // 버린 항목은 해석·확정할 수 없다(api.md 8.1). 장소 확인하기를 두지 않는다.
+              <>
+                <Text style={styles.cardTitle}>버린 공유 항목이에요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.cardTitle}>저장했어요</Text>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {saved.source_url ?? saved.shared_text}
+                </Text>
+                <Button
+                  title="장소 확인하기"
+                  disabled={staleTrips.has(saved.trip_id)}
+                  onPress={() => openPlace(saved)}
+                />
+              </>
+            )}
+          </View>
+        );
+      })}
 
       {storageMessage ? (
         <Text accessibilityRole="alert" style={styles.error}>
