@@ -144,6 +144,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   });
   const [outbox, setOutbox] = useState(readOutbox);
   const [storageFailed, setStorageFailed] = useState(false);
+  // 받은 값을 보관함에 넣지 못했다. 동기화 결과와 따로 두어 다음 받기나 저장이 성공할 때까지 안내한다(D48).
+  const [receiveFailed, setReceiveFailed] = useState(false);
   const [savedByRequest, setSavedByRequest] = useState<Record<string, CreatedShare>>({});
   const [staleTrips, setStaleTrips] = useState<ReadonlySet<string>>(new Set());
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -232,7 +234,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         if (!incoming) return;
         awaiting.current = null;
         setOutbox(readOutbox());
-        if (incoming.requestId === null) setStorageFailed(true);
+        setReceiveFailed(incoming.requestId === null);
         setDraft((current) =>
           incomingDraft(incoming, current.tripId, incoming.requestId ?? undefined),
         );
@@ -334,7 +336,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   );
   const rejected = outbox.items.filter((item) => item.rejection !== undefined);
   const storageMessage =
-    storageFailed || outbox.issue === 'io'
+    storageFailed || receiveFailed || outbox.issue === 'io'
       ? '보관함 파일을 읽거나 저장하지 못했어요. 다시 시도해 주세요.'
       : outbox.issue === 'damaged'
         ? '보관함 파일이 손상됐어요. 읽을 수 있는 요청은 보관함에 남겨 두었어요.'
@@ -360,6 +362,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       };
       setDraft({ tripId, mode, input: '' });
       setStorageFailed(false);
+      setReceiveFailed(false);
     } catch {
       setStorageFailed(true);
       setOutbox(readOutbox());

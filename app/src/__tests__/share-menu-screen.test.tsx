@@ -396,6 +396,26 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(readOutbox().items).toEqual([]);
   });
 
+  it('받은 값을 보관함에 넣지 못하면 첫 동기화가 끝나도 보관함 오류 안내를 남긴다 (D48)', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    const write = jest.spyOn(File.prototype, 'writeSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await screen.findByRole('radio', { name: TRIP.name });
+    write.mockRestore();
+
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+    expect(mockPayloads).toHaveLength(1);
+    expect(readOutbox().items).toEqual([]);
+    expect(
+      screen.getByText('보관함 파일을 읽거나 저장하지 못했어요. 다시 시도해 주세요.'),
+    ).toBeOnTheScreen();
+
+    // OS 저장소가 비면 남긴 값의 기록도 지운다. 다음 테스트가 같은 값을 새로 받게 한다.
+    await shareFromMenu();
+  });
+
   it('여행방을 고르지 않은 공유는 지울 수 있고, 새로 받은 공유에 밀려도 남는다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
     await openFromShareMenu(payload(LINK, 'url'));
