@@ -7,10 +7,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from vamos.core.auth import CurrentUserId, route_path
+from vamos.core.rate_limit import (
+    DEVICE_REGISTRATION_WINDOW_SECONDS,
+    DEVICE_REGISTRATIONS_PER_WINDOW,
+    RateLimiter,
+)
 from vamos.repositories.models import User
 
 
@@ -39,6 +44,45 @@ def test_registrations_issue_distinct_users_and_tokens(client: TestClient) -> No
     assert first.status_code == second.status_code == 201
     assert first.json()["user_id"] != second.json()["user_id"]
     assert first.json()["device_token"] != second.json()["device_token"]
+
+
+class FakeClock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _user_count(db_session: Session) -> int:
+    db_session.expire_all()
+    count = db_session.scalar(select(func.count()).select_from(User)) or 0
+    db_session.rollback()
+    return count
+
+
+def test_device_registration_is_limited_per_client_address(
+    app: FastAPI, db_session: Session
+) -> None:
+    """R-2. 기기를 새로 등록해 사용자별 호출 제한을 우회하지 못하게 주소별로 등록 수를 제한한다."""
+    clock = FakeClock()
+    app.state.device_rate_limiter = RateLimiter(
+        DEVICE_REGISTRATIONS_PER_WINDOW, DEVICE_REGISTRATION_WINDOW_SECONDS, clock=clock
+    )
+    with TestClient(app, client=("203.0.113.1", 50000)) as client:
+        for _ in range(DEVICE_REGISTRATIONS_PER_WINDOW):
+            assert client.post("/v1/devices").status_code == 201
+
+        blocked = client.post("/v1/devices")
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+        assert blocked.headers["Retry-After"] == str(DEVICE_REGISTRATION_WINDOW_SECONDS)
+        assert _user_count(db_session) == DEVICE_REGISTRATIONS_PER_WINDOW
+
+        with TestClient(app, client=("203.0.113.2", 50000)) as other_client:
+            assert other_client.post("/v1/devices").status_code == 201
+
+        clock.now = DEVICE_REGISTRATION_WINDOW_SECONDS
+        assert client.post("/v1/devices").status_code == 201
 
 
 @pytest.mark.parametrize("scheme", ["Bearer ", "bearer  "])

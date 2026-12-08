@@ -1,7 +1,7 @@
-"""외부 API를 부를 수 있는 요청의 사용자별 호출 제한(D26)."""
+"""외부 API를 부를 수 있는 요청의 사용자별 호출 제한(D26)과 기기 등록의 주소별 제한(D49)."""
 
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from math import ceil
 from threading import Lock
 from time import monotonic
@@ -15,36 +15,45 @@ from vamos.core.errors import APIError, ErrorCode
 
 USER_REQUESTS_PER_MINUTE = 20
 _WINDOW_SECONDS = 60
+DEVICE_REGISTRATIONS_PER_WINDOW = 10
+DEVICE_REGISTRATION_WINDOW_SECONDS = 3600
 
 
 class RateLimiter:
-    """이 프로세스에서 최근 60초 동안 허용한 요청을 센다."""
+    """이 프로세스에서 키마다 최근 window_seconds초 동안 허용한 요청을 센다."""
 
-    def __init__(self, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(
+        self,
+        limit: int = USER_REQUESTS_PER_MINUTE,
+        window_seconds: int = _WINDOW_SECONDS,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self._limit = limit
+        self._window_seconds = window_seconds
         self._clock = clock
         self._lock = Lock()
-        self._requests: OrderedDict[UUID, deque[float]] = OrderedDict()
+        self._requests: OrderedDict[Hashable, deque[float]] = OrderedDict()
 
-    def consume(self, user_id: UUID) -> None:
+    def consume(self, key: Hashable) -> None:
         with self._lock:
             now = self._clock()
-            cutoff = now - _WINDOW_SECONDS
+            cutoff = now - self._window_seconds
             # 마지막 요청이 오래된 사용자부터 버려 유휴 사용자의 기록을 정리한다.
             while self._requests:
                 oldest = next(iter(self._requests.values()))
                 if oldest[-1] > cutoff:
                     break
                 self._requests.popitem(last=False)
-            requests = self._requests.setdefault(user_id, deque())
+            requests = self._requests.setdefault(key, deque())
             while requests and requests[0] <= cutoff:
                 requests.popleft()
-            if len(requests) >= USER_REQUESTS_PER_MINUTE:
+            if len(requests) >= self._limit:
                 raise APIError(
                     ErrorCode.RATE_LIMITED,
                     headers={"Retry-After": str(max(1, ceil(requests[0] - cutoff)))},
                 )
             requests.append(now)
-            self._requests.move_to_end(user_id)
+            self._requests.move_to_end(key)
 
 
 def get_rate_limited_user_id(request: Request, user_id: CurrentUserId) -> UUID:
@@ -55,3 +64,12 @@ def get_rate_limited_user_id(request: Request, user_id: CurrentUserId) -> UUID:
 
 
 RateLimitedUserId = Annotated[UUID, Depends(get_rate_limited_user_id)]
+
+
+def limit_device_registration(request: Request) -> None:
+    """인증 없는 기기 등록을 클라이언트 주소마다 제한한다(D49).
+
+    Uvicorn은 신뢰한 프록시(기본 127.0.0.1, ::1)가 보낸 X-Forwarded-For로 클라이언트 주소를 바꾼다.
+    """
+    limiter: RateLimiter = request.app.state.device_rate_limiter
+    limiter.consume(request.client.host if request.client else "")
