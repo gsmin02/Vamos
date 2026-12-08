@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"
     place_search_provider: Literal["fake", "kakao"] = "fake"
     kakao_rest_api_key: SecretStr | None = None
+    link_fetcher: Literal["fake", "http"] = "fake"
 
     @field_validator("public_base_url")
     @classmethod

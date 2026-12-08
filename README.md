@@ -86,6 +86,8 @@ uv run uvicorn vamos.main:app --reload
 
 `http://localhost:8000/health`가 `{"status":"ok"}`를 돌려주면 정상이다. API 문서는 `http://localhost:8000/docs`에서 본다. 환경 변수는 [server/.env.example](server/.env.example)에 설명이 있다.
 
+기본 설정은 외부 요청을 하지 않는 fake 구현을 쓴다. 실제 장소 검색은 `server/.env`에 `PLACE_SEARCH_PROVIDER=kakao`와 `KAKAO_REST_API_KEY`를, 블로그·인스타그램 링크의 제목과 설명 조회는 `LINK_FETCHER=http`를 설정하면 켜진다. 설정을 바꾸면 서버를 다시 시작한다.
+
 ```bash
 uv run ruff check .          # 린트
 uv run ruff format --check . # 포맷

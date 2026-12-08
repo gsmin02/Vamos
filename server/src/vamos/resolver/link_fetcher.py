@@ -13,7 +13,6 @@ DNS를 해석하고, 해석한 주소가 모두 공인 주소일 때만 그 IP�
 """
 
 import codecs
-import os
 import re
 import socket
 import ssl
@@ -29,6 +28,8 @@ from typing import Any, Protocol
 
 import httpcore2
 import httpx2
+
+from vamos.core.config import get_settings
 
 MAX_TITLE_LENGTH = 200  # Share.meta_title(api.md 6.7)
 # Share.meta_title(PostgreSQL)에 넣을 수 없는 글자. PostgreSQL 문자열은 NUL을 담지 못하고,
@@ -120,7 +121,7 @@ class FakeLinkMetadataFetcher:
 
 def build_link_metadata_fetcher() -> LinkMetadataFetcher:
     """LINK_FETCHER=http일 때만 실제 링크 조회를 사용한다."""
-    if os.environ.get("LINK_FETCHER") == "http":
+    if get_settings().link_fetcher == "http":
         return SafeLinkFetcher()
     return FakeLinkMetadataFetcher()
 

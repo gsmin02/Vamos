@@ -9,12 +9,14 @@ import ssl
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
+from pathlib import Path
 from threading import Barrier, BoundedSemaphore, Event
 from typing import Any
 
 import httpcore2
 import pytest
 
+from vamos.core.config import get_settings
 from vamos.resolver import link_fetcher
 from vamos.resolver.link_fetcher import (
     FetchFailure,
@@ -772,10 +774,23 @@ def test_uses_one_deadline_across_redirect_and_body_reads(monkeypatch: pytest.Mo
 
 
 def test_http_fetcher_requires_explicit_environment_setting(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LINK_FETCHER", raising=False)
     assert build_link_metadata_fetcher().fetch(URL) == LinkMetadata(title=None)
 
     monkeypatch.setenv("LINK_FETCHER", "http")
+    get_settings.cache_clear()
+    assert isinstance(build_link_metadata_fetcher(), SafeLinkFetcher)
+
+
+def test_http_fetcher_is_enabled_from_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R-1. 다른 설정처럼 server/.env의 LINK_FETCHER도 읽는다."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LINK_FETCHER", raising=False)
+    (tmp_path / ".env").write_text("LINK_FETCHER=http\n", encoding="utf-8")
+
     assert isinstance(build_link_metadata_fetcher(), SafeLinkFetcher)
