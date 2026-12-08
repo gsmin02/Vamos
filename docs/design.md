@@ -704,7 +704,7 @@ Candidate 1 ── N  Comment (Should)
 Place 필드는 출처 조건에 따라 두 묶음으로 나눈다.
 
 - 식별·연결 필드(`provider`, `provider_place_id`, `place_url`): 카카오맵 연결 목적으로 영구 보관한다.
-- 표시·위치·분류 필드(`name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`): 운영 환경에서는 이용 권한을 확보한 범위(Q-04에서 카카오 계약·승인 확인) 또는 독립 데이터 출처에서 가져온 값만 영구 저장한다. 그 전까지 저장 경로는 fake 장소 검색 데이터로만 검증한다.
+- 표시·위치·분류 필드(`name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`): 사용자가 장소 확정에서 고른 장소의 검색 결과 값으로 저장하고, 이미 저장된 Place는 덮어쓰지 않는다. 검색 결과 목록은 저장하지 않는다. Kakao 이용 조건 확인은 일반 공개 배포 전에 한다(D48).
 
 **Candidate — 여행 후보**
 

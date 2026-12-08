@@ -51,7 +51,8 @@ class _KakaoResults(BaseModel):
 
 
 class KakaoLocalPlaceSearchProvider:
-    allows_place_persistence: bool = False
+    # 사용자가 고른 장소는 Place로 저장한다(D48). 검색 결과 목록은 저장하지 않는다(D33).
+    allows_place_persistence: bool = True
 
     def __init__(self, api_key: SecretStr, client: httpx2.Client) -> None:
         self._api_key = api_key

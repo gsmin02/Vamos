@@ -107,7 +107,7 @@ def confirm_share(
             ),
             ErrorCode.PLACE_NOT_FOUND,
         )
-    # Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다(D33, D45).
+    # 새 Place는 저장을 허용한 검색 구현의 결과로만 만든다(D45, D48).
     may_add_place = getattr(place_search, "allows_place_persistence", False) is True
     return _save(db, share_id, user_id, found, chosen, reason, may_add_place)
 
