@@ -62,6 +62,10 @@ _SOURCE_HOSTS = {
     "map.kakao.com": SourceType.KAKAO_MAP,
 }
 
+# 링크 메타데이터를 조회하지 않는 출처. 약관이 허가 없는 자동 수집을 금지·제한한다(D51).
+# 이 출처의 링크는 공유 텍스트에서만 단서를 찾는다. 오너가 바꿀 수 있는 기본값이다.
+NO_METADATA_FETCH_SOURCES: frozenset[str] = frozenset({SourceType.INSTAGRAM, SourceType.NAVER_BLOG})
+
 # 링크가 가리키는 대상과 관계없는 추적 파라미터. utm_*는 접두사로 찾는다.
 _TRACKING_PARAMS = frozenset({"igsh", "igshid", "fbclid", "gclid"})
 _TRACKING_PARAM_PREFIX = "utm_"

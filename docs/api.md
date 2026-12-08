@@ -561,7 +561,7 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 처리 순서: 출처 판별 → 지도 앱 텍스트 해석 → 공개 메타데이터 조회(3초) → 규칙 기반 단서 추출 → 여행 지역 범위 장소 검색.
 
-- 출처가 `INSTAGRAM`이면 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다. `meta_title`은 `null`이다(D51).
+- 출처가 `INSTAGRAM`이나 `NAVER_BLOG`이면 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다. `meta_title`은 `null`이다(D51).
 
 - 응답 200 ResolveResult다. 장소를 찾지 못한 것은 오류가 아니다. NEEDS_INPUT과 `fail_reason`으로 알린다.
 - 시간 예산은 5초다(NFR-001). 넘으면 NEEDS_INPUT(`EXTERNAL_TIMEOUT`)으로 응답한다.

@@ -43,6 +43,7 @@ from vamos.resolver.link_fetcher import (
 from vamos.services import resolve_service
 
 NAVER_BLOG = "https://blog.naver.com/vamos/1"
+WEB_LINK = "https://travel.example.com/vamos/1"  # 메타데이터를 조회하는 일반 웹 링크
 INSTAGRAM = "https://www.instagram.com/p/XXXXXXXX/"
 BUSAN = REGIONS["BUSAN"]
 
@@ -186,7 +187,7 @@ def test_resolve_searches_clue_in_trip_region(
         "suggestions": [_suggestion(FAKE_PLACES[0])],
         "fail_reason": None,
     }
-    assert link_fetcher.calls == [NAVER_BLOG]
+    assert link_fetcher.calls == []  # 네이버 블로그는 링크를 조회하지 않는다(D51).
     assert place_search.calls == [("바모스커피 해운대점", BUSAN)]
     share = _stored(db_session, share_id)
     assert (share.status, share.clues, share.fail_reason) == (
@@ -205,7 +206,7 @@ def test_resolve_reads_clues_from_link_metadata(
     link_fetcher: StubLinkFetcher,
 ) -> None:
     link_fetcher.metadata = LinkMetadata(title="여행 기록", description="📍바모스 전망대")
-    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
+    share_id = _share(client, trip_id, auth_headers, url=WEB_LINK)
 
     body = _resolve(client, share_id, auth_headers).json()
 
@@ -218,6 +219,7 @@ def test_resolve_reads_clues_from_link_metadata(
     assert listed[0]["clues"] == [{"name": "바모스 전망대", "branch": None, "region": None}]
 
 
+@pytest.mark.parametrize("url", [INSTAGRAM, NAVER_BLOG, "https://m.blog.naver.com/vamos/1"])
 @pytest.mark.parametrize(
     ("fields", "expected"),
     [
@@ -229,7 +231,7 @@ def test_resolve_reads_clues_from_link_metadata(
     ],
     ids=["caption", "link_only"],
 )
-def test_instagram_link_uses_only_shared_text(
+def test_instagram_and_naver_blog_links_use_only_shared_text(
     client: TestClient,
     auth_headers: dict[str, str],
     trip_id: str,
@@ -238,10 +240,12 @@ def test_instagram_link_uses_only_shared_text(
     link_fetcher: StubLinkFetcher,
     fields: dict[str, str],
     expected: tuple[str, str | None, str | None],
+    url: str,
 ) -> None:
-    """D51. 인스타그램 링크는 메타데이터를 조회하지 않고 공유 텍스트(캡션)에서만 단서를 찾는다."""
+    """D51. 인스타그램·네이버 블로그 링크는 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를
+    찾는다."""
     link_fetcher.metadata = LinkMetadata(title="여행 기록", description="📍바모스 전망대")
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM, **fields)
+    share_id = _share(client, trip_id, auth_headers, url=url, **fields)
 
     body = _resolve(client, share_id, auth_headers).json()
 
@@ -684,7 +688,7 @@ def _fail_metadata(app: FastAPI, link_fetcher: StubLinkFetcher, failure: str) ->
 
 
 METADATA_FAILURES = [
-    ("timeout", NAVER_BLOG),
+    ("timeout", WEB_LINK),
     ("internal", "http://127.0.0.1/admin"),
     ("internal", "http://169.254.169.254/latest/meta-data/"),
 ]
@@ -751,7 +755,7 @@ def test_resolve_without_metadata_and_text_clue_needs_input(
     assert response.json() == {
         "share_id": share_id,
         "status": "NEEDS_INPUT",
-        "source_type": "NAVER_BLOG" if failure == "timeout" else "OTHER",
+        "source_type": "OTHER",
         "query": None,
         "clues": [],
         "suggestions": [],
@@ -999,7 +1003,7 @@ def test_resolve_does_not_search_after_metadata_used_budget(
 
     fetcher = SlowFetcher(LinkMetadata(title="📍바모스커피 해운대점"))
     app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
-    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
+    share_id = _share(client, trip_id, auth_headers, url=WEB_LINK)
 
     body = _resolve(client, share_id, auth_headers).json()
 

@@ -30,7 +30,7 @@ import httpcore2
 import httpx2
 
 from vamos.core.config import get_settings
-from vamos.resolver.source_parser import SourceType, detect_source_type
+from vamos.resolver.source_parser import NO_METADATA_FETCH_SOURCES, detect_source_type
 
 MAX_TITLE_LENGTH = 200  # Share.meta_title(api.md 6.7)
 # Share.meta_title(PostgreSQL)에 넣을 수 없는 글자. PostgreSQL 문자열은 NUL을 담지 못하고,
@@ -90,7 +90,7 @@ class LinkMetadata:
 class FetchFailure(StrEnum):
     """메타데이터를 얻지 못한 이유."""
 
-    # http/https가 아니거나 공인 주소가 아니거나 조회하지 않는 호스트(인스타그램, D51)인 링크
+    # http/https가 아니거나 공인 주소가 아니거나 조회하지 않는 출처(D51)인 링크
     BLOCKED = "BLOCKED"
     UNSUPPORTED = "UNSUPPORTED"  # HTML이 아닌 응답
     HTTP_ERROR = "HTTP_ERROR"  # 2xx가 아닌 응답
@@ -319,8 +319,7 @@ def _read_body(response: httpcore2.Response) -> bytes:
 def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
     """호스트가 있는 http/https 주소만 받는다. 그 밖에는 BLOCKED다.
 
-    인스타그램은 이용약관이 허가 없는 자동 수집을 금지하고 robots.txt가 전부 막으므로 조회하지
-    않는다(D51).
+    인스타그램과 네이버 블로그는 약관이 허가 없는 자동 수집을 금지·제한하므로 조회하지 않는다(D51).
     """
     try:
         parsed = httpx2.URL(url)
@@ -331,7 +330,7 @@ def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
         or not parsed.raw_host
         or parsed.userinfo
         or (parsed.port is not None and not 1 <= parsed.port <= 65535)
-        or detect_source_type(str(parsed)) == SourceType.INSTAGRAM
+        or detect_source_type(str(parsed)) in NO_METADATA_FETCH_SOURCES
     ):
         raise LinkFetchError(FetchFailure.BLOCKED)
     return parsed

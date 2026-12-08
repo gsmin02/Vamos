@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from vamos.adapters.fake_place_search import FakePlaceSearchProvider
 from vamos.api import shares
-from vamos.resolver.link_fetcher import FetchFailure, LinkFetchError, LinkMetadata
+from vamos.resolver.link_fetcher import LinkFetchError, LinkMetadata
 
 INSTAGRAM = "https://www.instagram.com/p/VAMOS0001/"
 NAVER_BLOG = "https://blog.naver.com/vamos/1"
@@ -86,7 +86,7 @@ def _result_rows(results: dict[str, Any], group: str) -> list[tuple[Any, ...]]:
 
 
 def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI) -> None:
-    link_fetcher = StubLinkFetcher({NAVER_BLOG: LinkFetchError(FetchFailure.TIMEOUT)})
+    link_fetcher = StubLinkFetcher({})
     app.dependency_overrides[shares.get_link_fetcher] = lambda: link_fetcher
     app.dependency_overrides[shares.get_place_search] = lambda: FakePlaceSearchProvider()
 
@@ -113,7 +113,8 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
     assert [t["member_count"] for t in haeun.get("/v1/trips").json()["trips"]] == [4]
 
     # 2. 공유를 저장한다. 같은 링크를 다시 공유하면 기존 항목을 돌려준다(D22).
-    # 인스타그램 링크는 메타데이터를 조회하지 않으므로 캡션을 함께 공유한다(D51).
+    # 인스타그램·네이버 블로그 링크는 메타데이터를 조회하지 않는다. 인스타그램은 캡션을 함께
+    # 공유하고, 링크만 공유한 블로그는 검색어를 직접 고친다(D51).
     insta = minjun.share(trip_id, url=INSTAGRAM, text=f"📍{COFFEE_QUERY} 오션뷰")
     assert (insta.status_code, insta.json()["status"], insta.json()["duplicate"]) == (
         201,
@@ -134,7 +135,7 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
     assert [s["share_id"] for s in listed] == [viewpoint_id, gukbap_id, blog_id, insta_id]
     assert host.get(f"/v1/trips/{trip_id}").json()["unresolved_count"] == 4
 
-    # 3. 해석한다. 메타데이터를 얻지 못한 블로그 링크는 검색어를 고쳐 다시 검색한다.
+    # 3. 해석한다. 단서가 없는 블로그 링크는 검색어를 고쳐 다시 검색한다.
     resolved = minjun.post(f"/v1/shares/{insta_id}/resolve").json()
     assert (resolved["status"], resolved["query"], _place_ids(resolved)) == (
         "NEEDS_CONFIRMATION",
@@ -145,7 +146,7 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
     blog = jiho.post(f"/v1/shares/{blog_id}/resolve").json()
     assert (blog["status"], blog["fail_reason"], blog["suggestions"]) == (
         "NEEDS_INPUT",
-        "METADATA_UNAVAILABLE",
+        "NO_CLUE",
         [],
     )
     blog = jiho.post(f"/v1/shares/{blog_id}/search", {"query": COFFEE_QUERY}).json()
@@ -154,7 +155,7 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
         COFFEE_QUERY,
         [COFFEE],
     )
-    assert link_fetcher.calls == [NAVER_BLOG]
+    assert link_fetcher.calls == []
     gukbap = haeun.post(f"/v1/shares/{gukbap_id}/resolve").json()
     assert (gukbap["status"], gukbap["query"], _place_ids(gukbap)) == (
         "NEEDS_CONFIRMATION",

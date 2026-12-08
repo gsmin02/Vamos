@@ -60,7 +60,7 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 | D48 | 공유 메뉴로 받은 값은 여행방을 정하지 않은 요청으로 기기 보관함에 넣은 뒤 OS 저장소에서 지운다(D42 일부 대체). 초대 딥링크로 콜드 스타트해 S7만 남으면 '여행방 목록으로' 버튼을 둔다. 앱은 해석·재검색을 서버 시간 예산에 3초를 더한 시간까지만 기다린다 | Claude |
 | D49 | 인증 없는 기기 등록은 클라이언트 주소마다 최근 1시간에 10회로 제한한다 | 코디네이터·Claude |
 | D50 | Kakao Local 응답의 장소명·주소·좌표·카테고리는 사용자가 고른 장소라도 저장할 수 없으므로 D45의 저장 제한을 유지한다. MVP의 Must 흐름은 fake 장소 데이터로 검증하고, 실서비스 전환 방식은 오너가 정한다 | 코디네이터·Claude |
-| D51 | 인스타그램 링크는 `LINK_FETCHER=http`여도 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다. 다른 링크의 인스타그램 리다이렉트도 따라가지 않는다 | 코디네이터·Claude |
+| D51 | 인스타그램과 네이버 블로그 링크는 `LINK_FETCHER=http`여도 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다. 두 출처로 가는 리다이렉트도 따라가지 않는다. 오너가 바꿀 수 있는 기본값이다 | 코디네이터·Claude |
 
 ## D1. 공개 저장소 보호
 
@@ -696,18 +696,18 @@ D1~D4는 코디네이터가 정해 전달한 결정을 그대로 옮겼다. 그 
 - 검증: `server/tests/test_confirm.py::test_kakao_response_is_not_saved_as_new_place`와 `server/tests/test_rate_limit.py::test_kakao_queries_are_live_and_cannot_save_new_place`가 `httpx2.MockTransport`로 Kakao 응답을 흉내 내 새 장소 확정의 503과 기존 Place 재사용을 확인한다. 실제 Kakao 키로는 호출하지 않았다.
 - 날짜: 2026-12-08
 
-## D51. 인스타그램 링크 메타데이터 미조회
+## D51. 인스타그램과 네이버 블로그 링크의 메타데이터 미조회
 
-- 결정: 출처가 인스타그램(`instagram.com`과 그 하위 도메인, D28의 출처 판별)인 링크는 `LINK_FETCHER=http`여도 메타데이터를 조회하지 않는다. 기본 해석은 공유 텍스트(캡션)에서만 단서를 찾고, 단서가 없으면 NEEDS_INPUT(`NO_CLUE`)이다. 외부 호출 로그와 링크 캐시도 남기지 않는다. `SafeLinkFetcher`는 처음 주소나 리다이렉트할 주소가 인스타그램이면 연결하지 않고 `BLOCKED`로 끝낸다. 이 결정은 D35의 조회 범위와 설계서 16.3의 "공개 미리보기 한 번 조회"에서 인스타그램을 뺀다.
-- 배경: Q-04의 플랫폼 정책 재확인(`docs/e2e.md` 6장)에서 설계서 16.3과 달라진 점으로 찾았다. 설계서는 사용자가 요청한 링크 한 건의 공개 미리보기 조회를 허용 범위로 봤다.
+- 결정: 출처가 인스타그램(`instagram.com`과 그 하위 도메인)이나 네이버 블로그(`blog.naver.com`과 `m.blog.naver.com` 등 그 하위 도메인)인 링크는 `LINK_FETCHER=http`여도 메타데이터를 조회하지 않는다. 출처는 D28의 호스트 판별을 그대로 쓴다. 기본 해석은 공유 텍스트에서만 단서를 찾고, 단서가 없으면 NEEDS_INPUT(`NO_CLUE`)이다. 외부 호출 로그와 링크 캐시도 남기지 않는다. `SafeLinkFetcher`는 처음 주소나 리다이렉트할 주소가 이 두 출처면 연결하지 않고 `BLOCKED`로 끝낸다. 지도 공유 주소(`naver.me`, `map.naver.com`, `kko.to` 등)와 그 밖의 웹 링크는 지금처럼 조회한다. 이 결정은 D35의 조회 범위와 설계서 16.3의 "공개 미리보기 한 번 조회"에서 두 출처를 뺀다. 조회하지 않는 출처 목록(`source_parser.NO_METADATA_FETCH_SOURCES`)은 보수적으로 정한 기본값이며 오너가 바꿀 수 있다.
+- 배경: Q-04의 플랫폼 정책 재확인([e2e.md](e2e.md) 6장)에서 설계서 16.3과 달라진 점으로 찾았다. 설계서는 사용자가 요청한 링크 한 건의 공개 미리보기 조회를 허용 범위로 봤다. 네이버 블로그는 e2e.md가 오너 결정으로 남겼고, 코디네이터가 인스타그램과 같은 기준을 보수적인 기본값으로 정했다.
 - 확인한 근거(2026-12-08)
-  - [Instagram 이용약관](https://www.facebook.com/help/instagram/581066165581870) 4.2절은 명시적 허가 없이 자동화된 방식으로 정보에 액세스하거나 수집하는 행위를 금지한다.
-  - [Instagram robots.txt](https://www.instagram.com/robots.txt)는 서면 허가 없는 자동 수집 금지를 공지하고 `User-agent: *`에 `Disallow: /`를 둔다. 바모스 조회기(User-Agent `VamosLinkPreview`)는 이 전체 차단 대상이다.
-  - oEmbed는 이미 쓰지 않는다(설계서 16.3).
-- 고려한 선택지: (a) 인스타그램 링크를 조회하지 않고 공유 텍스트만 쓴다 (b) 지금처럼 사용자 요청 한 건만 조회한다 (c) Meta에 허가를 받아 조회한다
-- 이유: (b)는 이용약관과 robots.txt에 어긋난다. (c)는 MVP 일정 안에 받을 수 없다. (a)는 robots.txt의 크롤러 관례([RFC 9309](https://www.rfc-editor.org/rfc/rfc9309))를 지키고 외부 요청이 줄어든다. 인스타그램 공유는 캡션을 함께 복사하는 경우가 많고, 단서가 없으면 직접 검색으로 넘어가는 경로(FR-006)가 이미 있다. 리다이렉트까지 막아야 단축 링크 등으로 인스타그램에 닿는 경우도 조회하지 않는다.
-- 영향: 인스타그램 표본의 자동 매칭률(설계서 2.5의 50% 목표)은 캡션 유무에 달린다. Q-03 측정 스크립트의 합성 인스타그램 표본에는 캡션 텍스트를 넣었다. 실측 문서(`docs/link-measurement.md`)의 갱신은 Q-03 실측과 함께 한다.
-- 검증: `server/tests/test_resolve.py::test_instagram_link_uses_only_shared_text`가 메타데이터를 준비해 둔 조회기로도 캡션이 있으면 캡션의 단서로 검색하고, 링크만 있으면 NO_CLUE이며, 두 경우 모두 조회기를 부르지 않음을 확인한다. `server/tests/test_link_fetcher.py`가 인스타그램 주소(대소문자·끝 점 포함)와 인스타그램으로 가는 리다이렉트에서 DNS 질의와 연결 없이 `BLOCKED`임을 확인한다.
+  - [Instagram 이용약관](https://www.facebook.com/help/instagram/581066165581870) 4.2절은 명시적 허가 없이 자동화된 방식으로 정보에 액세스하거나 수집하는 행위를 금지한다. [Instagram robots.txt](https://www.instagram.com/robots.txt)는 서면 허가 없는 자동 수집 금지를 공지하고 `User-agent: *`에 `Disallow: /`를 둔다. 바모스 조회기(User-Agent `VamosLinkPreview`)는 이 전체 차단 대상이다.
+  - [네이버 이용약관](https://policy.naver.com/rules/service.html)(2026-10-01 시행)은 네이버의 사전 허락 없이 자동화된 수단(로봇, 스파이더, 스크래퍼 등)으로 게시물 등을 수집하는 이용을 제한한다. [blog.naver.com/robots.txt](https://blog.naver.com/robots.txt)는 게시물 주소를 막지 않지만, 사용자 요청 한 건의 미리보기가 약관의 수집에 해당하지 않는다고 판단할 근거가 없다. [naver.me/robots.txt](https://naver.me/robots.txt)는 `Allow: /`다.
+  - 인스타그램 oEmbed는 이미 쓰지 않는다(설계서 16.3).
+- 고려한 선택지: (a) 두 출처의 링크를 조회하지 않고 공유 텍스트만 쓴다 (b) 지금처럼 사용자 요청 한 건만 조회한다 (c) 플랫폼의 허가를 받아 조회한다
+- 이유: (b)는 인스타그램 약관과 robots.txt에 어긋나고, 네이버 약관과의 관계도 확인할 수 없다. (c)는 MVP 일정 안에 받을 수 없다. (a)는 robots.txt의 크롤러 관례([RFC 9309](https://www.rfc-editor.org/rfc/rfc9309))와 약관을 보수적으로 지키고 외부 요청이 줄어든다. 공유 텍스트에 캡션이나 글 제목이 함께 오는 경우가 많고, 단서가 없으면 직접 검색으로 넘어가는 경로(FR-006)가 이미 있다. 리다이렉트까지 막아야 단축 링크 등으로 두 출처에 닿는 경우도 조회하지 않는다.
+- 영향: 블로그와 인스타그램 표본의 자동 매칭률(설계서 2.5의 70%, 50% 목표)은 공유 텍스트에 단서가 있는지에 달린다. Q-03 측정 스크립트의 합성 블로그·인스타그램 표본에는 공유 텍스트를 넣었다. 실측 문서(`docs/link-measurement.md`)의 갱신은 Q-03 실측과 함께 한다.
+- 검증: `server/tests/test_resolve.py::test_instagram_and_naver_blog_links_use_only_shared_text`가 메타데이터를 준비해 둔 조회기로도 공유 텍스트가 있으면 그 단서로 검색하고, 링크만 있으면 NO_CLUE이며, 두 경우 모두 조회기를 부르지 않음을 인스타그램, `blog.naver.com`, `m.blog.naver.com`에서 확인한다. `server/tests/test_link_fetcher.py`가 두 출처의 주소(대소문자·끝 점 포함)와 그리로 가는 리다이렉트에서 DNS 질의와 연결 없이 `BLOCKED`임을 확인한다.
 - 날짜: 2026-12-08
 
 ## 미결 항목

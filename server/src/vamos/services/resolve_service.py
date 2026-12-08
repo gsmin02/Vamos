@@ -42,7 +42,7 @@ from vamos.resolver.link_fetcher import (
     LinkMetadataFetcher,
     SafeLinkFetcher,
 )
-from vamos.resolver.source_parser import normalize_url
+from vamos.resolver.source_parser import NO_METADATA_FETCH_SOURCES, normalize_url
 
 MAX_QUERY_LENGTH = 100  # 검색어는 1~100자다(D23).
 RESOLVE_BUDGET_SECONDS = 5.0  # 기본 해석의 시간 예산(NFR-001)
@@ -279,8 +279,8 @@ def _resolve(
     if url is not None and budget_expired():
         # 항목을 읽는 동안 예산을 다 썼으면 링크를 조회하지 않고 텍스트의 단서만 저장한다.
         no_clue_reason = FailReason.EXTERNAL_TIMEOUT
-    elif url is not None and share_input.source_type != SourceType.INSTAGRAM:
-        # 인스타그램은 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다(D51).
+    elif url is not None and share_input.source_type not in NO_METADATA_FETCH_SOURCES:
+        # 인스타그램·네이버 블로그는 링크를 조회하지 않고 공유 텍스트에서만 단서를 찾는다(D51).
         try:
             metadata = _link_metadata(
                 url, share_input.normalized_url, place_id, link_fetcher, link_cache

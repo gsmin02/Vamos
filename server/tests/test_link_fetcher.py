@@ -624,22 +624,38 @@ def test_blocks_redirect_to_internal_address(location: str) -> None:
         "https://www.instagram.com/p/XXXXXXXX/",
         "https://instagram.com/reel/XXXXXXXX",
         "https://WWW.INSTAGRAM.COM./p/XXXXXXXX/",
+        "https://blog.naver.com/vamos/1",
+        "https://m.blog.naver.com/vamos/1",
     ],
 )
-def test_does_not_fetch_instagram_link(url: str) -> None:
-    """인스타그램은 허가 없는 자동 수집을 금지하고 robots.txt가 전부 막는다(D51)."""
-    resolver = FakeResolver({"www.instagram.com": [PUBLIC_IP], "instagram.com": [PUBLIC_IP]})
+def test_does_not_fetch_instagram_or_naver_blog_link(url: str) -> None:
+    """인스타그램과 네이버 블로그는 약관이 허가 없는 자동 수집을 제한한다(D51)."""
+    resolver = FakeResolver(
+        {
+            "www.instagram.com": [PUBLIC_IP],
+            "instagram.com": [PUBLIC_IP],
+            "blog.naver.com": [PUBLIC_IP],
+            "m.blog.naver.com": [PUBLIC_IP],
+        }
+    )
     network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
 
     assert failure_of(make_fetcher(network, resolver), url) == FetchFailure.BLOCKED
     assert (resolver.queries, network.connections) == ([], [])
 
 
-def test_does_not_follow_redirect_to_instagram() -> None:
-    resolver = FakeResolver({HOST: [PUBLIC_IP], "www.instagram.com": [OTHER_PUBLIC_IP]})
-    network = FakeNetwork(
-        {PUBLIC_IP: [redirect("https://www.instagram.com/p/XXXXXXXX/")], OTHER_PUBLIC_IP: [OK_PAGE]}
+@pytest.mark.parametrize(
+    "location", ["https://www.instagram.com/p/XXXXXXXX/", "https://m.blog.naver.com/vamos/1"]
+)
+def test_does_not_follow_redirect_to_instagram_or_naver_blog(location: str) -> None:
+    resolver = FakeResolver(
+        {
+            HOST: [PUBLIC_IP],
+            "www.instagram.com": [OTHER_PUBLIC_IP],
+            "m.blog.naver.com": [OTHER_PUBLIC_IP],
+        }
     )
+    network = FakeNetwork({PUBLIC_IP: [redirect(location)], OTHER_PUBLIC_IP: [OK_PAGE]})
 
     assert failure_of(make_fetcher(network, resolver), URL) == FetchFailure.BLOCKED
     assert network.connections == [(PUBLIC_IP, 443)]

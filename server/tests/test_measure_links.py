@@ -228,7 +228,7 @@ def test_cli_accepts_json_dataset_and_defaults_to_fake_stdout(
 def test_fake_measures_same_url_independently_in_each_region(
     measure_links: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    url = "https://blog.naver.com/vamos-fixture/1"
+    url = "https://travel.example.com/vamos-fixture/1"  # 메타데이터를 조회하는 일반 웹 링크
     samples = [
         {
             "url": url,

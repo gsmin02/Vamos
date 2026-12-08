@@ -129,9 +129,9 @@ def default_dataset() -> list[LinkSample]:
             )
         )
 
-    for pattern, count, has_caption in (
-        ("https://blog.naver.com/vamos-fixture/{}", 10, False),
-        ("https://www.instagram.com/p/vamos-fixture-{}/", 15, True),
+    for pattern, count in (
+        ("https://blog.naver.com/vamos-fixture/{}", 10),
+        ("https://www.instagram.com/p/vamos-fixture-{}/", 15),
     ):
         for index in range(count):
             place = FAKE_PLACES[index % 5]
@@ -140,8 +140,8 @@ def default_dataset() -> list[LinkSample]:
                     url=pattern.format(index + 1),
                     expected_name=place.name,
                     expected_address=place.road_address or place.address or "",
-                    # 인스타그램은 메타데이터를 조회하지 않아 캡션에서 단서를 찾는다(D51).
-                    text=f"📍{place.name}" if has_caption else None,
+                    # 블로그·인스타그램은 링크를 조회하지 않아 공유 텍스트에서 단서를 찾는다(D51).
+                    text=f"📍{place.name}",
                 )
             )
     return samples
