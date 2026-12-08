@@ -142,6 +142,13 @@ it('합의 가능 → 조율 필요 → 관심 낮음 순서로 묶음을 보여
   expect(screen.queryByText('○○미술관')).toBeNull();
 });
 
+it('합의 가능 묶음에만 확정 추천 표시를 둔다(설계서 10.3)', async () => {
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+
+  await screen.findByText('○○커피 해운대점');
+  expect(screen.getAllByText('확정 추천')).toHaveLength(1);
+});
+
 it('모든 후보에 참여 현황과 미투표 인원을 보여 준다(TC-21)', async () => {
   await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
   await fireEvent.press(await screen.findByRole('button', { name: '관심 낮음 펼치기' }));
