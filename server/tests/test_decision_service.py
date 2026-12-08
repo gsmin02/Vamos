@@ -119,6 +119,80 @@ def test_groups_sort_by_want_then_neutral_then_created_at_then_id() -> None:
     ]
 
 
+def test_needs_discussion_sorts_like_other_groups_regardless_of_hard_count() -> None:
+    """조율 필요 묶음도 가고 싶어요 → 상관없어요 → 등록 순 → 후보 ID 순이다.
+
+    어려워요 수는 순서를 바꾸지 않는다. 가고 싶어요와 상관없어요가 같으면 어려워요가 많아도
+    먼저 등록한 후보가 앞이다.
+    """
+    hard = (Choice.HARD, HardReason.DIET)
+    late_more_want = _candidate(created_at=T0 + timedelta(hours=3))
+    more_neutral = _candidate(created_at=T0 + timedelta(hours=2))
+    early_most_hard = _candidate(created_at=T0)
+    same_time_second = _candidate(created_at=T0 + timedelta(hours=1), candidate_id=UUID(int=2))
+    same_time_first = _candidate(created_at=T0 + timedelta(hours=1), candidate_id=UUID(int=1))
+    names = {
+        late_more_want.id: "가고 싶어요 2",
+        more_neutral.id: "상관없어요 1",
+        early_most_hard.id: "먼저 등록, 어려워요 3",
+        same_time_second.id: "같은 시각 ID 2, 어려워요 2",
+        same_time_first.id: "같은 시각 ID 1, 어려워요 1",
+    }
+    votes = [
+        *_votes(late_more_want, Choice.WANT, Choice.WANT, hard),
+        *_votes(more_neutral, Choice.WANT, Choice.NEUTRAL, hard),
+        *_votes(early_most_hard, Choice.WANT, hard, hard, hard),
+        *_votes(same_time_second, Choice.WANT, hard, hard),
+        *_votes(same_time_first, Choice.WANT, hard),
+    ]
+    candidates = [same_time_second, early_most_hard, more_neutral, same_time_first, late_more_want]
+
+    results = aggregate_results(candidates, names, votes, MEMBERS)
+
+    assert results.agreeable == results.low_interest == []
+    assert _names(results.needs_discussion) == [
+        "가고 싶어요 2",
+        "상관없어요 1",
+        "먼저 등록, 어려워요 3",
+        "같은 시각 ID 1, 어려워요 1",
+        "같은 시각 ID 2, 어려워요 2",
+    ]
+
+
+def test_low_interest_sorts_by_neutral_then_created_at_then_id() -> None:
+    """관심 낮음 묶음은 가고 싶어요가 모두 0이므로 상관없어요 → 등록 순 → 후보 ID 순이다."""
+    late_more_neutral = _candidate(created_at=T0 + timedelta(hours=3))
+    early = _candidate(created_at=T0)
+    same_time_second = _candidate(created_at=T0 + timedelta(hours=1), candidate_id=UUID(int=2))
+    same_time_first = _candidate(created_at=T0 + timedelta(hours=1), candidate_id=UUID(int=1))
+    no_votes = _candidate(created_at=T0 - timedelta(hours=1))
+    names = {
+        late_more_neutral.id: "상관없어요 2",
+        early.id: "먼저 등록",
+        same_time_second.id: "같은 시각 ID 2",
+        same_time_first.id: "같은 시각 ID 1",
+        no_votes.id: "의사 없음",
+    }
+    votes = [
+        *_votes(late_more_neutral, Choice.NEUTRAL, Choice.NEUTRAL),
+        *_votes(early, Choice.NEUTRAL),
+        *_votes(same_time_second, Choice.NEUTRAL),
+        *_votes(same_time_first, Choice.NEUTRAL),
+    ]
+    candidates = [same_time_second, no_votes, early, same_time_first, late_more_neutral]
+
+    results = aggregate_results(candidates, names, votes, MEMBERS)
+
+    assert results.agreeable == results.needs_discussion == []
+    assert _names(results.low_interest) == [
+        "상관없어요 2",
+        "먼저 등록",
+        "같은 시각 ID 1",
+        "같은 시각 ID 2",
+        "의사 없음",
+    ]
+
+
 def test_only_neutral_or_no_votes_is_low_interest() -> None:
     """TC-06: 전원 상관없어요와 아무도 의사를 밝히지 않은 후보는 관심 낮음이다."""
     all_neutral = _candidate(created_at=T0)
@@ -468,6 +542,54 @@ def test_results_sort_each_group(
     body = _ok(_results(client, trip_id, auth_headers))
 
     assert _group_names(body, "agreeable") == ["가고 싶어요 많음", "상관없어요 많음", "먼저 등록"]
+
+
+def test_results_sort_needs_discussion_and_low_interest(
+    client: TestClient,
+    db_session: Session,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    host_id: UUID,
+) -> None:
+    """조율 필요와 관심 낮음 묶음도 같은 순서이고, 어려워요 수는 순서를 바꾸지 않는다."""
+    first = _add_member(client, db_session, trip_id, "민준")
+    second = _add_member(client, db_session, trip_id, "지우")
+
+    def add(name: str, hours: int, *votes: tuple[UUID, Choice]) -> None:
+        candidate = _add_candidate(
+            db_session, trip_id, host_id, name=name, created_at=T0 + timedelta(hours=hours)
+        )
+        for user_id, choice in votes:
+            reason = HardReason.DIET if choice == Choice.HARD else None
+            _vote(db_session, candidate, user_id, choice, reason)
+
+    want, neutral, hard = Choice.WANT, Choice.NEUTRAL, Choice.HARD
+    add("조율 가고 싶어요 많음", 3, (host_id, want), (first, want), (second, hard))
+    add("조율 상관없어요 많음", 2, (host_id, want), (first, neutral), (second, hard))
+    add("조율 먼저 등록, 어려워요 2", 0, (host_id, want), (first, hard), (second, hard))
+    add("조율 나중 등록, 어려워요 1", 1, (host_id, want), (second, hard))
+    add("조율 가장 나중 등록, 어려워요 2", 8, (host_id, want), (first, hard), (second, hard))
+    add("관심 상관없어요 많음", 7, (host_id, neutral), (first, neutral))
+    add("관심 상관없어요 1", 6, (host_id, neutral))
+    add("관심 의사 없음 먼저", 4)
+    add("관심 의사 없음 나중", 5)
+
+    body = _ok(_results(client, trip_id, auth_headers))
+
+    assert body["agreeable"] == []
+    assert _group_names(body, "needs_discussion") == [
+        "조율 가고 싶어요 많음",
+        "조율 상관없어요 많음",
+        "조율 먼저 등록, 어려워요 2",
+        "조율 나중 등록, 어려워요 1",
+        "조율 가장 나중 등록, 어려워요 2",
+    ]
+    assert _group_names(body, "low_interest") == [
+        "관심 상관없어요 많음",
+        "관심 상관없어요 1",
+        "관심 의사 없음 먼저",
+        "관심 의사 없음 나중",
+    ]
 
 
 def test_results_queries_do_not_grow_with_candidates(

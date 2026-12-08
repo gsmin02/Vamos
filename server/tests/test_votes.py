@@ -199,6 +199,17 @@ def test_vote_counts_ignore_former_member(
         ({"choice": "NEUTRAL", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
         ({"choice": "WANT", "memo": "  "}, "INVALID_INPUT", "memo"),
         ({"choice": "NEUTRAL", "memo": ""}, "INVALID_INPUT", "memo"),
+        ({"choice": "   "}, "INVALID_INPUT", "choice"),
+        # 문자열이 아닌 값은 공백을 지우지 않고 그대로 허용값 검사로 넘긴다.
+        ({"choice": 123}, "INVALID_INPUT", "choice"),
+        ({"choice": None}, "INVALID_INPUT", "choice"),
+        ({"choice": ["WANT"]}, "INVALID_INPUT", "choice"),
+        ({"choice": "HARD", "hard_reason": 123}, "INVALID_INPUT", "hard_reason"),
+        # 공백만 있는 사유는 앞뒤 공백을 지우면 빈 문자열이다. 생략·null이 아니므로 사유 누락이
+        # 아니라 허용값 밖의 값이다(빈 문자열과 같다).
+        ({"choice": "HARD", "hard_reason": "   "}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "HARD", "hard_reason": ""}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "WANT", "hard_reason": " "}, "INVALID_INPUT", "hard_reason"),
     ],
 )
 def test_vote_rejects_invalid_input(
@@ -250,6 +261,36 @@ def test_vote_accepts_null_and_trims_hard_memo(
     assert response.json()["memo"] == stored_memo
     [saved] = _vote_rows(db_session, candidate_id)
     assert saved.memo == stored_memo
+
+
+@pytest.mark.parametrize(
+    ("payload", "stored"),
+    [
+        ({"choice": " WANT "}, ("WANT", None, None)),
+        ({"choice": "\tNEUTRAL\n"}, ("NEUTRAL", None, None)),
+        ({"choice": " HARD ", "hard_reason": " DIET "}, ("HARD", "DIET", None)),
+        (
+            {"choice": "HARD", "hard_reason": "\tBUDGET ", "memo": " 비싸요 "},
+            ("HARD", "BUDGET", "비싸요"),
+        ),
+    ],
+)
+def test_vote_trims_choice_and_hard_reason(
+    client: TestClient,
+    db_session: Session,
+    candidate_id: UUID,
+    auth_headers: dict[str, str],
+    payload: dict[str, str],
+    stored: tuple[str, str | None, str | None],
+) -> None:
+    """의사와 사유도 앞뒤 공백을 지운 뒤 검사하고 저장한다(api.md 1장)."""
+    response = client.put(f"/v1/candidates/{candidate_id}/vote", json=payload, headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["choice"], body["hard_reason"], body["memo"]) == stored
+    [saved] = _vote_rows(db_session, candidate_id)
+    assert (saved.choice, saved.hard_reason, saved.memo) == stored
 
 
 def _confirm_candidate(connection: Connection, candidate_id: UUID) -> None:
