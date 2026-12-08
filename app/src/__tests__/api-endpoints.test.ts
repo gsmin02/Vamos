@@ -342,6 +342,48 @@ describe('쿼리 문자열', () => {
   });
 });
 
+describe('장소 해석 제한 시간(NFR-001)', () => {
+  /** 받은 signal이 중단되면 실패하는 fetch. 응답은 오지 않는다. */
+  function hangingFetch() {
+    jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    hangingFetch();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it.each([
+    ['기본 해석', 8000, () => resolveShare('share-1')],
+    ['AI 재해석', 11000, () => resolveShare('share-1', 'ai')],
+    ['재검색', 8000, () => searchShare('share-1', { query: '○○커피' })],
+  ])('%s 요청에 응답이 없으면 %ims 뒤 멈추고 NETWORK_ERROR다', async (_name, timeoutMs, call) => {
+    const settled = jest.fn();
+    const request = call().then(
+      () => settled('resolved'),
+      (error: unknown) => {
+        settled('rejected');
+        return error;
+      },
+    );
+
+    await jest.advanceTimersByTimeAsync(timeoutMs - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+
+    expect(await request).toMatchObject({ code: 'NETWORK_ERROR', status: null });
+  });
+});
+
 describe('PATCH /v1/candidates/{candidate_id} 본문(D24)', () => {
   async function sentPatchBody(patch: Parameters<typeof updateCandidate>[1]): Promise<string> {
     const requests = fakeFetch(BASE_URL, {

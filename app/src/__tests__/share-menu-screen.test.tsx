@@ -290,6 +290,50 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     },
   );
 
+  it('S6 해석 응답이 오지 않으면 8초 뒤 직접 검색 화면으로 넘어간다 (NFR-001)', async () => {
+    jest.useFakeTimers();
+    try {
+      fakeFetch(BASE_URL, {
+        [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+        [SHARES]: [jsonResponse(201, share())],
+      });
+      const fetch = jest.mocked(globalThis.fetch);
+      const base = fetch.getMockImplementation()!;
+      // 해석 요청만 응답하지 않는다. 앱이 요청을 멈추면 실패한다.
+      fetch.mockImplementation((input, init) =>
+        String(input).endsWith('/resolve')
+          ? new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+            })
+          : base(input, init),
+      );
+      await openShare(PlaceConfirmScreen, [payload(LINK, 'url')]);
+      await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+      await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+      expect(await screen.findByLabelText('장소를 찾는 중')).toBeOnTheScreen();
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(7999);
+      });
+      expect(screen.getByLabelText('장소를 찾는 중')).toBeOnTheScreen();
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1);
+      });
+
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.',
+      );
+      expect(
+        screen.getByText('장소 이름으로 다시 검색하거나 나중에 확인할 수 있어요.'),
+      ).toBeOnTheScreen();
+      expect(screen.getByRole('button', { name: '다시 시도' })).toBeEnabled();
+      expect(screen.getByLabelText('검색어')).toBeOnTheScreen();
+      expect(screen.getByRole('button', { name: '나중에' })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('포커스를 유지한 S5가 네이티브 공유 URL을 받고 앱 복귀와 겹쳐도 다시 채우지 않는다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
     await openFromShareMenu(payload(LINK, 'url'));
