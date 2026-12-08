@@ -200,6 +200,11 @@ def test_vote_counts_ignore_former_member(
         ({"choice": "WANT", "memo": "  "}, "INVALID_INPUT", "memo"),
         ({"choice": "NEUTRAL", "memo": ""}, "INVALID_INPUT", "memo"),
         ({"choice": "   "}, "INVALID_INPUT", "choice"),
+        # 문자열이 아닌 값은 공백을 지우지 않고 그대로 허용값 검사로 넘긴다.
+        ({"choice": 123}, "INVALID_INPUT", "choice"),
+        ({"choice": None}, "INVALID_INPUT", "choice"),
+        ({"choice": ["WANT"]}, "INVALID_INPUT", "choice"),
+        ({"choice": "HARD", "hard_reason": 123}, "INVALID_INPUT", "hard_reason"),
         # 공백만 있는 사유는 앞뒤 공백을 지우면 빈 문자열이다. 생략·null이 아니므로 사유 누락이
         # 아니라 허용값 밖의 값이다(빈 문자열과 같다).
         ({"choice": "HARD", "hard_reason": "   "}, "INVALID_INPUT", "hard_reason"),
