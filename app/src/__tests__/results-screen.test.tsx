@@ -475,9 +475,11 @@ describe('방장 확정', () => {
   });
 
   it.each([
-    [new ApiError('HOST_ONLY', 'no', 403), /방장만 할 수 있어요/],
-    [new ApiError('INVALID_STATE', 'no', 409), /이미 처리된 항목이에요/],
-  ])('확정에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)', async (error, message) => {
+    ['403 NOT_A_MEMBER', new ApiError('NOT_A_MEMBER', 'no', 403), /여행방 멤버만 볼 수 있어요/],
+    ['403 HOST_ONLY', new ApiError('HOST_ONLY', 'no', 403), /방장만 할 수 있어요/],
+    ['404 NOT_FOUND', new ApiError('NOT_FOUND', 'no', 404), /찾을 수 없어요/],
+    ['409 INVALID_STATE', new ApiError('INVALID_STATE', 'no', 409), /이미 처리된 항목이에요/],
+  ])('확정에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)', async (_code, error, message) => {
     jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [allVoted] });
     jest.mocked(confirmCandidate).mockRejectedValueOnce(error);
     await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
@@ -489,21 +491,24 @@ describe('방장 확정', () => {
   });
 
   it.each([
-    [new ApiError('HOST_ONLY', 'no', 403), '방장만 할 수 있어요.'],
-    [new ApiError('INVALID_STATE', 'no', 409), '이미 처리된 항목이에요.'],
-  ])('확정 취소에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)', async (error, message) => {
-    jest
-      .mocked(getResults)
-      .mockResolvedValue({ ...results, agreeable: [{ ...allVoted, status: 'CONFIRMED' }] });
-    jest.mocked(unconfirmCandidate).mockRejectedValueOnce(error);
-    await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
-    await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` }));
+    ['403 HOST_ONLY', new ApiError('HOST_ONLY', 'no', 403), '방장만 할 수 있어요.'],
+    ['409 INVALID_STATE', new ApiError('INVALID_STATE', 'no', 409), '이미 처리된 항목이에요.'],
+  ])(
+    '확정 취소에 실패하면 오류를 안내하고 결과를 다시 불러온다(%s)',
+    async (_code, error, message) => {
+      jest
+        .mocked(getResults)
+        .mockResolvedValue({ ...results, agreeable: [{ ...allVoted, status: 'CONFIRMED' }] });
+      jest.mocked(unconfirmCandidate).mockRejectedValueOnce(error);
+      await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+      await fireEvent.press(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(message);
-    expect(getResults).toHaveBeenCalledTimes(2);
-    expect(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` })).toBeEnabled();
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-  });
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+      expect(getResults).toHaveBeenCalledTimes(2);
+      expect(await screen.findByRole('button', { name: `${cafe.name} 확정 취소` })).toBeEnabled();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    },
+  );
 
   it.each([
     { action: '확정', status: 'ACTIVE', request: confirmCandidate },
