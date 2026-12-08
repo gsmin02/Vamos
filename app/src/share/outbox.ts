@@ -59,7 +59,7 @@ export function keepReceived(share: { url: string | null; text: string | null })
   return item;
 }
 
-/** 사용자가 포기한 거절 항목을 보관함에서 지운다. */
+/** 사용자가 포기한 거절 항목이나 여행방을 고르지 않은 받은 공유를 보관함에서 지운다. */
 export function removeFromOutbox(requestId: string): void {
   updateOutbox((items) => items.filter((saved) => saved.client_request_id !== requestId));
 }
