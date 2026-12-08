@@ -1,7 +1,7 @@
 """후보 목록·상세·수정(S-08) 테스트. 후보와 의사 표시는 DB에 직접 넣는다."""
 
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event, Lock
@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, delete, event, insert, update
+from sqlalchemy import Connection, Engine, delete, event, insert, update
 from sqlalchemy.orm import Session
 
 from vamos.repositories.models import (
@@ -675,8 +675,64 @@ def _votes_of(
     return votes
 
 
+def _sweep_select_boundaries(
+    client: TestClient,
+    db_engine: Engine,
+    endpoint: str,
+    candidate: Candidate,
+    headers: dict[str, str],
+    change: Callable[[Connection], None],
+    undo: Callable[[], None],
+) -> list[dict[str, Any]]:
+    """첫 SELECT부터 마지막 SELECT까지 차례로 그 뒤에 다른 연결이 change를 커밋한다.
+
+    요청마다 의사 집계를 모아 돌려준다. 마지막 항목은 change가 끼어들지 못한 요청의 집계다.
+    """
+
+    def votes_with_change_after(position: int) -> tuple[dict[str, Any], bool]:
+        """position번째 SELECT 뒤에 change를 커밋한 요청의 의사 집계와 커밋했는지를 돌려준다."""
+        reads = 0
+        member_vote_reads = 0
+        changed = False
+
+        def change_after(*args: Any) -> None:
+            nonlocal reads, member_vote_reads, changed
+            sql = args[2].lower()
+            if not sql.startswith("select"):
+                return
+            reads += 1
+            if _MEMBERS_WITH_VOTES_SQL in sql:
+                member_vote_reads += 1
+            if reads == position:
+                with db_engine.begin() as writer:
+                    change(writer)
+                changed = True
+
+        event.listen(db_engine, "after_cursor_execute", change_after)
+        try:
+            votes = _votes_of(client, endpoint, candidate, headers)
+        finally:
+            event.remove(db_engine, "after_cursor_execute", change_after)
+        # 집계와 별개로 한 SQL 문으로 읽는 구조를 확인한다. SQLite는 요청의 읽기 스냅샷이 고정돼
+        # 멤버와 의사를 따로 읽어도 집계가 어긋나지 않는다. 집계 단언은 PostgreSQL에서만 잡는다.
+        assert member_vote_reads == 1, position
+        return votes, changed
+
+    seen: list[dict[str, Any]] = []
+    position = 0  # 몇 번째 SELECT 뒤에 change를 커밋하는지
+    while True:
+        position += 1
+        votes, changed = votes_with_change_after(position)
+        seen.append(votes)
+        if not changed:
+            break
+        undo()
+    assert position > 3  # 인증, 권한 확인, 후보와 집계 조회 뒤를 모두 지났다.
+    return seen
+
+
 @pytest.mark.parametrize("endpoint", ["list", "detail"])
-def test_list_and_detail_never_count_more_voters_than_members(
+def test_list_and_detail_read_members_and_votes_at_one_point_during_a_join(
     client: TestClient,
     db_session: Session,
     db_engine: Engine,
@@ -684,48 +740,51 @@ def test_list_and_detail_never_count_more_voters_than_members(
     candidate: Candidate,
     endpoint: str,
 ) -> None:
-    """멤버 목록을 읽은 뒤 들어와 의사를 남긴 멤버는 이번 응답의 인원에 넣지 않는다."""
+    """어느 조회 뒤에 멤버가 들어와 의사를 남겨도 의사 집계는 들어오기 전이나 뒤 한 시점의 것이다.
+
+    멤버 수는 들어오기 전이고 의사는 들어온 뒤라 voted가 인원보다 많아 not_voted가 0 이하로
+    떨어지면 안 된다.
+    """
     _allow_sqlite_writer_during_read(db_engine)
     trip_id, candidate_id = candidate.trip_id, candidate.id
-    member_reads = 0
+    newcomer = uuid4()
+    before = {"want": 0, "neutral": 0, "hard": 0, "voted": 0, "not_voted": 1}
+    after = {"want": 0, "neutral": 0, "hard": 1, "voted": 1, "not_voted": 1}
 
-    def join_after_member_read(*args: Any) -> None:
-        nonlocal member_reads
-        sql = args[2].lower()
-        if not (sql.startswith("select") and _MEMBERS_WITH_VOTES_SQL in sql):
-            return
-        member_reads += 1
-        if member_reads == 1:
-            newcomer = uuid4()
-            with db_engine.begin() as writer:
-                writer.execute(insert(User).values(id=newcomer, device_token_hash="새 기기"))
-                writer.execute(
-                    insert(TripMember).values(
-                        trip_id=trip_id,
-                        user_id=newcomer,
-                        nickname="새 멤버",
-                        role=Role.MEMBER,
-                        joined_at=T0,
-                    )
-                )
-                writer.execute(
-                    insert(Vote).values(
-                        candidate_id=candidate_id,
-                        user_id=newcomer,
-                        choice=Choice.HARD,
-                        hard_reason=HardReason.BUDGET,
-                        updated_at=T0,
-                    )
-                )
+    def join(writer: Connection) -> None:
+        writer.execute(insert(User).values(id=newcomer, device_token_hash="새 기기"))
+        writer.execute(
+            insert(TripMember).values(
+                trip_id=trip_id,
+                user_id=newcomer,
+                nickname="새 멤버",
+                role=Role.MEMBER,
+                joined_at=T0,
+            )
+        )
+        writer.execute(
+            insert(Vote).values(
+                candidate_id=candidate_id,
+                user_id=newcomer,
+                choice=Choice.HARD,
+                hard_reason=HardReason.BUDGET,
+                updated_at=T0,
+            )
+        )
 
-    event.listen(db_engine, "after_cursor_execute", join_after_member_read)
-    try:
-        votes = _votes_of(client, endpoint, candidate, auth_headers)
-    finally:
-        event.remove(db_engine, "after_cursor_execute", join_after_member_read)
+    def undo_join() -> None:
+        with db_engine.begin() as writer:
+            writer.execute(delete(Vote).where(Vote.user_id == newcomer))
+            writer.execute(delete(TripMember).where(TripMember.user_id == newcomer))
+            writer.execute(delete(User).where(User.id == newcomer))
 
-    assert member_reads == 1
-    assert votes == {"want": 0, "neutral": 0, "hard": 0, "voted": 0, "not_voted": 1}
+    seen = _sweep_select_boundaries(
+        client, db_engine, endpoint, candidate, auth_headers, join, undo_join
+    )
+
+    for position, votes in enumerate(seen, start=1):
+        assert votes in (before, after), position
+    assert before in seen and after in seen  # 집계 조회 앞과 뒤 양쪽에 끼어들었다.
 
 
 @pytest.mark.parametrize("endpoint", ["list", "detail"])
@@ -751,44 +810,24 @@ def test_list_and_detail_read_members_and_votes_at_one_point_during_a_leave(
     before = {"want": 1, "neutral": 0, "hard": 1, "voted": 2, "not_voted": 0}
     after = {"want": 1, "neutral": 0, "hard": 0, "voted": 1, "not_voted": 0}
 
-    def votes_with_leave_after(position: int) -> tuple[dict[str, Any], bool]:
-        """position번째 SELECT 뒤에 다른 연결이 일행의 멤버십을 지우고 커밋한다."""
-        reads = 0
-        left = False
+    def leave(writer: Connection) -> None:
+        writer.execute(
+            delete(TripMember).where(TripMember.trip_id == trip_id, TripMember.user_id == friend)
+        )
 
-        def leave(*args: Any) -> None:
-            nonlocal reads, left
-            if not args[2].lower().startswith("select"):
-                return
-            reads += 1
-            if reads == position:
-                with db_engine.begin() as writer:
-                    writer.execute(
-                        delete(TripMember).where(
-                            TripMember.trip_id == trip_id, TripMember.user_id == friend
-                        )
-                    )
-                left = True
-
-        event.listen(db_engine, "after_cursor_execute", leave)
-        try:
-            votes = _votes_of(client, endpoint, candidate, auth_headers)
-        finally:
-            event.remove(db_engine, "after_cursor_execute", leave)
-        return votes, left
-
-    leave_after = 0  # 몇 번째 SELECT 뒤에 일행이 빠지는지
-    while True:
-        leave_after += 1
-        votes, left = votes_with_leave_after(leave_after)
-        assert votes in (before, after), leave_after
-        if not left:
-            break
+    def undo_leave() -> None:
         db_session.add(
             TripMember(trip_id=trip_id, user_id=friend, nickname="민준", role=Role.MEMBER)
         )
         db_session.commit()
-    assert leave_after > 3  # 인증, 권한 확인, 후보와 집계 조회 뒤를 모두 지났다.
+
+    seen = _sweep_select_boundaries(
+        client, db_engine, endpoint, candidate, auth_headers, leave, undo_leave
+    )
+
+    for position, votes in enumerate(seen, start=1):
+        assert votes in (before, after), position
+    assert before in seen and after in seen  # 집계 조회 앞과 뒤 양쪽에 끼어들었다.
 
 
 def test_list_and_detail_keep_candidates_and_sources_after_member_leaves(
