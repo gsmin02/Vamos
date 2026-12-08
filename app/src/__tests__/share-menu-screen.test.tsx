@@ -437,6 +437,19 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     ).toBeNull();
   });
 
+  it('받은 값을 채운 입력을 지우면 카드로 다시 보여 지울 수 있다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('여행방을 고르지 않은 공유')).toBeNull();
+
+    await fireEvent.changeText(screen.getByLabelText('링크'), '');
+
+    expect(screen.getByText('여행방을 고르지 않은 공유')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: `${LINK} 삭제` }));
+    expect(readOutbox().items).toEqual([]);
+  });
+
   it('여행방을 고르지 않은 공유는 지울 수 있고, 새로 받은 공유에 밀려도 남는다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
     await openFromShareMenu(payload(LINK, 'url'));

@@ -335,9 +335,10 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const pending = outbox.items.filter(
     (item) => item.rejection === undefined && item.trip_id !== null,
   );
-  // 여행방을 고르지 않은 받은 공유. 입력에 채운 항목은 빼고 보여 준다.
+  // 여행방을 고르지 않은 받은 공유. 입력에 채운 항목은 빼고 보여 주고, 입력을 지우면 다시 보여 준다.
   const unassigned = outbox.items.filter(
-    (item) => item.trip_id === null && item.client_request_id !== draft.received,
+    (item) =>
+      item.trip_id === null && !(item.client_request_id === draft.received && input.length > 0),
   );
   const rejected = outbox.items.filter((item) => item.rejection !== undefined);
   const storageMessage =
