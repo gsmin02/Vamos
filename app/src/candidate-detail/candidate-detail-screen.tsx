@@ -51,6 +51,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
 
   const { detail, keys } = state;
   const locked = voteLocked || detail.status === 'CONFIRMED';
+  const address = detail.place.road_address || detail.place.address;
 
   async function openSource(url: string) {
     setLinkError(null);
@@ -67,7 +68,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         <Text accessibilityRole="header" style={styles.title}>
           {detail.place.name}
         </Text>
-        <Text style={styles.text}>{detail.place.road_address || detail.place.address}</Text>
+        {address ? <Text style={styles.text}>{address}</Text> : null}
         <Text accessibilityRole="header" style={styles.heading}>
           출처
         </Text>

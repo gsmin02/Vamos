@@ -17,7 +17,7 @@ import type { DecidedCandidate, DecisionGroup } from '@/api/types';
 import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
 
-import { onDecisionSettled } from './decision-requests';
+import { needsReload, onDecisionSettled } from './decision-requests';
 import { SOURCE_NAMES, isSafeLink } from './labels';
 
 type ScreenState =
@@ -53,8 +53,9 @@ export function TripDecisions({ tripId }: { tripId: string }) {
   useFocusEffect(
     useCallback(() => {
       setLinkError(null);
-      const unsubscribe = onDecisionSettled((settledTripId) => {
-        if (settledTripId === tripId) load();
+      // 이 여행방의 요청이 성공했거나 서버 상태와 어긋났을 때만 다시 읽는다.
+      const unsubscribe = onDecisionSettled((settledTripId, outcome) => {
+        if (settledTripId === tripId && needsReload(outcome)) load();
       });
       load();
       return unsubscribe;

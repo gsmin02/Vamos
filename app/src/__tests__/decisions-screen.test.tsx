@@ -2,13 +2,16 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { Linking, Text } from 'react-native';
 
-import { getDecisions } from '@/api/endpoints';
+import { confirmCandidate, getDecisions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
-import type { DecidedCandidate, DecisionGroup } from '@/api/types';
+import type { CandidateSummary, DecidedCandidate, DecisionGroup } from '@/api/types';
 import DecisionsScreen from '@/app/trips/[tripId]/decisions';
+import { sendDecision } from '@/results/decision-requests';
 
 jest.mock('@/api/endpoints', () => ({
+  confirmCandidate: jest.fn(),
   getDecisions: jest.fn(),
+  unconfirmCandidate: jest.fn(),
 }));
 
 const cafe: DecidedCandidate = {
@@ -161,4 +164,61 @@ it('같은 라우트에서 tripId가 바뀌면 이전 여행방의 응답을 무
   await act(() => late.resolve(decisions));
   expect(screen).toHavePathname('/trips/trip-2/decisions');
   expect(screen.queryByText('○○횟집')).toBeNull();
+});
+
+describe('확정 요청이 끝났을 때', () => {
+  const settled = { candidate_id: 'cafe' } as CandidateSummary;
+
+  async function settle(tripId: string, result: CandidateSummary | Error) {
+    const response = Promise.withResolvers<CandidateSummary>();
+    jest.mocked(confirmCandidate).mockReturnValueOnce(response.promise);
+    await act(async () => sendDecision(tripId, 'cafe', 'confirm'));
+    await act(async () =>
+      result instanceof Error ? response.reject(result) : response.resolve(settled),
+    );
+  }
+
+  it('다른 여행방의 요청이면 목록을 다시 불러오지 않는다', async () => {
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/decisions' });
+    expect(await screen.findByText('○○횟집')).toBeOnTheScreen();
+
+    await settle('trip-2', settled);
+    expect(getDecisions).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('○○횟집')).toBeOnTheScreen();
+  });
+
+  it.each([
+    ['NETWORK_ERROR', new ApiError('NETWORK_ERROR', 'offline', null)],
+    ['500 INTERNAL_ERROR', new ApiError('INTERNAL_ERROR', 'error', 500)],
+  ])(
+    '상태가 바뀌지 않은 실패(%s)면 목록을 그대로 두고 다시 불러오지 않는다',
+    async (_code, error) => {
+      await renderRouter(routes, { initialUrl: '/trips/trip-1/decisions' });
+      expect(await screen.findByText('○○횟집')).toBeOnTheScreen();
+
+      await settle('trip-1', error);
+      expect(getDecisions).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('○○횟집')).toBeOnTheScreen();
+      expect(screen.queryByLabelText('확정 목록 불러오는 중')).toBeNull();
+    },
+  );
+
+  it.each([
+    ['403 NOT_A_MEMBER', new ApiError('NOT_A_MEMBER', 'no', 403)],
+    ['403 HOST_ONLY', new ApiError('HOST_ONLY', 'no', 403)],
+    ['404 NOT_FOUND', new ApiError('NOT_FOUND', 'no', 404)],
+    ['409 INVALID_STATE', new ApiError('INVALID_STATE', 'no', 409)],
+  ])('서버 상태와 어긋났을 수 있는 실패(%s)면 목록을 다시 불러온다', async (_code, error) => {
+    jest
+      .mocked(getDecisions)
+      .mockResolvedValueOnce(decisions)
+      .mockResolvedValueOnce({ groups: [{ category: 'CAFE', candidates: [cafe] }] });
+    await renderRouter(routes, { initialUrl: '/trips/trip-1/decisions' });
+    expect(await screen.findByText('○○횟집')).toBeOnTheScreen();
+
+    await settle('trip-1', error);
+    expect(getDecisions).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('○○커피 해운대점')).toBeOnTheScreen();
+    expect(screen.queryByText('○○횟집')).toBeNull();
+  });
 });

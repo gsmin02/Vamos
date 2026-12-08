@@ -474,6 +474,38 @@ describe('늦게 도착한 응답', () => {
     expect(screen.queryByText('해운대 횟집')).toBeNull();
   });
 
+  it('여행방 A를 다 불러온 뒤 B로 바뀌면 B 응답 전까지 A의 헤더·초대 링크·후보를 숨긴다', async () => {
+    const otherTrip = Promise.withResolvers<Trip>();
+    const otherList = Promise.withResolvers<{ candidates: CandidateSummary[] }>();
+    jest.mocked(getTrip).mockResolvedValueOnce(trip).mockReturnValueOnce(otherTrip.promise);
+    jest
+      .mocked(listCandidates)
+      .mockResolvedValueOnce({ candidates: [restaurant] })
+      .mockReturnValueOnce(otherList.promise);
+    await openList();
+    expect(await screen.findByText('해운대 횟집')).toBeOnTheScreen();
+    expect(screen.getByText('부산 여행')).toBeOnTheScreen();
+    expect(screen.getByText('초대 공유')).toBeOnTheScreen();
+
+    await act(async () => testRouter.setParams({ tripId: 'trip-2' }));
+    expect(screen.queryByText('부산 여행')).toBeNull();
+    expect(screen.queryByText('초대 공유')).toBeNull();
+    expect(screen.queryByText('해운대 횟집')).toBeNull();
+    expect(screen.getByLabelText('후보 불러오는 중')).toBeOnTheScreen();
+
+    // B의 여행방 정보가 먼저 와도 A의 후보를 B 헤더 아래에 보여 주지 않는다.
+    await act(async () =>
+      otherTrip.resolve({ ...trip, trip_id: 'trip-2', name: '제주 여행', my_role: 'MEMBER' }),
+    );
+    expect(screen.getByText('제주 여행')).toBeOnTheScreen();
+    expect(screen.queryByText('해운대 횟집')).toBeNull();
+    expect(screen.getByLabelText('후보 불러오는 중')).toBeOnTheScreen();
+
+    await act(async () => otherList.resolve({ candidates: [cafe] }));
+    expect(screen.getByText('바다 카페')).toBeOnTheScreen();
+    expect(screen.queryByText('초대 공유')).toBeNull();
+  });
+
   it('화면을 닫은 뒤 도착한 응답은 다시 연 화면에 나타나지 않는다', async () => {
     const stale = Promise.withResolvers<{ candidates: CandidateSummary[] }>();
     jest
