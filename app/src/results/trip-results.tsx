@@ -147,6 +147,8 @@ export function TripResults({ tripId }: { tripId: string }) {
                 <Text style={styles.heading} accessibilityRole="header">
                   {`${label} ${items.length}`}
                 </Text>
+                {/* 합의 가능은 맨 위에 두고 확정을 추천한다(설계서 10.3). */}
+                {key === 'agreeable' ? <Text style={styles.details}>확정 추천</Text> : null}
                 {collapsible && items.length > 0 ? (
                   <Button
                     title={open ? '접기' : '펼치기'}
