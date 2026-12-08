@@ -40,8 +40,15 @@ export function addToOutbox(
   return item!;
 }
 
-/** 공유 메뉴로 받은 값을 여행방을 고르기 전에 보관한다. 보내지 않는다(NFR-002, D48). */
+/**
+ * 공유 메뉴로 받은 값을 여행방을 고르기 전에 보관한다. 보내지 않는다(NFR-002, D48).
+ * 보관한 뒤 OS 저장소에서 지우지 못하면 같은 값을 다시 받으므로, 같은 값의 여행방 없는 항목이 있으면 그 항목을 쓴다.
+ */
 export function keepReceived(share: { url: string | null; text: string | null }): OutboxItem {
+  const same = (item: OutboxItem) =>
+    item.trip_id === null && item.url === share.url && item.text === share.text;
+  const kept = readOutbox().items.find(same);
+  if (kept) return kept;
   const item: OutboxItem = {
     client_request_id: uuid.v4(),
     trip_id: null,
