@@ -74,6 +74,14 @@ export function takeIncomingShare(): ReceivedShare | null {
   return incoming && { ...incoming, requestId };
 }
 
+/**
+ * 보관함에 넣지 못해 OS 저장소에 남긴 값을 S5가 직접 보관한 뒤 지운다(D48).
+ * 지우지 못하면 다음 받기 이벤트에서 다시 지우되 입력에 다시 채우지 않는다.
+ */
+export function clearIncomingShare(): void {
+  if (unclearedShare !== null && !unclearedShare.kept) clear(unclearedShare.share);
+}
+
 function clear(share: IncomingShare | null) {
   try {
     clearSharedPayloads();

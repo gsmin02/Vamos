@@ -21,7 +21,12 @@ import { shortLabel } from '@/resolve/text';
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
-import { isShareIntentPath, takeIncomingShare, type IncomingShare } from './incoming';
+import {
+  clearIncomingShare,
+  isShareIntentPath,
+  takeIncomingShare,
+  type IncomingShare,
+} from './incoming';
 import {
   addToOutbox,
   readOutbox,
@@ -360,6 +365,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         requestId: item.client_request_id,
         openPlace: draft.fromShareMenu === true,
       };
+      // 보관하지 못해 OS 저장소에 남긴 받은 값을 이제 보관했으니 지운다. 다음 실행에서 다시 받지 않는다(D48).
+      if (draft.fromShareMenu && draft.received === undefined) clearIncomingShare();
       setDraft({ tripId, mode, input: '' });
       setStorageFailed(false);
       setReceiveFailed(false);

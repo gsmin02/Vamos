@@ -416,6 +416,27 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     await shareFromMenu();
   });
 
+  it('보관하지 못한 받은 값을 저장하면 OS 저장소에서도 지워 다시 받지 않는다 (D48)', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    const write = jest.spyOn(File.prototype, 'writeSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    write.mockRestore();
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
+    expect(shareBodies(requests)).toHaveLength(1);
+    expect(mockPayloads).toEqual([]);
+    expect(
+      screen.queryByText('보관함 파일을 읽거나 저장하지 못했어요. 다시 시도해 주세요.'),
+    ).toBeNull();
+  });
+
   it('여행방을 고르지 않은 공유는 지울 수 있고, 새로 받은 공유에 밀려도 남는다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
     await openFromShareMenu(payload(LINK, 'url'));
