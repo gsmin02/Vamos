@@ -342,7 +342,7 @@ describe('쿼리 문자열', () => {
   });
 });
 
-describe('장소 해석 제한 시간(NFR-001)', () => {
+describe('공유 저장·장소 해석 제한 시간(NFR-001)', () => {
   /** 받은 signal이 중단되면 실패하는 fetch. 응답은 오지 않는다. */
   function hangingFetch() {
     jest.spyOn(globalThis, 'fetch').mockImplementation(
@@ -366,6 +366,11 @@ describe('장소 해석 제한 시간(NFR-001)', () => {
     ['기본 해석', 8000, () => resolveShare('share-1')],
     ['AI 재해석', 11000, () => resolveShare('share-1', 'ai')],
     ['재검색', 8000, () => searchShare('share-1', { query: '○○커피' })],
+    [
+      '공유 저장',
+      5000,
+      () => createShare('trip-1', { client_request_id: 'request-1', url: null, text: '○○커피' }),
+    ],
   ])('%s 요청에 응답이 없으면 %ims 뒤 멈추고 NETWORK_ERROR다', async (_name, timeoutMs, call) => {
     const settled = jest.fn();
     const request = call().then(

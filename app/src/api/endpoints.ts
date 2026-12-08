@@ -101,6 +101,11 @@ export async function joinTrip(inviteToken: string, body: JoinTripRequest): Prom
 
 // 공유 항목
 
+// 공유 저장을 기다리는 앱의 제한 시간(NFR-001, D48). 저장 목표 2초에 통신 여유 3초를 더한다.
+// 보관함은 한 번에 한 요청을 보내므로 응답 없는 요청이 뒤의 항목을 붙잡지 않게 한다.
+// 넘기면 NETWORK_ERROR이고 보관함이 같은 요청 ID로 다시 보낸다(D22).
+const CREATE_SHARE_TIMEOUT_MS = 5_000;
+
 /** 공유 항목 저장. 외부 호출 없이 저장만 한다 — POST /v1/trips/{trip_id}/shares */
 export async function createShare(
   tripId: string,
@@ -110,6 +115,7 @@ export async function createShare(
   return authorized<CreatedShare>('POST', path`/v1/trips/${tripId}/shares`, {
     json: body,
     validateBody,
+    timeoutMs: CREATE_SHARE_TIMEOUT_MS,
   });
 }
 
