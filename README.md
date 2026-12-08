@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | 다른 앱에서 바모스로 공유하거나 링크를 붙여넣는다 | 링크에서 찾은 장소가 맞는지 고른다 | 범주별 후보 목록에 담고, 같은 장소는 하나로 합친다 | 가고 싶어요 / 상관없어요 / 어려워요(사유 필수) | 방장이 확정 목록에 정리한다 |
 
-현재는 M0(기반 준비) 단계다. 진행 상황은 [기능 목록](docs/README.md)의 체크로 확인한다.
+MVP를 마무리했다. 설계서의 Must 15개와 품질 검증(M4)까지 마쳤고, 확장(M5)은 범위에서 뺐다([D52](docs/decisions.md#d52-확장m5-범위-제외)). 확인한 것과 남은 일은 [완료 결과](docs/result.md), 시연 순서와 화면은 [시연](docs/demo.md)에 있다. 항목별 진행은 [기능 목록](docs/README.md)의 체크로 확인한다.
 
 ## 🔍 진행 방식
 
@@ -21,7 +21,7 @@
 | 우선순위 | 요구사항 |
 |---|---|
 | Must (15) | 공유 메뉴·붙여넣기 수집(FR-001, FR-002), 링크 해석과 장소 검색(FR-003, FR-004), 장소 확정(FR-005), 미확인 보관(FR-006), 여행방(FR-009), 후보 목록(FR-010), 범주와 추천 이유(FR-011), 중복 통합(FR-012), 초대와 닉네임 참여(FR-014), 3종 의사 표시(FR-015), 어려워요 사유(FR-016), 집계(FR-017), 방장 확정(FR-018) |
-| Should (4) | AI로 다시 찾기(FR-007), 스크린샷 글자 인식(FR-008), 지도 보기(FR-013), 후보 의견(FR-019) |
+| Should (4) | AI로 다시 찾기(FR-007), 스크린샷 글자 인식(FR-008), 지도 보기(FR-013), 후보 의견(FR-019). 이번 MVP에서 범위 제외(D52) |
 | Could (1) | 지역별 인기 후보(FR-020), 후속 |
 | Won't | 인스타그램 DM 수집, 사진만으로 장소 특정, 자동 크롤링, 일정표·동선, 예약·결제, 실시간 채팅, 이메일·소셜 회원가입, 웹 버전, 해외 장소 검색 |
 
@@ -160,7 +160,7 @@ Android 에뮬레이터에서는 다음 명령으로 공유를 흉내 내고, �
 adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "https://naver.me/example"
 ```
 
-공유로 앱이 열린 뒤 `getSharedPayloads()`가 반환한 `value`를 보낸 URL·텍스트와 대조한다. A-06에서 공유 받기 화면(S5)을 연결하기 전에는 확인용 임시 화면에서 값을 읽고, 화면 변경은 커밋하지 않는다. Android 에뮬레이터 대조, iOS·Android 실기기의 출처 3종 수신, 개인정보를 제거한 R-03용 공유 텍스트 예시 수집은 Q-04에서 확인하고 기록한다.
+공유로 앱이 열리면 공유 받기 화면(S5)이 받은 링크·텍스트를 입력란에 채운다. 이 값을 보낸 URL·텍스트와 대조한다([D42](docs/decisions.md#d42-공유-메뉴-수신과-s5-밖-재전송), [D48](docs/decisions.md#d48-검증-감사앱-보완)). iOS 시뮬레이터에서는 Safari URL 수신만 확인했다. Android 에뮬레이터 대조, iOS·Android 실기기의 출처 3종 수신, 개인정보를 제거한 R-03용 공유 텍스트 예시 수집은 오너 확인으로 남았다([e2e.md](docs/e2e.md) 3장).
 
 ### 개발용 HTTPS 주소(실기기)
 
@@ -219,32 +219,50 @@ TEST_DATABASE_URL=postgresql+psycopg://vamos:vamos@localhost:5432/vamos uv run p
 ├─ .github/
 │  ├─ workflows/ci.yml           # PR마다 서버·앱·비밀 정보 검사
 │  └─ pull_request_template.md
-├─ docs/                         # 기능 목록, 개발 계획, API 계약, 결정 기록, 설계서
+├─ docs/                         # 아래 문서 표, demo/는 시연 캡처·GIF·녹화
 ├─ server/                       # FastAPI 서버
 │  ├─ pyproject.toml, uv.lock    # 의존성(uv)
 │  ├─ .env.example               # 환경 변수 예시
+│  ├─ alembic/                   # DB 마이그레이션
+│  ├─ scripts/                   # 개발용 터널(dev_tunnel.py), 링크 측정(measure_links.py)
 │  ├─ src/vamos/
-│  │  ├─ main.py                 # 앱 생성과 라우터 등록
-│  │  ├─ api/                    # 라우터
-│  │  └─ core/                   # 설정
+│  │  ├─ main.py                 # 앱 생성, 미들웨어와 라우터 등록
+│  │  ├─ api/                    # 라우터: 요청 검증, 인증·권한, 응답 변환
+│  │  ├─ services/               # 업무 규칙: 여행방, 초대, 공유, 해석, 후보, 의사 표시, 집계
+│  │  ├─ repositories/           # DB 연결, 데이터 모델, 조회
+│  │  ├─ resolver/               # 출처 판별, 링크 메타데이터 조회, 단서 추출
+│  │  ├─ adapters/               # 장소 검색(fake, Kakao Local), 캐시
+│  │  └─ core/                   # 설정, 오류, 인증, 권한, 호출 제한, 지역, 접근 로그
 │  └─ tests/
 └─ app/                          # Expo 앱
    ├─ app.json
    ├─ package.json
+   ├─ scripts/                   # 앱 번들 비밀 정보 검사
    ├─ src/
-   │  ├─ app/                    # Expo Router 화면
+   │  ├─ app/                    # Expo Router 화면(S1~S10, 미확인 목록)
+   │  ├─ api/, auth/             # API 클라이언트, 기기 토큰
+   │  ├─ trips/, join/           # 여행방·초대 참여 화면 모듈
+   │  ├─ share/, resolve/        # 공유 받기·임시 보관함, 장소 확인 화면 모듈
+   │  ├─ candidate-list/         # 후보 목록 화면 모듈
+   │  ├─ candidate-detail/       # 후보 상세·의사 표시 화면 모듈
+   │  ├─ results/                # 결과·확정 목록 화면 모듈
    │  └─ __tests__/
    └─ assets/
 ```
 
-서버의 `services/`, `repositories/`, `resolver/`, `adapters/`와 앱의 기능별 폴더는 작업 단위가 진행되며 채운다(설계서 9.5, [plan.md](docs/plan.md) 3장).
+화면별 경로 파일과 모듈 폴더는 [plan.md](docs/plan.md) 3.4에 있다.
 
 ## 문서
 
 | 문서 | 내용 |
 |---|---|
+| [docs/result.md](docs/result.md) | 완료 결과. 구현 상태, 테스트, 성공 기준 대비, 제약과 남은 일 |
+| [docs/demo.md](docs/demo.md) | 시연. 4인 시나리오 화면, 녹화, 시연 환경 재현 방법 |
 | [docs/README.md](docs/README.md) | 기능 목록. 구현 순서와 예외 처리, 요구사항 ID, 진행 체크 |
 | [docs/plan.md](docs/plan.md) | 개발 계획. 마일스톤, 작업 단위, 병렬 진행, 수용 기준 |
 | [docs/api.md](docs/api.md) | API 계약. 엔드포인트, 요청·응답, 오류 코드 |
 | [docs/decisions.md](docs/decisions.md) | 결정 기록 |
+| [docs/test-matrix.md](docs/test-matrix.md) | 설계서 테스트 케이스 TC-01~TC-21과 테스트의 대응표 |
+| [docs/e2e.md](docs/e2e.md) | E2E 체크리스트와 실행 기록, 외부 플랫폼 정책 재확인 |
+| [docs/link-measurement.md](docs/link-measurement.md) | 링크 테스트 세트 측정 방법과 상태(매칭률 미측정) |
 | [docs/design.md](docs/design.md) | 프로젝트 설계서 |
