@@ -1,5 +1,7 @@
+import { Stack } from 'expo-router';
 import { renderRouter, screen, waitFor } from 'expo-router/testing-library';
 import { Text } from 'react-native';
+import type { ReactTestRendererJSON } from 'react-test-renderer';
 
 import RootLayout from '@/app/_layout';
 import { getDeviceToken } from '@/auth/device-token';
@@ -16,6 +18,22 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+type RenderedNode = ReactTestRendererJSON | ReactTestRendererJSON[] | null;
+
+/** 렌더링된 트리에서 네이티브 헤더 설정(RNSScreenStackHeaderConfig)의 props를 찾는다. */
+function headerConfigProps(node: RenderedNode): Record<string, unknown> | undefined {
+  if (node === null) return undefined;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = headerConfigProps(child);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (node.type === 'RNSScreenStackHeaderConfig') return node.props;
+  return headerConfigProps((node.children ?? []).filter((child) => typeof child !== 'string'));
+}
+
 describe('앱 레이아웃', () => {
   it('앱을 처음 열면 기기를 등록하고 토큰을 보안 저장소에 둔다', async () => {
     const requests = fakeFetch(BASE_URL, {
@@ -29,5 +47,27 @@ describe('앱 레이아웃', () => {
     await expect(getDeviceToken()).resolves.toBe('token-1');
     expect([...items.values()]).toEqual([expect.stringMatching(/:token-1$/)]);
     expect(requestLines(requests)).toEqual(['POST /v1/devices']);
+  });
+
+  it('헤더를 켠 화면은 불투명 헤더라 본문이 헤더 아래에 가려지지 않는다', async () => {
+    fakeFetch(BASE_URL, {
+      'POST /v1/devices': [jsonResponse(201, { user_id: 'user-1', device_token: 'token-1' })],
+    });
+
+    await renderRouter({
+      _layout: RootLayout,
+      index: () => (
+        <>
+          <Stack.Screen options={{ headerShown: true, title: '여행방' }} />
+          <Text>첫 화면</Text>
+        </>
+      ),
+    });
+
+    // iOS 26의 Liquid Glass 헤더는 기본이 반투명이라 본문이 헤더 밑에서 시작한다(Q-04 E2E에서 발견).
+    // 불투명 헤더여야 react-native-screens가 본문을 헤더 아래로 내린다.
+    expect(headerConfigProps(screen.toJSON())).toEqual(
+      expect.objectContaining({ hidden: false, title: '여행방', translucent: false }),
+    );
   });
 });
