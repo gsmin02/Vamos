@@ -85,6 +85,38 @@ def test_device_registration_is_limited_per_client_address(
         assert client.post("/v1/devices").status_code == 201
 
 
+@pytest.mark.parametrize(
+    ("addresses", "blocked", "other"),
+    [
+        (
+            [f"2001:db8:0:1::{index:x}" for index in range(1, 11)],
+            "2001:db8:0:1:ffff:ffff:ffff:ffff",
+            "2001:db8:0:2::1",
+        ),
+        (["::ffff:203.0.113.1"] * 5 + ["203.0.113.1"] * 5, "203.0.113.1", "203.0.113.2"),
+    ],
+    ids=["ipv6_same_64", "ipv4_mapped"],
+)
+def test_device_registration_groups_ipv6_by_64_prefix(
+    app: FastAPI, addresses: list[str], blocked: str, other: str
+) -> None:
+    """IPv6는 /64 하나를 통째로 받는 경우가 많아 같은 /64의 주소가 한도를 나눠 쓴다(D49).
+
+    IPv4 매핑 주소(::ffff:a.b.c.d)는 그 IPv4 주소와 같은 한도를 쓴다.
+    """
+    app.state.device_rate_limiter = RateLimiter(
+        DEVICE_REGISTRATIONS_PER_WINDOW, DEVICE_REGISTRATION_WINDOW_SECONDS, clock=FakeClock()
+    )
+
+    def register(address: str) -> int:
+        with TestClient(app, client=(address, 50000)) as client:
+            return client.post("/v1/devices").status_code
+
+    assert [register(address) for address in addresses] == [201] * len(addresses)
+    assert register(blocked) == 429
+    assert register(other) == 201
+
+
 @pytest.mark.parametrize("scheme", ["Bearer ", "bearer  "])
 def test_bearer_token_identifies_the_registered_user(
     app: FastAPI, client: TestClient, scheme: str

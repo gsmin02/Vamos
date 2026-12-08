@@ -2,6 +2,7 @@
 
 from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable
+from ipaddress import IPv6Address, IPv6Network, ip_address
 from math import ceil
 from threading import Lock
 from time import monotonic
@@ -66,10 +67,26 @@ def get_rate_limited_user_id(request: Request, user_id: CurrentUserId) -> UUID:
 RateLimitedUserId = Annotated[UUID, Depends(get_rate_limited_user_id)]
 
 
+def client_key(host: str) -> str:
+    """제한에 쓸 클라이언트 주소. IPv6는 /64 접두사로 묶고, IPv4 매핑 주소는 IPv4로 본다(D49).
+
+    IP 주소가 아니면(테스트 클라이언트 등) 그대로 쓴다.
+    """
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(IPv6Network((address, 64), strict=False))
+    return str(address)
+
+
 def limit_device_registration(request: Request) -> None:
     """인증 없는 기기 등록을 클라이언트 주소마다 제한한다(D49).
 
     Uvicorn은 신뢰한 프록시(기본 127.0.0.1, ::1)가 보낸 X-Forwarded-For로 클라이언트 주소를 바꾼다.
     """
     limiter: RateLimiter = request.app.state.device_rate_limiter
-    limiter.consume(request.client.host if request.client else "")
+    limiter.consume(client_key(request.client.host if request.client else ""))
