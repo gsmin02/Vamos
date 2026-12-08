@@ -589,6 +589,10 @@ def test_detail_has_summary_fields(
     assert detail == {**summary, "sources": [], "hard_reasons": [], "hard_memos": []}
 
 
+# candidate_repo.list_members_with_votes가 멤버와 의사를 함께 읽는 SQL을 알아보는 문구
+_MEMBERS_WITH_VOTES_SQL = "from trip_members left outer join votes"
+
+
 def _allow_sqlite_writer_during_read(engine: Engine) -> None:
     if engine.dialect.name == "sqlite":
         assert engine.url.database is not None
@@ -620,9 +624,10 @@ def test_detail_keeps_each_read_consistent_during_a_concurrent_write(
         sql = args[2].lower()
         if not sql.startswith("select"):
             return
-        read = {"sources": "from shared_items" in sql, "votes": "join votes" in sql}
+        read = {"sources": "from shared_items" in sql, "votes": _MEMBERS_WITH_VOTES_SQL in sql}
         for name, matched in read.items():
-            reads[name] += matched
+            if matched:
+                reads[name] += 1
         if changed == "sources" and read["sources"] and reads[changed] == 1:
             with db_engine.begin() as writer:
                 writer.execute(
@@ -687,7 +692,7 @@ def test_list_and_detail_never_count_more_voters_than_members(
     def join_after_member_read(*args: Any) -> None:
         nonlocal member_reads
         sql = args[2].lower()
-        if not (sql.startswith("select") and "from trip_members left outer join votes" in sql):
+        if not (sql.startswith("select") and _MEMBERS_WITH_VOTES_SQL in sql):
             return
         member_reads += 1
         if member_reads == 1:
