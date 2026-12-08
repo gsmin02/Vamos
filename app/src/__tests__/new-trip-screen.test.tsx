@@ -222,25 +222,28 @@ describe('여행방 만들기', () => {
     expect(createTrip).toHaveBeenCalledWith(expect.objectContaining({ nickname: '\ufeff빛' }));
   });
 
-  it('여행방 이름·직접 입력 지역·닉네임의 NUL 문자는 서버처럼 거절하고 요청하지 않는다', async () => {
-    await openForm();
-    await fireEvent.changeText(screen.getByLabelText('여행방 이름'), '부산\u0000여행');
-    await fireEvent.press(await screen.findByRole('radio', { name: '직접 입력' }));
-    await fireEvent.changeText(screen.getByLabelText('지역 이름'), '울\u0000릉도');
-    await fireEvent.changeText(screen.getByLabelText('내 닉네임'), '서\u0000윤');
-    await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
+  it.each(['\u0000', '\t', '\n', '\u001f', '\u007f'])(
+    '여행방 이름·직접 입력 지역·닉네임 안의 제어 문자 %j는 서버처럼 거절하고 요청하지 않는다 (api.md 7.5)',
+    async (control) => {
+      await openForm();
+      await fireEvent.changeText(screen.getByLabelText('여행방 이름'), `부산${control}여행`);
+      await fireEvent.press(await screen.findByRole('radio', { name: '직접 입력' }));
+      await fireEvent.changeText(screen.getByLabelText('지역 이름'), `울${control}릉도`);
+      await fireEvent.changeText(screen.getByLabelText('내 닉네임'), `서${control}윤`);
+      await fireEvent.press(screen.getByRole('button', { name: '만들기' }));
 
-    expect(createTrip).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(
-      '여행방 이름에 쓸 수 없는 문자가 있어요.',
-    );
-    expect(screen.getByLabelText('지역 이름 오류', { exact: false })).toHaveTextContent(
-      '지역 이름에 쓸 수 없는 문자가 있어요.',
-    );
-    expect(screen.getByLabelText('내 닉네임 오류', { exact: false })).toHaveTextContent(
-      '닉네임에 쓸 수 없는 문자가 있어요.',
-    );
-  });
+      expect(createTrip).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('여행방 이름 오류', { exact: false })).toHaveTextContent(
+        '여행방 이름에 쓸 수 없는 문자가 있어요.',
+      );
+      expect(screen.getByLabelText('지역 이름 오류', { exact: false })).toHaveTextContent(
+        '지역 이름에 쓸 수 없는 문자가 있어요.',
+      );
+      expect(screen.getByLabelText('내 닉네임 오류', { exact: false })).toHaveTextContent(
+        '닉네임에 쓸 수 없는 문자가 있어요.',
+      );
+    },
+  );
 
   it.each([
     ['여행방 이름', '부산 여행'],

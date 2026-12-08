@@ -322,15 +322,18 @@ describe('참여 예외', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('NUL 문자가 든 닉네임은 서버처럼 거절하고 요청하지 않는다', async () => {
-    const requests = fakeFetch(BASE_URL);
-    await openInvite();
+  it.each(['\u0000', '\t', '\n', '\u001f', '\u007f'])(
+    '제어 문자 %j가 든 닉네임은 서버처럼 거절하고 요청하지 않는다 (api.md 7.9)',
+    async (control) => {
+      const requests = fakeFetch(BASE_URL);
+      await openInvite();
 
-    await submitNickname('지\u0000우');
+      await submitNickname(`지${control}우`);
 
-    expect(screen.getByText('닉네임에 쓸 수 없는 문자가 있어요.')).toBeOnTheScreen();
-    expect(requests).toHaveLength(0);
-  });
+      expect(screen.getByText('닉네임에 쓸 수 없는 문자가 있어요.')).toBeOnTheScreen();
+      expect(requests).toHaveLength(0);
+    },
+  );
 
   it('입력란과 무관한 422는 화면 안내로 보여 준다', async () => {
     fakeFetch(BASE_URL, {
