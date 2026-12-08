@@ -70,6 +70,20 @@ def test_public_base_url_must_be_http_url(monkeypatch: pytest.MonkeyPatch, value
         Settings()
 
 
+def test_link_fetcher_defaults_to_fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LINK_FETCHER", raising=False)
+
+    assert Settings().link_fetcher == "fake"
+
+
+def test_link_fetcher_accepts_only_fake_or_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LINK_FETCHER", "https")
+
+    with pytest.raises(ValidationError, match="link_fetcher"):
+        Settings()
+
+
 def test_settings_are_loaded_once(monkeypatch: pytest.MonkeyPatch) -> None:
     first = get_settings()
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://changed.example.com")

@@ -140,6 +140,8 @@ def default_dataset() -> list[LinkSample]:
                     url=pattern.format(index + 1),
                     expected_name=place.name,
                     expected_address=place.road_address or place.address or "",
+                    # 블로그·인스타그램은 링크를 조회하지 않아 공유 텍스트에서 단서를 찾는다(D51).
+                    text=f"📍{place.name}",
                 )
             )
     return samples

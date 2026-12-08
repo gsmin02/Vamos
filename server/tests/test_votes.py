@@ -78,6 +78,28 @@ def _vote_rows(db_session: Session, candidate_id: UUID) -> list[Vote]:
     return list(db_session.scalars(select(Vote).where(Vote.candidate_id == candidate_id)))
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"choice": "WANT", "memo": "  "},
+        {"choice": "NEUTRAL", "memo": ""},
+        {"choice": "HARD", "hard_reason": "DIET", "memo": " \n "},
+    ],
+)
+def test_blank_memo_is_no_value(
+    client: TestClient,
+    candidate_id: UUID,
+    member: tuple[dict[str, str], UUID],
+    payload: dict[str, str],
+) -> None:
+    """앞뒤 공백을 지워 빈 메모는 '값 없음'이다(api.md 1장, D41). 어떤 의사든 null로 저장한다."""
+    headers, _ = member
+    response = client.put(f"/v1/candidates/{candidate_id}/vote", json=payload, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["memo"] is None
+
+
 def test_put_vote_replaces_choice_and_memo(
     client: TestClient,
     db_session: Session,
@@ -196,9 +218,8 @@ def test_vote_counts_ignore_former_member(
         ({"choice": "HARD", "hard_reason": "DIET", "memo": "\ud800"}, "INVALID_INPUT", "memo"),
         ({"choice": "HARD", "hard_reason": "DIET", "memo": "\udfff"}, "INVALID_INPUT", "memo"),
         ({"choice": "WANT", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
+        ({"choice": "WANT", "memo": " 메모 "}, "INVALID_INPUT", "memo"),
         ({"choice": "NEUTRAL", "hard_reason": "DIET"}, "INVALID_INPUT", "hard_reason"),
-        ({"choice": "WANT", "memo": "  "}, "INVALID_INPUT", "memo"),
-        ({"choice": "NEUTRAL", "memo": ""}, "INVALID_INPUT", "memo"),
         ({"choice": "   "}, "INVALID_INPUT", "choice"),
         # 문자열이 아닌 값은 공백을 지우지 않고 그대로 허용값 검사로 넘긴다.
         ({"choice": 123}, "INVALID_INPUT", "choice"),

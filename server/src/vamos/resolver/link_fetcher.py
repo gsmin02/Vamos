@@ -13,7 +13,6 @@ DNS를 해석하고, 해석한 주소가 모두 공인 주소일 때만 그 IP�
 """
 
 import codecs
-import os
 import re
 import socket
 import ssl
@@ -29,6 +28,9 @@ from typing import Any, Protocol
 
 import httpcore2
 import httpx2
+
+from vamos.core.config import get_settings
+from vamos.resolver.source_parser import NO_METADATA_FETCH_SOURCES, detect_source_type
 
 MAX_TITLE_LENGTH = 200  # Share.meta_title(api.md 6.7)
 # Share.meta_title(PostgreSQL)에 넣을 수 없는 글자. PostgreSQL 문자열은 NUL을 담지 못하고,
@@ -88,7 +90,8 @@ class LinkMetadata:
 class FetchFailure(StrEnum):
     """메타데이터를 얻지 못한 이유."""
 
-    BLOCKED = "BLOCKED"  # http/https가 아니거나 공인 주소가 아닌 링크·리다이렉트
+    # http/https가 아니거나 공인 주소가 아니거나 조회하지 않는 출처(D51)인 링크
+    BLOCKED = "BLOCKED"
     UNSUPPORTED = "UNSUPPORTED"  # HTML이 아닌 응답
     HTTP_ERROR = "HTTP_ERROR"  # 2xx가 아닌 응답
     NETWORK = "NETWORK"  # DNS 해석·연결 실패, HTTP 프로토콜 오류
@@ -120,7 +123,7 @@ class FakeLinkMetadataFetcher:
 
 def build_link_metadata_fetcher() -> LinkMetadataFetcher:
     """LINK_FETCHER=http일 때만 실제 링크 조회를 사용한다."""
-    if os.environ.get("LINK_FETCHER") == "http":
+    if get_settings().link_fetcher == "http":
         return SafeLinkFetcher()
     return FakeLinkMetadataFetcher()
 
@@ -314,7 +317,10 @@ def _read_body(response: httpcore2.Response) -> bytes:
 
 
 def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
-    """호스트가 있는 http/https 주소만 받는다. 그 밖에는 BLOCKED다."""
+    """호스트가 있는 http/https 주소만 받는다. 그 밖에는 BLOCKED다.
+
+    인스타그램과 네이버 블로그는 약관이 허가 없는 자동 수집을 금지·제한하므로 조회하지 않는다(D51).
+    """
     try:
         parsed = httpx2.URL(url)
     except httpx2.InvalidURL:
@@ -324,6 +330,7 @@ def _allowed_url(url: str | httpx2.URL) -> httpx2.URL:
         or not parsed.raw_host
         or parsed.userinfo
         or (parsed.port is not None and not 1 <= parsed.port <= 65535)
+        or detect_source_type(str(parsed)) in NO_METADATA_FETCH_SOURCES
     ):
         raise LinkFetchError(FetchFailure.BLOCKED)
     return parsed

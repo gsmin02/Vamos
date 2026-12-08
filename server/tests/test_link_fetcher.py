@@ -9,12 +9,14 @@ import ssl
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
+from pathlib import Path
 from threading import Barrier, BoundedSemaphore, Event
 from typing import Any
 
 import httpcore2
 import pytest
 
+from vamos.core.config import get_settings
 from vamos.resolver import link_fetcher
 from vamos.resolver.link_fetcher import (
     FetchFailure,
@@ -415,16 +417,14 @@ def test_reports_connection_failure() -> None:
     assert failure_of(make_fetcher(network), URL) == FetchFailure.NETWORK
 
 
-def test_reads_instagram_page_without_oembed() -> None:
-    # 인스타그램 oEmbed는 메타데이터 추출이 금지돼 쓰지 않는다(설계서 16.3).
+def test_does_not_follow_oembed_link_in_page() -> None:
+    # 페이지가 알려 주는 다른 주소(oEmbed 등)는 따라가지 않는다(설계서 16.3).
     page = html_page(
-        '<meta property="og:title" content="○○커피 on Instagram">'
+        '<meta property="og:title" content="○○커피">'
         '<link rel="alternate" type="application/json+oembed" '
-        'href="https://api.instagram.com/oembed/?url=https://www.instagram.com/p/ABC/">'
+        'href="https://oembed.example.com/?url=https://example.com/post">'
     )
-    resolver = FakeResolver(
-        {"www.instagram.com": [PUBLIC_IP], "api.instagram.com": [OTHER_PUBLIC_IP]}
-    )
+    resolver = FakeResolver({HOST: [PUBLIC_IP], "oembed.example.com": [OTHER_PUBLIC_IP]})
     network = FakeNetwork(
         {
             PUBLIC_IP: [http_response(page)],
@@ -432,10 +432,10 @@ def test_reads_instagram_page_without_oembed() -> None:
         }
     )
 
-    metadata = make_fetcher(network, resolver).fetch("https://www.instagram.com/p/ABC/")
+    metadata = make_fetcher(network, resolver).fetch(URL)
 
-    assert metadata.title == "○○커피 on Instagram"
-    assert resolver.queries == ["www.instagram.com"]
+    assert metadata.title == "○○커피"
+    assert resolver.queries == [HOST]
     assert network.connections == [(PUBLIC_IP, 443)]
 
 
@@ -618,6 +618,50 @@ def test_blocks_redirect_to_internal_address(location: str) -> None:
     assert network.connections == [(PUBLIC_IP, 443)]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.instagram.com/p/XXXXXXXX/",
+        "https://instagram.com/reel/XXXXXXXX",
+        "https://WWW.INSTAGRAM.COM./p/XXXXXXXX/",
+        "https://blog.naver.com/vamos/1",
+        "https://m.blog.naver.com/vamos/1",
+    ],
+)
+def test_does_not_fetch_instagram_or_naver_blog_link(url: str) -> None:
+    """인스타그램과 네이버 블로그는 약관이 허가 없는 자동 수집을 제한한다(D51)."""
+    resolver = FakeResolver(
+        {
+            "www.instagram.com": [PUBLIC_IP],
+            "instagram.com": [PUBLIC_IP],
+            "blog.naver.com": [PUBLIC_IP],
+            "m.blog.naver.com": [PUBLIC_IP],
+        }
+    )
+    network = FakeNetwork({PUBLIC_IP: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, resolver), url) == FetchFailure.BLOCKED
+    assert (resolver.queries, network.connections) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "location", ["https://www.instagram.com/p/XXXXXXXX/", "https://m.blog.naver.com/vamos/1"]
+)
+def test_does_not_follow_redirect_to_instagram_or_naver_blog(location: str) -> None:
+    resolver = FakeResolver(
+        {
+            HOST: [PUBLIC_IP],
+            "www.instagram.com": [OTHER_PUBLIC_IP],
+            "m.blog.naver.com": [OTHER_PUBLIC_IP],
+        }
+    )
+    network = FakeNetwork({PUBLIC_IP: [redirect(location)], OTHER_PUBLIC_IP: [OK_PAGE]})
+
+    assert failure_of(make_fetcher(network, resolver), URL) == FetchFailure.BLOCKED
+    assert network.connections == [(PUBLIC_IP, 443)]
+    assert resolver.queries == [HOST]
+
+
 # 예외: 리다이렉트 3회, 응답 1MB, 3초 제한
 
 
@@ -772,10 +816,23 @@ def test_uses_one_deadline_across_redirect_and_body_reads(monkeypatch: pytest.Mo
 
 
 def test_http_fetcher_requires_explicit_environment_setting(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("LINK_FETCHER", raising=False)
     assert build_link_metadata_fetcher().fetch(URL) == LinkMetadata(title=None)
 
     monkeypatch.setenv("LINK_FETCHER", "http")
+    get_settings.cache_clear()
+    assert isinstance(build_link_metadata_fetcher(), SafeLinkFetcher)
+
+
+def test_http_fetcher_is_enabled_from_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R-1. 다른 설정처럼 server/.env의 LINK_FETCHER도 읽는다."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LINK_FETCHER", raising=False)
+    (tmp_path / ".env").write_text("LINK_FETCHER=http\n", encoding="utf-8")
+
     assert isinstance(build_link_metadata_fetcher(), SafeLinkFetcher)

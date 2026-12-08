@@ -48,6 +48,7 @@
 - 지원하지 않는 HTTP 메서드에 라우터가 405를 반환하면 `Allow` 헤더를 유지하고, 공통 본문의 코드는 `INVALID_INPUT`, `field`는 `null`로 응답한다.
 - 429 응답에는 `Retry-After` 헤더(초)를 붙인다.
 - 호출 제한은 외부 API를 부를 수 있는 요청(해석, 재검색, 확정, 스크린샷)을 합쳐 사용자당 분당 20회다(NFR-008, D26). 제한에 걸린 요청은 공유 항목을 바꾸지 않는다.
+- 기기 등록(`POST /v1/devices`)은 클라이언트 주소(IPv6는 /64 단위)마다 최근 1시간에 10회까지다(D49). 새 기기로 사용자당 호출 제한을 우회하지 못하게 한다. 제한에 걸린 요청은 사용자를 만들지 않는다.
 
 | 코드 | HTTP | 의미 | 메시지 예 | 앱 처리 | 출처 |
 |---|---|---|---|---|---|
@@ -66,7 +67,7 @@
 | `CANDIDATE_LOCKED` | 409 | 확정된 후보의 의사 변경 | 확정된 후보는 의사를 바꿀 수 없어요. | 잠금 표시 | 설계서 |
 | `INVALID_STATE` | 409 | 지금 상태에서 할 수 없는 동작(8장) | 이미 처리된 항목이에요. | 새로고침 | 추가(D15) |
 | `INVITE_EXPIRED` | 410 | 만료·재발급·없는 초대 토큰 | 만료된 초대예요. | 방장에게 재요청 안내 | 설계서 |
-| `RATE_LIMITED` | 429 | 해석·재검색·확정·스크린샷 요청 한도 초과 | 잠시 후 다시 시도해 주세요. | `Retry-After` 뒤 재시도 | 설계서 |
+| `RATE_LIMITED` | 429 | 해석·재검색·확정·스크린샷 요청 또는 기기 등록 한도 초과 | 잠시 후 다시 시도해 주세요. | `Retry-After` 뒤 재시도 | 설계서 |
 | `INTERNAL_ERROR` | 500 | 예상하지 못한 서버 오류 | 잠시 후 다시 시도해 주세요. | 재시도 | 추가(D15) |
 | `EXTERNAL_UNAVAILABLE` | 503 | 재검색·확정·스크린샷 글자 인식 중 외부 API 장애 | 지금은 장소를 찾을 수 없어요. 나중에 다시 시도해 주세요. | 나중에 다시 | 설계서 |
 
@@ -458,6 +459,8 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 
 `device_token`은 256비트 난수를 base64url로 쓴 값이다. 서버는 해시만 저장한다. 앱은 기기 보안 저장소에 보관한다.
 
+오류: 429 `RATE_LIMITED`(클라이언트 주소마다, IPv6는 /64마다 최근 1시간에 10회 초과, D49). `Retry-After`(초) 뒤에 다시 등록한다.
+
 ### 7.4 `GET /v1/regions`
 
 응답 200 `{ "regions": [Region] }`. 표시 순서대로 준다.
@@ -557,6 +560,8 @@ CandidateSummary의 모든 필드에 다음 필드를 더한다.
 | `mode` | `rule`(기본) 또는 `ai`(Should, FR-007). `ai`는 아래 AI 재해석 규칙을 따른다 |
 
 처리 순서: 출처 판별 → 지도 앱 텍스트 해석 → 공개 메타데이터 조회(3초) → 규칙 기반 단서 추출 → 여행 지역 범위 장소 검색.
+
+- 출처가 `INSTAGRAM`이나 `NAVER_BLOG`이면 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다. `meta_title`은 `null`이다(D51).
 
 - 응답 200 ResolveResult다. 장소를 찾지 못한 것은 오류가 아니다. NEEDS_INPUT과 `fail_reason`으로 알린다.
 - 시간 예산은 5초다(NFR-001). 넘으면 NEEDS_INPUT(`EXTERNAL_TIMEOUT`)으로 응답한다.
@@ -661,9 +666,9 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 |---|---|---|---|
 | `choice` | Choice | O | |
 | `hard_reason` | HardReason \| null | 조건부 | `choice`가 HARD면 필수(생략·`null`이면 422 `HARD_REASON_REQUIRED`). 아니면 생략하거나 `null` |
-| `memo` | string \| null | X | `choice`가 HARD일 때만 값을 둔다. 100자 이하 |
+| `memo` | string \| null | X | `choice`가 HARD일 때만 값을 둔다. 앞뒤 공백을 지운 뒤 100자 이하. 공백만 있으면 `null`과 같다 |
 
-`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`에 값이 있으면 422 `INVALID_INPUT`이다. 생략이나 `null`은 괜찮다. PUT은 의사 표시 전체를 새로 쓰므로 생략한 `memo`는 지워진다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
+`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`에 값이 있으면 422 `INVALID_INPUT`이다. 생략, `null`, 공백만 있는 `memo`는 괜찮다. PUT은 의사 표시 전체를 새로 쓰므로 생략한 `memo`는 지워진다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
 
 요청 예는 `{ "choice": "WANT" }`와 `{ "choice": "HARD", "hard_reason": "DIET", "memo": "회는 못 먹어요" }`다. 응답 200:
 
