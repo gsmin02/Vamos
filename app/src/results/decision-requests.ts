@@ -5,11 +5,28 @@
 import { useSyncExternalStore } from 'react';
 
 import { confirmCandidate, unconfirmCandidate } from '@/api/endpoints';
+import { ApiError, type ClientErrorCode, type ErrorCode } from '@/api/errors';
 
 export type DecisionAction = 'confirm' | 'unconfirm';
 
 type PendingDecision = { tripId: string; action: DecisionAction };
 type DecisionOutcome = { ok: true } | { ok: false; error: unknown };
+
+// 서버가 요청을 거절해 화면의 역할·후보 상태가 서버와 어긋났을 수 있다는 뜻의 오류(api.md 3장).
+// 연결 실패나 서버 오류는 상태가 바뀌지 않았으므로 다시 읽지 않는다.
+const STALE_STATE_CODES: ReadonlySet<ErrorCode | ClientErrorCode> = new Set([
+  'NOT_A_MEMBER',
+  'HOST_ONLY',
+  'NOT_FOUND',
+  'INVALID_STATE',
+]);
+
+/** 요청이 끝난 뒤 화면이 목록을 다시 읽어야 하는지. 성공했거나 서버 상태와 어긋났을 때만 그렇다. */
+export function needsReload(outcome: DecisionOutcome): boolean {
+  return (
+    outcome.ok || (outcome.error instanceof ApiError && STALE_STATE_CODES.has(outcome.error.code))
+  );
+}
 
 let pending: ReadonlyMap<string, PendingDecision> = new Map();
 const changeListeners = new Set<() => void>();
