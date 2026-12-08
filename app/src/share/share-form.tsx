@@ -215,7 +215,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         result.outcome === 'rejected' &&
         result.item.rejection === 'INVALID_URL'
       ) {
-        setDraft(editDraft(result.item));
+        // 공유 메뉴로 시작한 입력이면 고쳐 저장한 뒤에도 S6으로 이어 간다(NFR-003).
+        setDraft({ ...editDraft(result.item), fromShareMenu: pending.openPlace });
       }
     },
     [openPlace],

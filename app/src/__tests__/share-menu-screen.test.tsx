@@ -509,6 +509,29 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     );
   });
 
+  it('공유 메뉴로 시작한 링크가 INVALID_URL로 열려도 고쳐 저장하면 바로 S6으로 이어 간다', async () => {
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(400, { error: { code: 'INVALID_URL', message: '링크가 아님', field: 'url' } }),
+        jsonResponse(201, share()),
+      ],
+    });
+    await openFromShareMenu(payload('hello', 'url'));
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+    expect(await screen.findByRole('tab', { name: '장소명' })).toBeSelected();
+
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '○○커피 해운대점');
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: expect.any(String), url: 'hello', text: null },
+      { client_request_id: expect.any(String), url: null, text: '○○커피 해운대점' },
+    ]);
+  });
+
   it('받은 글을 고쳐 링크 탭에 hello를 넣으면 붙여넣기처럼 url로 보낸다 (TC-11)', async () => {
     const requests = fakeFetch(BASE_URL, {
       [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
