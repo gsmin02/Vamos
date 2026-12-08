@@ -5,6 +5,7 @@ import { getDeviceToken } from '@/auth/device-token';
 import {
   addToOutbox,
   flushOutbox,
+  keepReceived,
   readOutbox,
   startOutboxSync,
   type SendResult,
@@ -112,6 +113,45 @@ describe('공유 저장 임시 보관함', () => {
       },
     ]);
     expect(readOutbox().items).toEqual([]);
+  });
+
+  it('여행방을 정하지 않은 받은 공유는 보내지 않고, 여행방을 정해 보관하면 그 요청 ID로 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
+    const received = keepReceived({ url: 'https://naver.me/xXxXxXxX', text: null });
+
+    expect(received).toEqual({
+      client_request_id: expect.stringMatching(UUID),
+      trip_id: null,
+      url: 'https://naver.me/xXxXxXxX',
+      text: null,
+    });
+    await expect(flushOutbox()).resolves.toEqual([]);
+    expect(readOutbox().items).toEqual([received]);
+
+    const item = addToOutbox(
+      TRIP_ID,
+      { url: 'https://naver.me/xXxXxXxX' },
+      received.client_request_id,
+    );
+    expect(item).toMatchObject({ client_request_id: received.client_request_id, trip_id: TRIP_ID });
+    expect(readOutbox().items).toEqual([item]);
+    await flushOutbox();
+    expect(sentBodies(requests)).toEqual([
+      {
+        client_request_id: received.client_request_id,
+        url: 'https://naver.me/xXxXxXxX',
+        text: null,
+      },
+    ]);
+    expect(readOutbox().items).toEqual([]);
+  });
+
+  it('같은 받은 값을 다시 받으면(지우기 실패·보관 직후 종료) 여행방 없는 항목을 하나만 둔다', () => {
+    const first = keepReceived({ url: 'https://naver.me/xXxXxXxX', text: '○○커피' });
+
+    expect(keepReceived({ url: 'https://naver.me/xXxXxXxX', text: '○○커피' })).toEqual(first);
+    expect(keepReceived({ url: 'https://naver.me/xXxXxXxX', text: null })).not.toEqual(first);
+    expect(readOutbox().items).toHaveLength(2);
   });
 
   it('서버에 닿지 못하면 보관함에 남고, 앱을 다시 켜도 남아 있다가 같은 요청 ID로 저장된다', async () => {

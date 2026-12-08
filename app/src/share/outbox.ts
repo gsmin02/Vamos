@@ -17,26 +17,49 @@ export type SendResult =
   | { outcome: 'rejected'; item: OutboxItem & { rejection: RejectionCode }; error: ApiError }
   | { outcome: 'kept'; item: OutboxItem; error: unknown };
 
-/** 수정한 항목은 새 요청으로 교체한다. 재전송은 원래 요청 ID를 쓴다(D22). */
+/**
+ * 수정한 항목은 새 요청으로 교체한다. 재전송은 원래 요청 ID를 쓴다(D22).
+ * 여행방을 고르지 않은 받은 공유는 보낸 적이 없으므로 그 요청 ID를 그대로 이어 쓴다(D48).
+ */
 export function addToOutbox(
   tripId: string,
   share: { url?: string | null; text?: string | null },
   editingId?: string,
 ): OutboxItem {
+  let item: OutboxItem | undefined;
+  updateOutbox((items) => {
+    const replaced = items.find((saved) => saved.client_request_id === editingId);
+    item = {
+      client_request_id: replaced?.trip_id === null ? replaced.client_request_id : uuid.v4(),
+      trip_id: tripId,
+      url: share.url ?? null,
+      text: share.text ?? null,
+    };
+    return [...items.filter((saved) => saved.client_request_id !== editingId), item];
+  });
+  return item!;
+}
+
+/**
+ * 공유 메뉴로 받은 값을 여행방을 고르기 전에 보관한다. 보내지 않는다(NFR-002, D48).
+ * 보관한 뒤 OS 저장소에서 지우지 못하면 같은 값을 다시 받으므로, 같은 값의 여행방 없는 항목이 있으면 그 항목을 쓴다.
+ */
+export function keepReceived(share: { url: string | null; text: string | null }): OutboxItem {
+  const same = (item: OutboxItem) =>
+    item.trip_id === null && item.url === share.url && item.text === share.text;
+  const kept = readOutbox().items.find(same);
+  if (kept) return kept;
   const item: OutboxItem = {
     client_request_id: uuid.v4(),
-    trip_id: tripId,
-    url: share.url ?? null,
-    text: share.text ?? null,
+    trip_id: null,
+    url: share.url,
+    text: share.text,
   };
-  updateOutbox((items) => [
-    ...items.filter((saved) => saved.client_request_id !== editingId),
-    item,
-  ]);
+  updateOutbox((items) => [...items, item]);
   return item;
 }
 
-/** 사용자가 포기한 거절 항목을 보관함에서 지운다. */
+/** 사용자가 포기한 거절 항목이나 여행방을 고르지 않은 받은 공유를 보관함에서 지운다. */
 export function removeFromOutbox(requestId: string): void {
   updateOutbox((items) => items.filter((saved) => saved.client_request_id !== requestId));
 }
@@ -92,9 +115,9 @@ async function sendAll(
 
   for (const item of items) {
     if (!isActive()) break;
-    if (item.rejection) continue;
+    if (item.rejection || item.trip_id === null) continue;
 
-    const result = await send(item);
+    const result = await send(item, item.trip_id);
     if (result.outcome === 'saved') {
       updateOutbox((current) =>
         current.filter((saved) => saved.client_request_id !== item.client_request_id),
@@ -112,12 +135,12 @@ async function sendAll(
   return results;
 }
 
-async function send(item: OutboxItem): Promise<SendResult> {
+async function send(item: OutboxItem, tripId: string): Promise<SendResult> {
   try {
     const share = await createShare(
-      item.trip_id,
+      tripId,
       { client_request_id: item.client_request_id, url: item.url, text: item.text },
-      (body, status) => (status === 200 || status === 201) && isCreatedShare(body, item.trip_id),
+      (body, status) => (status === 200 || status === 201) && isCreatedShare(body, tripId),
     );
     return { outcome: 'saved', item, share };
   } catch (error) {

@@ -21,19 +21,21 @@ function isCalendarDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+// 서버 TripName·Nickname처럼 제어 문자(U+0000~U+001F, U+007F)는 받지 않는다(api.md 7.5).
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
 export function validateTrip(input: CreateTripRequest): TripFieldErrors {
   const errors: TripFieldErrors = {};
   const nameLength = [...input.name].length;
   if (nameLength < 1 || nameLength > 30) {
     errors.name = '여행방 이름을 1~30자로 입력해 주세요.';
-  } else if (input.name.includes('\0')) {
-    // 서버 TripName·Nickname처럼 NUL 문자(U+0000)는 받지 않는다.
+  } else if (CONTROL_CHARS.test(input.name)) {
     errors.name = '여행방 이름에 쓸 수 없는 문자가 있어요.';
   }
   const nicknameLength = [...input.nickname].length;
   if (nicknameLength < 2 || nicknameLength > 12) {
     errors.nickname = '닉네임을 2~12자로 입력해 주세요.';
-  } else if (input.nickname.includes('\0')) {
+  } else if (CONTROL_CHARS.test(input.nickname)) {
     errors.nickname = '닉네임에 쓸 수 없는 문자가 있어요.';
   }
   const regionLength = [...input.region_name].length;
@@ -41,7 +43,7 @@ export function validateTrip(input: CreateTripRequest): TripFieldErrors {
     errors.region_name = input.region_name
       ? '지역 이름을 1~30자로 입력해 주세요.'
       : '지역을 선택하거나 이름을 입력해 주세요.';
-  } else if (input.region_name.includes('\0')) {
+  } else if (CONTROL_CHARS.test(input.region_name)) {
     errors.region_name = '지역 이름에 쓸 수 없는 문자가 있어요.';
   }
   if (input.start_date && !isCalendarDate(input.start_date)) {

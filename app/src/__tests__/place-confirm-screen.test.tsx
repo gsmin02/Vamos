@@ -277,6 +277,24 @@ describe('S6 장소 확인: 장소 선택과 저장', () => {
     expect(screen).toHavePathname('/');
   });
 
+  it('저장한 뒤 후보 보기를 누르면 저장한 후보의 상세(S8)를 연다', async () => {
+    await renderRouter(
+      {
+        _layout: () => <Stack />,
+        index: () => <Text>목록</Text>,
+        'shares/[shareId]': PlaceConfirmScreen,
+        'candidates/[candidateId]': () => <Text>후보 상세</Text>,
+      },
+      { initialUrl: '/' },
+    );
+    await testRouter.push('/shares/share-1');
+    await choosePlace('○○커피 1점');
+    await fireEvent.press(screen.getByRole('button', { name: '이 장소로 저장' }));
+
+    await fireEvent.press(await screen.findByRole('button', { name: '후보 보기' }));
+    expect(screen).toHavePathname('/candidates/candidate-1');
+  });
+
   it('범주는 고른 순서대로 1~3개이고, 추천 이유는 앞뒤 공백을 지워 보낸다', async () => {
     await openPlaceConfirm();
     await choosePlace('○○커피 1점');
