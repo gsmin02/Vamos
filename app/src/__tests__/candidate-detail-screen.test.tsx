@@ -776,6 +776,32 @@ it('저장이 409로 잠긴 뒤 먼저 시작한 포커스 복귀 조회가 늦�
   expect(requestLines(requests)).toEqual([GET, GET, PUT]);
 });
 
+it.each([
+  ['409 CANDIDATE_LOCKED', lockedResponse, '확정된 후보는 의사를 바꿀 수 없어요.'],
+  ['500 INTERNAL_ERROR', () => errorResponse(500, 'INTERNAL_ERROR'), RETRY_LATER],
+])(
+  '저장 중 화면을 떠났다 돌아온 뒤 저장이 %s로 실패하면 늦게 온 복귀 조회가 안내를 지우지 않는다',
+  async (_label, failure, message) => {
+    const put = Promise.withResolvers<Response>();
+    const back = Promise.withResolvers<Response>();
+    const requests = fakeFetch(BASE_URL, {
+      [GET]: [jsonResponse(200, candidate), back.promise],
+      [PUT]: [put.promise],
+    });
+    await openCandidate();
+    await fireEvent.press(await screen.findByRole('radio', { name: '가고 싶어요' }));
+    await fireEvent.press(screen.getByRole('button', { name: '의사 표시 저장' }));
+    await testRouter.push('/other');
+    await testRouter.back(`/candidates/${ID}`);
+    await act(() => put.resolve(failure()));
+    expect(await screen.findByText(message)).toBeOnTheScreen();
+
+    await act(() => back.resolve(jsonResponse(200, candidate)));
+    expect(screen.getByText(message)).toBeOnTheScreen();
+    expect(requestLines(requests)).toEqual([GET, PUT, GET]);
+  },
+);
+
 /** 내용 없이 그려진 Text. 빈 줄이 여백으로 남는다. */
 function emptyTexts(node: ReturnType<typeof screen.toJSON>): number {
   if (node === null) return 0;

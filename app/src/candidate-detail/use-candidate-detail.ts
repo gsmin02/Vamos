@@ -29,10 +29,12 @@ export function useCandidateDetail(candidateId: string) {
   const [voteLocked, setVoteLocked] = useState(false);
   const watchSave = useRef<((pending: PendingSave) => void) | null>(null);
   const formKeys = useRef<FormKeys>({ candidate: 0, vote: 0 });
+  const saveFailures = useRef(0);
   const begin = useLatestRequest();
 
   const load = useCallback(() => {
     const isCurrent = begin();
+    const failuresAtStart = saveFailures.current;
     // 같은 후보를 이미 보여 주고 있으면 화면과 작성 중인 입력을 그대로 둔 채 다시 읽는다.
     const shown = (current: DetailState) =>
       current.kind === 'ready' && current.detail.candidate_id === candidateId;
@@ -40,8 +42,12 @@ export function useCandidateDetail(candidateId: string) {
     return getCandidate(candidateId).then(
       (detail) => {
         if (!isCurrent()) return;
-        setVoteLocked(false);
-        setErrorMessage(null);
+        // 조회를 시작한 뒤 저장이 실패했으면 그 잠금과 안내는 남긴다.
+        // 저장 중 화면을 떠났다 돌아오면 복귀 조회가 저장 실패보다 늦게 올 수 있다.
+        if (saveFailures.current === failuresAtStart) {
+          setVoteLocked(false);
+          setErrorMessage(null);
+        }
         setState({ kind: 'ready', detail, keys: { ...formKeys.current } });
       },
       (error: unknown) => {
@@ -70,6 +76,7 @@ export function useCandidateDetail(candidateId: string) {
             return;
           }
           setSaving(null);
+          saveFailures.current += 1;
           if (
             pending.kind === 'vote' &&
             outcome.error instanceof ApiError &&
