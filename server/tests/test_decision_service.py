@@ -568,6 +568,7 @@ def test_results_sort_needs_discussion_and_low_interest(
     add("조율 상관없어요 많음", 2, (host_id, want), (first, neutral), (second, hard))
     add("조율 먼저 등록, 어려워요 2", 0, (host_id, want), (first, hard), (second, hard))
     add("조율 나중 등록, 어려워요 1", 1, (host_id, want), (second, hard))
+    add("조율 가장 나중 등록, 어려워요 2", 8, (host_id, want), (first, hard), (second, hard))
     add("관심 상관없어요 많음", 7, (host_id, neutral), (first, neutral))
     add("관심 상관없어요 1", 6, (host_id, neutral))
     add("관심 의사 없음 먼저", 4)
@@ -581,6 +582,7 @@ def test_results_sort_needs_discussion_and_low_interest(
         "조율 상관없어요 많음",
         "조율 먼저 등록, 어려워요 2",
         "조율 나중 등록, 어려워요 1",
+        "조율 가장 나중 등록, 어려워요 2",
     ]
     assert _group_names(body, "low_interest") == [
         "관심 상관없어요 많음",
