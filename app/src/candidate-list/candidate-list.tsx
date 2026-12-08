@@ -30,6 +30,7 @@ const SORTS: { value: Sort; label: string }[] = [
   { value: 'created', label: '등록순' },
 ];
 
+/** 라우트가 key={tripId}로 다시 마운트한다는 전제로, 여행방이 바뀌어도 이전 상태를 따로 비우지 않는다. */
 export function CandidateList({ tripId }: { tripId: string }) {
   const [query, setQuery] = useState<Query>({ category: undefined, sort: 'votes' });
   const [tripState, setTripState] = useState<TripState>(null);

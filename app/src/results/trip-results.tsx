@@ -89,10 +89,10 @@ export function TripResults({ tripId }: { tripId: string }) {
 
   useFocusEffect(
     useCallback(() => {
-      setActionError(null);
       const unsubscribe = onDecisionSettled((settledTripId, outcome) => {
         if (settledTripId !== tripId) return;
         // 연결 실패처럼 서버 상태가 그대로인 실패는 지금 목록을 둔 채 안내만 한다.
+        // load()가 이전 안내를 지우므로 이번 실패 안내는 load() 뒤에 둔다.
         if (needsReload(outcome)) load();
         if (!outcome.ok) setActionError(errorGuidance(outcome.error));
       });
