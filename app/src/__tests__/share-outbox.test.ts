@@ -5,6 +5,7 @@ import { getDeviceToken } from '@/auth/device-token';
 import {
   addToOutbox,
   flushOutbox,
+  keepReceived,
   readOutbox,
   startOutboxSync,
   type SendResult,
@@ -108,6 +109,37 @@ describe('공유 저장 임시 보관함', () => {
       {
         client_request_id: item.client_request_id,
         url: 'https://www.instagram.com/p/XXXXXXXX/',
+        text: null,
+      },
+    ]);
+    expect(readOutbox().items).toEqual([]);
+  });
+
+  it('여행방을 정하지 않은 받은 공유는 보내지 않고, 여행방을 정해 보관하면 그 요청 ID로 보낸다', async () => {
+    const requests = fakeFetch(BASE_URL, { [SHARES]: [jsonResponse(201, share())] });
+    const received = keepReceived({ url: 'https://naver.me/xXxXxXxX', text: null });
+
+    expect(received).toEqual({
+      client_request_id: expect.stringMatching(UUID),
+      trip_id: null,
+      url: 'https://naver.me/xXxXxXxX',
+      text: null,
+    });
+    await expect(flushOutbox()).resolves.toEqual([]);
+    expect(readOutbox().items).toEqual([received]);
+
+    const item = addToOutbox(
+      TRIP_ID,
+      { url: 'https://naver.me/xXxXxXxX' },
+      received.client_request_id,
+    );
+    expect(item).toMatchObject({ client_request_id: received.client_request_id, trip_id: TRIP_ID });
+    expect(readOutbox().items).toEqual([item]);
+    await flushOutbox();
+    expect(sentBodies(requests)).toEqual([
+      {
+        client_request_id: received.client_request_id,
+        url: 'https://naver.me/xXxXxXxX',
         text: null,
       },
     ]);

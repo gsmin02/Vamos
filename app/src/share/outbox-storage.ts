@@ -10,7 +10,8 @@ import {
 
 export type OutboxItem = {
   client_request_id: string;
-  trip_id: string;
+  /** 여행방을 아직 고르지 않은 받은 공유는 null이다. 보내지 않고 기기에만 둔다(NFR-002, D48). */
+  trip_id: string | null;
   url: string | null;
   text: string | null;
   rejection?: RejectionCode;
@@ -61,7 +62,8 @@ function isOutboxItem(value: unknown): value is OutboxItem {
   return (
     isRecord(value) &&
     isNonemptyString(value.client_request_id) &&
-    isNonemptyString(value.trip_id) &&
+    (isNonemptyString(value.trip_id) ||
+      (value.trip_id === null && value.rejection === undefined)) &&
     isNullableString(value.url) &&
     isNullableString(value.text) &&
     (value.rejection === undefined || isRejectionCode(value.rejection))

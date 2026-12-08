@@ -354,6 +354,66 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(screen.getByRole('radio', { name: TRIP.name })).toBeChecked();
   });
 
+  it('오프라인에서 받은 공유는 기기 보관함에 남아 앱을 다시 켜도 같은 요청 ID로 저장된다 (NFR-002)', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
+    await openFromShareMenu(payload(LINK, 'url'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.',
+    );
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+    expect(screen.getByRole('button', { name: '장소 확인' })).toBeDisabled();
+    expect(mockPayloads).toEqual([]);
+    const [kept] = readOutbox().items;
+    expect(kept).toEqual({
+      client_request_id: expect.any(String),
+      trip_id: null,
+      url: LINK,
+      text: null,
+    });
+
+    // S5의 화면 상태(입력)를 잃은 뒤 연결이 돌아왔다. 받은 값은 기기 보관함에만 남아 있다.
+    await testRouter.replace('/');
+    const requests = fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [jsonResponse(201, share())],
+    });
+    await testRouter.push('/share');
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue('');
+    expect(screen.getByText('여행방을 고르지 않은 공유')).toBeOnTheScreen();
+    expect(screen.getByText(LINK)).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByRole('button', { name: `${LINK} 이어서 쓰기` }));
+    expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
+    expect(screen.queryByText('여행방을 고르지 않은 공유')).toBeNull();
+    await fireEvent.press(await screen.findByRole('radio', { name: TRIP.name }));
+    await fireEvent.press(screen.getByRole('button', { name: '장소 확인' }));
+
+    await screen.findByText(`장소 확인 ${SHARE_ID}`);
+    expect(shareBodies(requests)).toEqual([
+      { client_request_id: kept.client_request_id, url: LINK, text: null },
+    ]);
+    expect(readOutbox().items).toEqual([]);
+  });
+
+  it('여행방을 고르지 않은 공유는 지울 수 있고, 새로 받은 공유에 밀려도 남는다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [new TypeError('offline')] });
+    await openFromShareMenu(payload(LINK, 'url'));
+    await screen.findByRole('alert');
+
+    await shareFromMenu(payload('새 카페'));
+
+    expect(screen.getByLabelText('장소명')).toHaveDisplayValue('새 카페');
+    expect(readOutbox().items).toMatchObject([
+      { trip_id: null, url: LINK },
+      { trip_id: null, text: '새 카페' },
+    ]);
+    expect(screen.getByRole('button', { name: `${LINK} 이어서 쓰기` })).toBeDisabled();
+    await fireEvent.press(screen.getByRole('button', { name: `${LINK} 삭제` }));
+    expect(screen.queryByText('여행방을 고르지 않은 공유')).toBeNull();
+    expect(readOutbox().items).toMatchObject([{ trip_id: null, text: '새 카페' }]);
+  });
+
   it('콜드 스타트 S5에서 여행방 목록으로 나갈 수 있다', async () => {
     fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
     await openFromShareMenu(payload(LINK, 'url'));
@@ -485,7 +545,10 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
       else await testRouter.push('/');
       await act(async () => response.resolve(jsonResponse(201, share())));
 
-      expect(readOutbox().items).toEqual([]);
+      // 새로 받은 공유는 여행방을 고를 때까지 보내지 않고 기기 보관함에 둔다(D48).
+      expect(readOutbox().items).toMatchObject(
+        interruption === '새 공유' ? [{ trip_id: null, text: '새 카페' }] : [],
+      );
       if (interruption === '새 공유') {
         expect(screen).toHavePathname('/share');
         expect(screen.getByLabelText('장소명')).toHaveDisplayValue('새 카페');
@@ -555,7 +618,10 @@ describe('S5 공유 받기: 공유 메뉴로 받은 링크·텍스트', () => {
     expect(await screen.findByRole('button', { name: 'hello 수정하기' })).toBeOnTheScreen();
     expect(screen.getByRole('tab', { name: '링크' })).toBeSelected();
     expect(screen.getByLabelText('링크')).toHaveDisplayValue(LINK);
-    expect(readOutbox().items).toMatchObject([{ url: 'hello', rejection: 'INVALID_URL' }]);
+    expect(readOutbox().items).toMatchObject([
+      { url: 'hello', rejection: 'INVALID_URL' },
+      { trip_id: null, url: LINK },
+    ]);
   });
 });
 

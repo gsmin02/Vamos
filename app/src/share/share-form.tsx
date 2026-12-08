@@ -51,6 +51,8 @@ type Draft = {
   fromShareMenu?: boolean;
   /** OS가 `text`로 넘긴 원문 그대로다. 탭과 관계없이 `text`로 보낸다. */
   fromSharedText?: boolean;
+  /** 받은 값을 보관한 항목(여행방 없음)의 요청 ID. 저장하면 이 항목을 교체한다(D48). */
+  received?: string;
   editing?: OutboxItem;
 };
 
@@ -86,9 +88,13 @@ function editDraft(item: OutboxItem): Draft {
   };
 }
 
-function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Draft {
+function incomingDraft(
+  { url, text }: IncomingShare,
+  tripId: string | null,
+  received: string | undefined,
+): Draft {
   if (url !== null) {
-    return { tripId, mode: 'link', input: url, sharedText: text, fromShareMenu: true };
+    return { tripId, mode: 'link', input: url, sharedText: text, fromShareMenu: true, received };
   }
   const input = text ?? '';
   const hasLink = hasHttpUrl(input);
@@ -99,6 +105,7 @@ function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Dra
     fromShareMenu: true,
     fromSharedText: true,
     noLink: !hasLink,
+    received,
   };
 }
 
@@ -218,11 +225,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     useCallback(() => {
       setOutbox(readOutbox());
       // 공유 메뉴로 받은 값은 새 입력이다. 작성 중이던 입력과 기다리던 응답 대신 받은 값을 채운다.
+      // 받은 값은 기기 보관함에 먼저 넣는다(D48). 넣지 못했으면 OS 저장소에 남고 보관함 오류를 안내한다.
       const receive = () => {
         const incoming = takeIncomingShare();
         if (!incoming) return;
         awaiting.current = null;
-        setDraft((current) => incomingDraft(incoming, current.tripId));
+        setOutbox(readOutbox());
+        if (incoming.requestId === null) setStorageFailed(true);
+        setDraft((current) =>
+          incomingDraft(incoming, current.tripId, incoming.requestId ?? undefined),
+        );
       };
       receive();
       const linking = addEventListener('url', ({ url }) => {
@@ -312,7 +324,13 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       : draft.tripId;
   const value = input.trim();
   const canSave = tripId !== null && value.length > 0;
-  const pending = outbox.items.filter((item) => item.rejection === undefined);
+  const pending = outbox.items.filter(
+    (item) => item.rejection === undefined && item.trip_id !== null,
+  );
+  // 여행방을 고르지 않은 받은 공유. 입력에 채운 항목은 빼고 보여 준다.
+  const unassigned = outbox.items.filter(
+    (item) => item.trip_id === null && item.client_request_id !== draft.received,
+  );
   const rejected = outbox.items.filter((item) => item.rejection !== undefined);
   const storageMessage =
     storageFailed || outbox.issue === 'io'
@@ -332,7 +350,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       const item = addToOutbox(
         tripId,
         draft.fromSharedText ? { text: input } : shareRequest(mode, value, sharedText),
-        editing?.client_request_id,
+        editing?.client_request_id ?? draft.received,
       );
       savedDraft.current = draft;
       awaiting.current = {
@@ -556,6 +574,33 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           <Button title="다시 보내기" onPress={() => sync.current?.flush()} />
         </View>
       ) : null}
+      {unassigned.map((item) => {
+        const label = item.url ?? item.text;
+        const name = shortLabel(label ?? '');
+        return (
+          <View key={item.client_request_id} style={styles.card}>
+            <Text style={styles.cardTitle}>여행방을 고르지 않은 공유</Text>
+            <Text style={styles.hint} numberOfLines={2}>
+              {label}
+            </Text>
+            <Button
+              title="이어서 쓰기"
+              accessibilityLabel={`${name} 이어서 쓰기`}
+              onPress={() => {
+                awaiting.current = null;
+                setDraft((current) => incomingDraft(item, current.tripId, item.client_request_id));
+              }}
+              disabled={input.length > 0 || editing !== undefined}
+            />
+            <Button
+              title="삭제"
+              color="#b3261e"
+              accessibilityLabel={`${name} 삭제`}
+              onPress={() => remove(item)}
+            />
+          </View>
+        );
+      })}
       {rejected
         .filter((item) => item.client_request_id !== editing?.client_request_id)
         .map((item) => {
