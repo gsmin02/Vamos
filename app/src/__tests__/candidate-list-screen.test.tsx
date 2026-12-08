@@ -10,14 +10,16 @@ import {
 import { Stack } from 'expo-router';
 import { Text } from 'react-native';
 
-import { getTrip, listCandidates, listTrips } from '@/api/endpoints';
+import { getTrip, joinTrip, listCandidates, listTrips } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import type { CandidateSummary, Trip, TripSummary } from '@/api/types';
 import HomeScreen from '@/app/index';
+import JoinScreen from '@/app/join/[token]';
 import CandidateListScreen from '@/app/trips/[tripId]/index';
 
 jest.mock('@/api/endpoints', () => ({
   getTrip: jest.fn(),
+  joinTrip: jest.fn(),
   listCandidates: jest.fn(),
   listTrips: jest.fn(),
 }));
@@ -280,6 +282,37 @@ describe('후보 목록 화면', () => {
     await fireEvent.press(await screen.findByText('공유 추가'));
     expect(screen).toHavePathname('/share');
     expect(screen).toHaveSearchParams({ tripId: 'trip-1' });
+  });
+
+  it('초대 딥링크로 콜드 스타트해 참여하면 S7에서 여행방 목록으로 갈 수 있다', async () => {
+    jest.mocked(joinTrip).mockResolvedValue({ ...trip, my_role: 'MEMBER' });
+    await renderRouter(
+      {
+        _layout: () => <Stack />,
+        index: () => <Text>여행방 목록</Text>,
+        'join/[token]': JoinScreen,
+        'trips/[tripId]/index': CandidateListScreen,
+      },
+      { initialUrl: '/join/invite-token' },
+    );
+
+    await fireEvent.changeText(screen.getByLabelText('닉네임'), '지우');
+    await fireEvent.press(screen.getByRole('button', { name: '참여하기' }));
+    expect(screen).toHavePathname(listPath);
+    expect(await screen.findByText('부산 여행')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByRole('button', { name: '여행방 목록으로' }));
+    expect(screen).toHavePathname('/');
+    expect(screen.getByText('여행방 목록')).toBeOnTheScreen();
+  });
+
+  it('여행방 목록에서 들어온 S7에는 여행방 목록으로 버튼을 두지 않는다', async () => {
+    await openList();
+    await testRouter.replace('/');
+    await testRouter.push(listPath);
+
+    expect(await screen.findByText('부산 여행')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: '여행방 목록으로' })).toBeNull();
   });
 
   it('일행에게는 초대 공유를 보여 주지 않는다', async () => {
