@@ -10,6 +10,11 @@ import { items } from '@/test-utils/fake-secure-store';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
+// iOS 26의 Liquid Glass를 쓸 수 있는 기기로 가정한다. 헤더 테스트의 실패 조건이 jest-expo 기본 목 값에 기대지 않게 한다.
+jest.mock('expo-glass-effect', () => ({
+  ...jest.requireActual('expo-glass-effect'),
+  isLiquidGlassAvailable: () => true,
+}));
 
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
