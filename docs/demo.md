@@ -9,7 +9,7 @@
 | 자료 | 내용 |
 |---|---|
 | [q04-e2e-side-by-side.mp4](demo/q04-e2e-side-by-side.mp4) | 방장(왼쪽)과 일행(오른쪽) 시뮬레이터를 나란히 붙인 전체 흐름, 약 4분, 3.6MB |
-| [share-flow.gif](demo/share-flow.gif) | 일행이 링크를 붙여넣어 후보로 저장하기까지(아래 2단계) |
+| [share-flow.gif](demo/share-flow.gif) | 일행이 링크를 붙여넣어 후보로 저장하기까지(아래 2절, 9~13번) |
 
 <img src="demo/share-flow.gif" width="240" alt="링크 붙여넣기부터 후보 저장까지">
 
@@ -60,7 +60,7 @@
 | 16 | S8 후보 상세 | 하늘이 카페에 가고 싶어요를 남긴다. 출처 링크 2개가 보인다 |
 | 17~18 | S7, S8 | 방장도 카페에 가고 싶어요를 남긴다 |
 | 19 | S8 어려워요 | 방장이 국밥에 어려워요, 사유 "식단"과 메모를 남긴다 |
-| 20 | S8 | 나머지 일행이 의사를 남겨 집계가 끝난다 |
+| 20 | S8 | 나머지 일행이 의사를 남긴다(전망대는 방장 미투표 1) |
 
 <img src="demo/14-guest-vote.png" width="180" alt="16 일행 의사 표시"> <img src="demo/15-host-candidate-list.png" width="180" alt="17 방장 후보 목록"> <img src="demo/16-host-vote-want.png" width="180" alt="18 방장 가고 싶어요"> <img src="demo/17-host-vote-hard.png" width="180" alt="19 어려워요와 사유">
 
@@ -105,7 +105,7 @@ npx expo run:ios --configuration Release --device "iPhone 17 Pro"
 npx expo run:ios --configuration Release --device "iPhone Air"
 ```
 
-`.env`의 `EXPO_PUBLIC_API_BASE_URL`은 기본값 `http://localhost:8000`을 그대로 쓴다. Release 빌드는 JS 번들을 앱에 넣으므로 Metro 개발 서버 없이 돈다. 두 번째 명령은 같은 앱을 다른 시뮬레이터에 빌드해 설치한다. 이 명령이 만드는 `app/ios/`와 `package.json`의 스크립트 변경은 커밋하지 않는다.
+`.env`의 `EXPO_PUBLIC_API_BASE_URL`은 기본값 `http://localhost:8000`을 그대로 쓴다. Release 빌드는 JS 번들을 앱에 넣으므로 Metro 개발 서버 없이 돈다. 두 번째 명령은 같은 앱을 다른 시뮬레이터에 빌드해 설치한다. 이 명령이 만드는 `app/ios/`와 `package.json`의 스크립트 변경은 커밋하지 않는다. 이 문서를 쓰면서는 시뮬레이터용 Release 빌드(`--device generic`)까지만 다시 확인했고, 시뮬레이터 설치 단계는 다시 실행하지 않았다.
 
 일행 시뮬레이터에서 초대 주소를 열려면 방장이 S4에서 복사한 주소를 다음처럼 연다.
 
@@ -113,9 +113,15 @@ npx expo run:ios --configuration Release --device "iPhone Air"
 xcrun simctl openurl "iPhone Air" "http://localhost:8000/i/{invite_token}"
 ```
 
+9번에서 일행이 붙여넣은 공유 텍스트는 아래와 같다(캡처 `08-guest-paste-share.png`의 입력값). 링크는 지어낸 예시다. 붙여넣기 전에 일행 시뮬레이터의 클립보드에 넣는다.
+
+```bash
+printf '%s' '📍 바모스커피 해운대점 바다 보이는 카페 https://naver.me/xAbC123' | xcrun simctl pbcopy "iPhone Air"
+```
+
 ### 시드와 API 일행
 
-시드 데이터는 따로 없다. 여행방과 후보는 시나리오를 진행하며 만든다. 시뮬레이터가 2대뿐이라 나머지 일행 2명은 API로 참여·공유·의사 표시를 한다. 요청 순서와 본문은 [e2e.md 부록 A](e2e.md#부록-a-api-일행의-요청)에 있다. 위 세 장소는 fake 장소 검색의 고정 데이터(`server/src/vamos/adapters/fake_place_search.py`)에 있으므로, 부록 A의 공유 텍스트를 그대로 쓰면 같은 장소가 나온다.
+시드 데이터는 따로 없다. 여행방과 후보는 시나리오를 진행하며 만든다. 시뮬레이터가 2대뿐이라 나머지 일행 2명은 API로 참여·공유·의사 표시를 한다. 요청 순서와 본문은 [e2e.md 부록 A](e2e.md#부록-a-api-일행의-요청)에 있다. 위 세 장소는 fake 장소 검색의 고정 데이터(`server/src/vamos/adapters/fake_place_search.py`)에 있으므로, 9번 텍스트와 부록 A의 공유 텍스트를 그대로 쓰면 같은 장소가 나온다.
 
 ## 발표 요점
 
