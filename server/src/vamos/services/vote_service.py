@@ -18,7 +18,11 @@ _UNSTORABLE_MEMO_CHARACTERS = re.compile("[\x00\ud800-\udfff]")
 
 
 def _validate_vote(choice: Choice, hard_reason: HardReason | None, memo: str | None) -> str | None:
-    """의사에 맞는 사유와 메모인지 확인하고 저장할 메모를 돌려준다."""
+    """의사에 맞는 사유와 메모인지 확인하고 저장할 메모를 돌려준다.
+
+    앞뒤 공백을 지워 빈 메모는 의사와 관계없이 '값 없음'이다(api.md 1장, D41).
+    """
+    memo = (memo.strip() or None) if memo is not None else None
     if choice != Choice.HARD:
         if hard_reason is not None:
             raise APIError(ErrorCode.INVALID_INPUT, field="hard_reason")
@@ -28,12 +32,11 @@ def _validate_vote(choice: Choice, hard_reason: HardReason | None, memo: str | N
 
     if hard_reason is None:
         raise APIError(ErrorCode.HARD_REASON_REQUIRED, field="hard_reason")
-    if memo is None:
-        return None
-    memo = memo.strip()
-    if _UNSTORABLE_MEMO_CHARACTERS.search(memo) or len(memo) > _MAX_MEMO_LENGTH:
+    if memo is not None and (
+        _UNSTORABLE_MEMO_CHARACTERS.search(memo) or len(memo) > _MAX_MEMO_LENGTH
+    ):
         raise APIError(ErrorCode.INVALID_INPUT, field="memo")
-    return memo or None
+    return memo
 
 
 def save_vote[Result](

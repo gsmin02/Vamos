@@ -664,9 +664,9 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 |---|---|---|---|
 | `choice` | Choice | O | |
 | `hard_reason` | HardReason \| null | 조건부 | `choice`가 HARD면 필수(생략·`null`이면 422 `HARD_REASON_REQUIRED`). 아니면 생략하거나 `null` |
-| `memo` | string \| null | X | `choice`가 HARD일 때만 값을 둔다. 100자 이하 |
+| `memo` | string \| null | X | `choice`가 HARD일 때만 값을 둔다. 앞뒤 공백을 지운 뒤 100자 이하. 공백만 있으면 `null`과 같다 |
 
-`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`에 값이 있으면 422 `INVALID_INPUT`이다. 생략이나 `null`은 괜찮다. PUT은 의사 표시 전체를 새로 쓰므로 생략한 `memo`는 지워진다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
+`choice`가 HARD가 아닌데 `hard_reason`이나 `memo`에 값이 있으면 422 `INVALID_INPUT`이다. 생략, `null`, 공백만 있는 `memo`는 괜찮다. PUT은 의사 표시 전체를 새로 쓰므로 생략한 `memo`는 지워진다. 한 사람은 후보마다 의사 하나를 가진다. 다시 보내면 바꾼다.
 
 요청 예는 `{ "choice": "WANT" }`와 `{ "choice": "HARD", "hard_reason": "DIET", "memo": "회는 못 먹어요" }`다. 응답 200:
 
