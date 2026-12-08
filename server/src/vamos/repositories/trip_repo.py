@@ -26,12 +26,14 @@ _CANDIDATE_COUNT = (
     select(func.count())
     .select_from(Candidate)
     .where(Candidate.trip_id == Trip.id)
+    .correlate(Trip)
     .scalar_subquery()
 )
 _UNRESOLVED_COUNT = (
     select(func.count())
     .select_from(SharedItem)
     .where(SharedItem.trip_id == Trip.id, SharedItem.status.in_(_UNRESOLVED_STATUSES))
+    .correlate(Trip)
     .scalar_subquery()
 )
 
@@ -68,6 +70,7 @@ def get_trip_with_counts(db: Session, trip_id: UUID) -> tuple[Trip, int, int, in
         select(func.count())
         .select_from(Candidate)
         .where(Candidate.trip_id == Trip.id, Candidate.status == CandidateStatus.CONFIRMED)
+        .correlate(Trip)
         .scalar_subquery()
     )
     statement = select(Trip, _CANDIDATE_COUNT, confirmed_count, _UNRESOLVED_COUNT).where(

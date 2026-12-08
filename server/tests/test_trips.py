@@ -9,6 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from vamos.adapters.place_search import Rect
+from vamos.api import invites as invites_api
+from vamos.api import trips as trips_api
+from vamos.core.config import get_settings
 from vamos.core.regions import REGIONS
 from vamos.repositories.models import (
     Candidate,
@@ -22,6 +25,7 @@ from vamos.repositories.models import (
     Trip,
     TripMember,
 )
+from vamos.services import invite_service
 
 # D36: 시·도 17곳 뒤에 관광 도시 6곳을 표시한다.
 EXPECTED_REGIONS = [
@@ -91,6 +95,7 @@ def test_create_trip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://vamos.example.com/")
+    get_settings.cache_clear()
     response = client.post("/v1/trips", headers=auth_headers, json=trip_payload)
 
     assert response.status_code == 201
@@ -175,7 +180,15 @@ def test_trip_text_boundaries(
         ({"start_date": "2026-02-30"}, "start_date"),
         ({"start_date": 0}, "start_date"),
         ({"region_code": "UNKNOWN"}, "region_code"),
+        # 목록에서 고른 지역은 그 지역 이름으로 보낸다(api.md 7.5).
+        ({"region_code": "BUSAN", "region_name": "서울"}, "region_name"),
         ({"name": "a\x00b"}, "name"),
+        # 이름 안의 제어 문자(개행·탭·DEL 등)는 받지 않는다. 앞뒤 공백은 지운 뒤 검사한다.
+        ({"name": "부산\n여행"}, "name"),
+        ({"name": "부산\x1f여행"}, "name"),
+        ({"region_code": None, "region_name": "부\t산"}, "region_name"),
+        ({"nickname": "서\x7f윤"}, "nickname"),
+        ({"nickname": "서\r윤"}, "nickname"),
     ],
 )
 def test_invalid_trip_does_not_write(
@@ -192,6 +205,44 @@ def test_invalid_trip_does_not_write(
     error = response.json()["error"]
     assert (error["code"], error["field"]) == ("INVALID_INPUT", field)
     assert db_session.scalar(select(Trip.id)) is None
+
+
+def test_create_trip_answers_without_rereading_after_commit(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_payload: dict[str, str],
+    executed_sql: list[str],
+) -> None:
+    """응답에 쓸 값은 커밋 전에 꺼내, 커밋으로 만료된 여행방·멤버를 다시 읽지 않는다."""
+    response = client.post("/v1/trips", headers=auth_headers, json=trip_payload)
+
+    assert response.status_code == 201
+    assert executed_sql[-1] == "COMMIT"
+
+
+def test_trip_invite_uses_shared_invite_policy(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """여행방을 만들 때의 첫 초대도 재발급과 같은 유효 기간(invite_service.INVITE_TTL)을 쓴다."""
+    monkeypatch.setattr(invite_service, "INVITE_TTL", timedelta(days=7))
+
+    response = client.post("/v1/trips", headers=auth_headers, json=trip_payload)
+
+    assert response.status_code == 201
+    created_at = datetime.fromisoformat(response.json()["trip"]["created_at"])
+    expires_at = datetime.fromisoformat(response.json()["invite"]["expires_at"])
+    assert expires_at - created_at == timedelta(days=7)
+
+
+def test_trip_apis_read_through_services() -> None:
+    """NFR-009: API 계층은 저장소나 다른 API 모듈의 비공개 함수를 직접 쓰지 않는다."""
+    for module in (trips_api, invites_api):
+        names = vars(module)
+        assert "trip_repo" not in names, module.__name__
+        assert "_trip_detail" not in names, module.__name__
 
 
 @pytest.mark.parametrize(

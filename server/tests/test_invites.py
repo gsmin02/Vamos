@@ -24,12 +24,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import Engine, ExceptionContext, event, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter
 from uvicorn.protocols.utils import get_path_with_query_string
 
 from vamos.core.access_log import ACCESS_LOGGER, InviteTokenFilter, mask_invite_tokens
+from vamos.core.config import get_settings
 from vamos.main import create_app
 from vamos.repositories import trip_repo
 from vamos.repositories.models import Role, Trip, TripMember
@@ -97,6 +99,7 @@ def test_reissue_invite(
     expected_prefix: str,
 ) -> None:
     monkeypatch.setenv("PUBLIC_BASE_URL", public_base_url)
+    get_settings.cache_clear()
     old_token = created["invite"]["token"]
 
     response = client.post(_reissue_path(created), headers=auth_headers)
@@ -191,6 +194,48 @@ def test_join_trip(
     assert client.get(f"/v1/trips/{trip['trip_id']}", headers=headers).json() == trip
     listed = client.get("/v1/trips", headers=auth_headers).json()["trips"]
     assert [t["member_count"] for t in listed] == [2]
+
+
+def test_join_reads_only_trip_detail_after_commit(
+    client: TestClient, created: dict[str, Any], executed_sql: list[str]
+) -> None:
+    """커밋 뒤에는 응답의 여행방 상세(집계·멤버 목록)만 읽는다. 만료된 멤버를 다시 읽지 않는다."""
+    device = client.post("/v1/devices").json()
+    headers = {"Authorization": f"Bearer {device['device_token']}"}
+    executed_sql.clear()
+
+    response = client.post(
+        _join_path(created["invite"]["token"]), json={"nickname": "민준"}, headers=headers
+    )
+
+    assert response.status_code == 201
+    after_commit = executed_sql[executed_sql.index("COMMIT") + 1 :]
+    assert len(after_commit) == 2, after_commit
+    assert after_commit[0].startswith("SELECT trips.id")
+    assert after_commit[1].startswith("SELECT trip_members.")
+    assert "ORDER BY" in after_commit[1]
+
+
+def test_sqlite_busy_retry_spreads_waits(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """동시에 막힌 쓰기가 같은 간격으로 다시 부딪히지 않게 대기 시간에 무작위 값을 더한다."""
+    waits: list[float] = []
+    monkeypatch.setattr(invite_service, "sleep", waits.append)
+    monkeypatch.setattr(invite_service, "uniform", lambda low, high: high)
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    attempts = 0
+
+    def operation() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise OperationalError("UPDATE trips", {}, busy)
+        return "done"
+
+    assert invite_service._retry_sqlite_busy(db_session, operation) == "done"
+    assert waits == pytest.approx([0.02, 0.04])
 
 
 def test_join_again_keeps_membership(
@@ -619,6 +664,10 @@ def _assert_page_headers(response: Any) -> None:
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert '<meta name="robots" content="noindex">' in response.text
+    # HTML을 읽지 않는 크롤러, MIME 추측, 다른 사이트의 프레임 삽입도 막는다.
+    assert response.headers["x-robots-tag"] == "noindex"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
 
 
 def test_invite_page(client: TestClient, created: dict[str, Any]) -> None:
@@ -701,10 +750,81 @@ def test_invite_page_escapes_token(
         ("/health", "/health"),
         ("/health?source=test", "/health?source=test"),
         ("/v1/shares?url=%2Fi%2Fq3ZkP0", "/v1/shares?url=/i/***"),
+        # 경로로 시작하지 않는 문자열(포맷된 로그 줄, 전체 URL)도 초대 경로 뒤 쿼리를 지운다.
+        ('"GET /i/q3ZkP0-_abc?from=kakao HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        (
+            "https://vamos.example.com/v1/invites/q3ZkP0/join?next=room",
+            "https://vamos.example.com/v1/invites/***/join",
+        ),
+        ("ws://127.0.0.1:8000/i/q3ZkP0?source=kakao 403", "ws://127.0.0.1:8000/i/*** 403"),
+        # 인코딩된 공백·#·따옴표는 원문의 공백·따옴표로 나눈 조각 안에서 디코딩한다.
+        (
+            "ws://127.0.0.1:8000/i/secret?next=a%20b&token=leak 403",
+            "ws://127.0.0.1:8000/i/*** 403",
+        ),
+        ('"GET /i/abc%23secret HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        ('"GET /i/abc%20secret HTTP/1.1" 410', '"GET /i/*** HTTP/1.1" 410'),
+        ('path="/i/q3ZkP0?from=kakao"', 'path="/i/***"'),
+        # 한 문자열에 든 초대 경로는 모두 가린다.
+        (
+            '"GET /x/i/tokA/v1/invites/tokB/join HTTP/1.1"',
+            '"GET /x/i/***/v1/invites/***/join HTTP/1.1"',
+        ),
+        ("from /i/tokA?x=1 to /i/tokB?y=2", "from /i/*** to /i/***"),
     ],
 )
 def test_mask_invite_tokens(path: str, logged: str) -> None:
     assert mask_invite_tokens(path) == logged
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(("/i/q3ZkP0?from=kakao",), id="tuple"),
+        pytest.param({"path": "/i/q3ZkP0?from=kakao"}, id="mapping"),
+    ],
+)
+def test_invite_token_filter_masks_log_arguments(args: Any) -> None:
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, "%s", None, None)
+    record.args = args
+
+    assert InviteTokenFilter().filter(record)
+
+    values = record.args.values() if isinstance(record.args, dict) else record.args
+    assert list(values or ()) == ["/i/***"]
+
+
+@pytest.mark.parametrize(
+    ("msg", "args", "message"),
+    [
+        pytest.param("GET /i/%s HTTP/1.1", ("q3ZkP0",), "GET /i/*** HTTP/1.1", id="token-arg"),
+        pytest.param(
+            "거부: ws://h/i/q3ZkP0?n=a%%20b at %s",
+            ("now",),
+            "거부: ws://h/i/*** at now",
+            id="escape",
+        ),
+        pytest.param("100% 완료 /i/q3ZkP0?n=a%20b", None, "100% 완료 /i/***", id="no-args"),
+    ],
+)
+def test_invite_token_filter_keeps_message_format(msg: str, args: Any, message: str) -> None:
+    """메시지 템플릿에 초대 경로가 있어도 `%` 지시자와 본문을 망가뜨리지 않고 가린다."""
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, msg, args, None)
+
+    assert InviteTokenFilter().filter(record)
+
+    assert record.getMessage() == message
+
+
+def test_invite_token_filter_leaves_broken_template_to_handler() -> None:
+    """인자와 맞지 않는 템플릿이어도 로그를 남긴 쪽에서 예외가 나지 않고, 템플릿의 토큰은 가린다."""
+    record = logging.LogRecord(
+        "uvicorn.error", logging.INFO, __file__, 1, "GET /i/q3ZkP0 %d", ("x",), None
+    )
+
+    assert InviteTokenFilter().filter(record)
+
+    assert record.msg == "GET /i/*** %d"
 
 
 @pytest.fixture
@@ -794,8 +914,10 @@ def test_access_log_filter_installed_once(app: FastAPI) -> None:
     try:
         create_app()
         logging.config.dictConfig(LOGGING_CONFIG)
-        access_filters = logging.getLogger(ACCESS_LOGGER).filters
-        assert [type(f) for f in access_filters].count(InviteTokenFilter) == 1
+        # 거부된 WebSocket 핸드셰이크 주소는 uvicorn.error에 남는다(D37).
+        for name in (ACCESS_LOGGER, "uvicorn.error"):
+            filters = logging.getLogger(name).filters
+            assert [type(f) for f in filters].count(InviteTokenFilter) == 1, name
     finally:
         for logger, (handlers, level, propagate) in zip(loggers, saved, strict=True):
             logger.handlers[:], logger.level, logger.propagate = handlers, level, propagate

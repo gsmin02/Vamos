@@ -405,3 +405,69 @@ def test_shares_without_link_can_repeat_in_trip(db_session: Session) -> None:
     add(db_session, new_share(trip, host, **no_link, shared_text="○○커피"))
 
     add(db_session, new_share(trip, host, **no_link, shared_text="○○커피"))
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        pytest.param("normalized_url_hash = NULL", id="link-without-hash"),
+        pytest.param("normalized_url = NULL", id="hash-without-link"),
+    ],
+)
+def test_link_and_its_hash_are_saved_together(db_session: Session, assignment: str) -> None:
+    """해시 없는 링크는 중복 방지 인덱스를 우회하므로 모델 밖 SQL로도 넣지 못한다."""
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+    add(db_session, new_share(trip, host))
+
+    with pytest.raises(IntegrityError):
+        db_session.execute(text(f"UPDATE shared_items SET {assignment}"))
+
+
+def test_device_token_hash_is_unique(db_session: Session) -> None:
+    token_hash = uuid.uuid4().hex
+    add(db_session, User(device_token_hash=token_hash))
+
+    assert_rejected(db_session, User(device_token_hash=token_hash))
+
+
+def test_invite_token_hash_is_unique(db_session: Session) -> None:
+    host = add_user(db_session)
+    trip = add_trip(db_session, host)
+
+    duplicate = Trip(
+        name="제주 여행",
+        region_name="제주",
+        host_user_id=host.id,
+        invite_token_hash=trip.invite_token_hash,
+        invite_expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+    )
+    assert_rejected(db_session, duplicate)
+
+
+@pytest.mark.parametrize(
+    ("start_date", "end_date", "accepted"),
+    [
+        (date(2026, 12, 24), date(2026, 12, 23), False),
+        (date(2026, 12, 24), date(2026, 12, 24), True),
+        (None, date(2026, 12, 23), True),
+        (date(2026, 12, 24), None, True),
+    ],
+)
+def test_trip_ends_on_or_after_its_start(
+    db_session: Session, start_date: date | None, end_date: date | None, accepted: bool
+) -> None:
+    host = add_user(db_session)
+    trip = Trip(
+        name="부산 여행",
+        region_name="부산",
+        start_date=start_date,
+        end_date=end_date,
+        host_user_id=host.id,
+        invite_token_hash=uuid.uuid4().hex,
+        invite_expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+    )
+    if accepted:
+        add(db_session, trip)
+    else:
+        assert_rejected(db_session, trip)

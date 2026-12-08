@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from vamos.core.auth import CurrentUserId
+from vamos.core.auth import CurrentUserId, route_path
 from vamos.repositories.models import User
 
 
@@ -151,3 +151,30 @@ def test_authenticated_request_with_unsupported_method_returns_405(
     assert response.json() == {
         "error": {"code": "INVALID_INPUT", "message": "입력값을 확인해 주세요.", "field": None}
     }
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ({"path": "/v1/trips"}, "/v1/trips"),
+        ({"path": "/v1/trips", "root_path": ""}, "/v1/trips"),
+        ({"path": "/api/v1/trips", "root_path": "/api"}, "/v1/trips"),
+        ({"path": "/api", "root_path": "/api"}, ""),
+        ({"path": "/apiv1/trips", "root_path": "/api"}, "/apiv1/trips"),
+        ({"path": "/v1/trips", "root_path": "/api"}, "/v1/trips"),
+    ],
+)
+def test_route_path_strips_root_path(scope: dict[str, str], expected: str) -> None:
+    """인증 경계는 앱 마운트 경로(root_path)를 뺀 라우팅 경로로 판단한다."""
+    assert route_path({"type": "http", **scope}) == expected
+
+
+# 프록시가 마운트 경로를 남겨 두면 ASGI 명세대로 `path`에 root_path가 함께 들어온다.
+@pytest.mark.parametrize("prefix", ["", "/api"])
+def test_authentication_applies_below_root_path(app: FastAPI, prefix: str) -> None:
+    with TestClient(app, root_path="/api") as client:
+        assert client.get(f"{prefix}/v1/trips").status_code == 401
+        registered = client.post(f"{prefix}/v1/devices")
+        assert registered.status_code == 201
+        headers = {"Authorization": f"Bearer {registered.json()['device_token']}"}
+        assert client.get(f"{prefix}/v1/trips", headers=headers).status_code == 200
