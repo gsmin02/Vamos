@@ -921,31 +921,9 @@ def test_place_search_failure_is_unavailable_and_keeps_share(
     assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
 
 
-KAKAO_DOCUMENT: dict[str, str | None] = {
-    "id": COFFEE.provider_place_id,
-    "place_name": "카카오 응답의 장소명",
-    "address_name": "카카오 응답의 주소",
-    "road_address_name": "카카오 응답의 도로명 주소",
-    "x": "129.1",
-    "y": "35.1",
-    "category_group_code": "FD6",
-    "place_url": COFFEE.place_url,
-}
-
-
-def _kakao_client(documents: Sequence[dict[str, str | None]]) -> httpx2.Client:
-    """키워드 검색에 documents를 돌려주는 Kakao Local 흉내. 실제 API는 부르지 않는다."""
-
-    def respond(request: httpx2.Request) -> httpx2.Response:
-        assert request.url.path == "/v2/local/search/keyword.json"
-        return httpx2.Response(200, json={"documents": list(documents)}, request=request)
-
-    return httpx2.Client(transport=httpx2.MockTransport(respond))
-
-
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("place_saved", [False, True], ids=["new_place", "existing_place"])
-def test_kakao_response_confirms_place(
+def test_kakao_response_is_not_saved_as_new_place(
     app: FastAPI,
     client: TestClient,
     auth_headers: dict[str, str],
@@ -955,83 +933,49 @@ def test_kakao_response_confirms_place(
     place_saved: bool,
     wrapped: bool,
 ) -> None:
-    """D48. Kakao Local 응답으로 새 Place를 저장하고 확정한다.
+    """D45. Q-04에서 이용 권한을 확인하기 전에는 Kakao 응답으로 새 Place를 저장하지 않는다.
 
-    같은 장소의 Place가 이미 있으면 Kakao 응답의 필드로 덮어쓰지 않고 그 행을 쓴다(D45).
+    새 Place가 필요하면 503 EXTERNAL_UNAVAILABLE이고 항목은 NEEDS_CONFIRMATION으로 남는다.
+    이미 저장된 Place를 고르면 Kakao 응답의 필드를 저장하지 않으므로 확정한다.
     """
     share_id = _resolved_share(client, trip_id, auth_headers)
     if place_saved:
         fields = COFFEE.model_dump(exclude={"provider", "category_hint"})
         db_session.add(Place(provider=Provider.KAKAO, **fields))
         db_session.commit()
+    before = _snapshot(db_session, share_id)
     db_session.rollback()  # 읽기 트랜잭션을 끝내 SQLite에서 앱이 쓸 수 있게 한다.
+    document = {
+        "id": COFFEE.provider_place_id,
+        "place_name": "카카오 응답의 장소명",
+        "address_name": "카카오 응답의 주소",
+        "road_address_name": "카카오 응답의 도로명 주소",
+        "x": "129.1",
+        "y": "35.1",
+        "category_group_code": "FD6",
+        "place_url": COFFEE.place_url,
+    }
 
-    with _kakao_client([KAKAO_DOCUMENT]) as kakao_client:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"documents": [document]}, request=request)
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as kakao_client:
         provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
         search = CachedPlaceSearch(provider, None) if wrapped else provider
         app.dependency_overrides[shares.get_place_search] = lambda: search
         response = _confirm(client, share_id, auth_headers)
 
+    if not place_saved:
+        assert _error(response) == (503, "EXTERNAL_UNAVAILABLE", None)
+        assert _snapshot(db_session, share_id) == before
+        assert (_candidates(db_session), _place_count(db_session)) == ([], 0)
+        return
     assert response.status_code == 201
-    db_session.expire_all()
     [place] = db_session.scalars(select(Place))
+    assert place.name == COFFEE.name
     [candidate] = _candidates(db_session)
-    if place_saved:
-        assert place.name == COFFEE.name
-        assert candidate.categories == ["CAFE"]
-    else:
-        assert _place_fields(place) == {
-            "provider": Provider.KAKAO,
-            "provider_place_id": COFFEE.provider_place_id,
-            "name": "카카오 응답의 장소명",
-            "address": "카카오 응답의 주소",
-            "road_address": "카카오 응답의 도로명 주소",
-            "lat": 35.1,
-            "lng": 129.1,
-            "category_group_code": "FD6",
-            "place_url": COFFEE.place_url,
-        }
-        assert candidate.categories == ["FOOD"]
+    assert candidate.categories == ["CAFE"]
     assert _stored(db_session, share_id).status == ShareStatus.CONFIRMED
-
-
-def test_kakao_place_search_completes_share_to_candidate(
-    app: FastAPI,
-    client: TestClient,
-    auth_headers: dict[str, str],
-    trip_id: str,
-    db_session: Session,
-) -> None:
-    """D48. PLACE_SEARCH_PROVIDER=kakao에서도 해석 → 확정 → 후보 저장이 끝까지 된다."""
-    share_id = _share(client, trip_id, auth_headers, COFFEE_QUERY)
-    with _kakao_client([KAKAO_DOCUMENT]) as kakao_client:
-        provider = KakaoLocalPlaceSearchProvider(SecretStr("test-key"), kakao_client)
-        app.dependency_overrides[shares.get_place_search] = lambda: provider
-        resolved = client.post(f"/v1/shares/{share_id}/resolve", headers=auth_headers)
-        assert resolved.status_code == 200
-        result = resolved.json()
-        assert result["status"] == "NEEDS_CONFIRMATION"
-        [suggestion] = result["suggestions"]
-        response = _confirm(
-            client,
-            share_id,
-            auth_headers,
-            provider_place_id=suggestion["provider_place_id"],
-            query=result["query"],
-        )
-
-    assert response.status_code == 201
-    [candidate] = _candidates(db_session)
-    assert response.json() == {
-        "candidate_id": str(candidate.id),
-        "merged": False,
-        "source_count": 1,
-    }
-    share = _stored(db_session, share_id)
-    assert (share.status, share.candidate_id) == (ShareStatus.CONFIRMED, candidate.id)
-    candidate_response = client.get(f"/v1/candidates/{candidate.id}", headers=auth_headers)
-    assert candidate_response.status_code == 200
-    assert candidate_response.json()["place"]["name"] == "카카오 응답의 장소명"
 
 
 def _share_in_status(

@@ -309,7 +309,7 @@ def test_link_cache_preserves_clue_priority_branch_and_per_share_region(
     assert fetcher.calls == [LINK]
 
 
-def test_kakao_queries_are_live_and_confirmed_place_is_saved(
+def test_kakao_queries_are_live_and_cannot_save_new_place(
     app: FastAPI,
     client: TestClient,
     auth_headers: dict[str, str],
@@ -337,16 +337,18 @@ def test_kakao_queries_are_live_and_confirmed_place_is_saved(
             client.post(f"{url}/search", headers=auth_headers, json={"query": QUERY}).status_code
             == 200
         )
+        before = _snapshot(db_session, share_id)
         confirmation = client.post(
             f"{url}/confirm",
             headers=auth_headers,
             json={**CONFIRM_BODY, "provider_place_id": "123"},
         )
 
-    # 해석·재검색·확정 모두 캐시 없이 Kakao Local을 부르고(D33), 고른 장소는 저장한다(D48).
     assert len(requests) == 3
-    assert confirmation.status_code == 201
-    assert db_session.scalar(select(func.count()).select_from(Place)) == 1
+    assert confirmation.status_code == 503
+    assert confirmation.json()["error"]["code"] == "EXTERNAL_UNAVAILABLE"
+    assert db_session.scalar(select(func.count()).select_from(Place)) == 0
+    assert _snapshot(db_session, share_id) == before
 
 
 def _call_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, str]]:

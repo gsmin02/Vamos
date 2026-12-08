@@ -608,10 +608,10 @@ AI 재해석(`mode=ai`)은 규칙 기반 단서 추출 대신 LLM으로 단서�
 
 서버는 `query`로 여행 지역 범위를 다시 검색해 `provider_place_id`를 찾는다(D14). 캐시는 제공자가 허용할 때 우선 조회하며 Kakao Local은 실시간으로 조회한다(D33).
 
-찾은 장소는 Place로 저장한다. 같은 `provider`와 `provider_place_id`의 Place가 있으면 그 행을 쓴다. 필드별 저장 조건은 설계서 13.2, [D45](decisions.md#d45-place-저장-조건과-장소-확정-처리), [D48](decisions.md#d48-kakao-local-결과로-장소-확정)을 따른다.
+찾은 장소는 Place로 저장한다. 같은 `provider`와 `provider_place_id`의 Place가 있으면 그 행을 쓴다. 필드별 저장 조건은 설계서 13.2와 [D45](decisions.md#d45-place-저장-조건과-장소-확정-처리)를 따른다.
 
 - 식별·연결 필드(`provider`, `provider_place_id`, `place_url`)는 카카오맵 연결 목적으로 영구 보관한다.
-- 표시·위치·분류 필드(`name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`)는 사용자가 확정에서 고른 장소의 검색 결과 값으로 저장한다. Kakao Local 응답도 같다(D48). 같은 장소의 Place가 이미 있으면 새 응답으로 덮어쓰지 않는다. 해석·재검색의 검색 결과 목록은 저장하지 않는다(D33).
+- 표시·위치·분류 필드(`name`, `address`, `road_address`, `lat`, `lng`, `category_group_code`)는 운영 환경에서 이용 권한을 확보한 범위(Q-04에서 카카오 계약·승인 확인) 또는 독립 데이터 출처에서 가져온 값만 영구 저장한다. 그 전까지 저장 경로는 fake 장소 검색 데이터로만 검증한다. 서버는 Kakao Local 응답으로 새 Place를 만들어야 하면 503 `EXTERNAL_UNAVAILABLE`을 반환하고 공유 항목을 바꾸지 않는다. 같은 장소의 Place가 이미 있으면 확정한다.
 
 - 이 여행방에 같은 장소의 후보가 없으면 후보를 만든다. 응답 201.
 - 이미 있으면 기존 후보에 이 공유 항목을 출처로 더한다. 응답 200이다. 이때 요청의 `categories`와 `reason`은 쓰지 않는다. 바꾸려면 `PATCH /v1/candidates/{candidate_id}`를 쓴다.
