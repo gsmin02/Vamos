@@ -9,5 +9,6 @@ export default function RootLayout() {
     getDeviceToken().catch(() => undefined);
   }, []);
 
-  return <Stack screenOptions={{ headerShown: false }} />;
+  // iOS 26의 Liquid Glass 헤더는 기본이 반투명이라 본문이 헤더 밑에서 시작한다. 불투명으로 두어 본문을 헤더 아래에 둔다.
+  return <Stack screenOptions={{ headerShown: false, headerTransparent: false }} />;
 }
