@@ -101,6 +101,11 @@ export async function joinTrip(inviteToken: string, body: JoinTripRequest): Prom
 
 // 공유 항목
 
+// 공유 저장을 기다리는 앱의 제한 시간(NFR-001, D48). 저장 목표 2초에 통신 여유 3초를 더한다.
+// 보관함은 한 번에 한 요청을 보내므로 응답 없는 요청이 뒤의 항목을 붙잡지 않게 한다.
+// 넘기면 NETWORK_ERROR이고 보관함이 같은 요청 ID로 다시 보낸다(D22).
+const CREATE_SHARE_TIMEOUT_MS = 5_000;
+
 /** 공유 항목 저장. 외부 호출 없이 저장만 한다 — POST /v1/trips/{trip_id}/shares */
 export async function createShare(
   tripId: string,
@@ -110,6 +115,7 @@ export async function createShare(
   return authorized<CreatedShare>('POST', path`/v1/trips/${tripId}/shares`, {
     json: body,
     validateBody,
+    timeoutMs: CREATE_SHARE_TIMEOUT_MS,
   });
 }
 
@@ -128,16 +134,27 @@ export async function discardShare(shareId: string): Promise<Share> {
   return authorized<Share>('POST', path`/v1/shares/${shareId}/discard`);
 }
 
+// 장소 해석을 기다리는 앱의 제한 시간(NFR-001, D48). 서버의 시간 예산(기본 5초, AI 8초)에 통신 여유 3초를 더한다.
+// 재검색은 서버 예산이 없고 장소 검색의 단계별 1초 제한과 1회 재시도를 따르므로(D43) 기본 해석과 같게 둔다.
+// 넘기면 NETWORK_ERROR이고, S6은 다시 시도와 직접 검색을 보여 준다.
+const RESOLVE_TIMEOUT_MS = 8_000;
+const AI_RESOLVE_TIMEOUT_MS = 11_000;
+const SEARCH_TIMEOUT_MS = 8_000;
+
 /** 기본 해석. mode가 'ai'면 AI 재해석이다 — POST /v1/shares/{share_id}/resolve */
 export async function resolveShare(shareId: string, mode?: ResolveMode): Promise<ResolveResult> {
   return authorized<ResolveResult>('POST', path`/v1/shares/${shareId}/resolve`, {
     query: { mode },
+    timeoutMs: mode === 'ai' ? AI_RESOLVE_TIMEOUT_MS : RESOLVE_TIMEOUT_MS,
   });
 }
 
 /** 검색어를 고쳐 다시 검색 — POST /v1/shares/{share_id}/search */
 export async function searchShare(shareId: string, body: SearchRequest): Promise<ResolveResult> {
-  return authorized<ResolveResult>('POST', path`/v1/shares/${shareId}/search`, { json: body });
+  return authorized<ResolveResult>('POST', path`/v1/shares/${shareId}/search`, {
+    json: body,
+    timeoutMs: SEARCH_TIMEOUT_MS,
+  });
 }
 
 /** 장소 확정. 같은 장소의 후보가 있으면 출처만 더하고 merged가 true다 — POST /v1/shares/{share_id}/confirm */

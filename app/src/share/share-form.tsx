@@ -21,7 +21,12 @@ import { shortLabel } from '@/resolve/text';
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
-import { isShareIntentPath, takeIncomingShare, type IncomingShare } from './incoming';
+import {
+  clearIncomingShare,
+  isShareIntentPath,
+  takeIncomingShare,
+  type IncomingShare,
+} from './incoming';
 import {
   addToOutbox,
   readOutbox,
@@ -51,6 +56,8 @@ type Draft = {
   fromShareMenu?: boolean;
   /** OS가 `text`로 넘긴 원문 그대로다. 탭과 관계없이 `text`로 보낸다. */
   fromSharedText?: boolean;
+  /** 받은 값을 보관한 항목(여행방 없음)의 요청 ID. 저장하면 이 항목을 교체한다(D48). */
+  received?: string;
   editing?: OutboxItem;
 };
 
@@ -86,9 +93,13 @@ function editDraft(item: OutboxItem): Draft {
   };
 }
 
-function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Draft {
+function incomingDraft(
+  { url, text }: IncomingShare,
+  tripId: string | null,
+  received: string | undefined,
+): Draft {
   if (url !== null) {
-    return { tripId, mode: 'link', input: url, sharedText: text, fromShareMenu: true };
+    return { tripId, mode: 'link', input: url, sharedText: text, fromShareMenu: true, received };
   }
   const input = text ?? '';
   const hasLink = hasHttpUrl(input);
@@ -99,6 +110,7 @@ function incomingDraft({ url, text }: IncomingShare, tripId: string | null): Dra
     fromShareMenu: true,
     fromSharedText: true,
     noLink: !hasLink,
+    received,
   };
 }
 
@@ -137,6 +149,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   });
   const [outbox, setOutbox] = useState(readOutbox);
   const [storageFailed, setStorageFailed] = useState(false);
+  // 받은 값을 보관함에 넣지 못했다. 동기화 결과와 따로 두어 다음 받기나 저장이 성공할 때까지 안내한다(D48).
+  const [receiveFailed, setReceiveFailed] = useState(false);
   const [savedByRequest, setSavedByRequest] = useState<Record<string, CreatedShare>>({});
   const [staleTrips, setStaleTrips] = useState<ReadonlySet<string>>(new Set());
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -208,7 +222,8 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         result.outcome === 'rejected' &&
         result.item.rejection === 'INVALID_URL'
       ) {
-        setDraft(editDraft(result.item));
+        // 공유 메뉴로 시작한 입력이면 고쳐 저장한 뒤에도 S6으로 이어 간다(NFR-003).
+        setDraft({ ...editDraft(result.item), fromShareMenu: pending.openPlace });
       }
     },
     [openPlace],
@@ -218,11 +233,16 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
     useCallback(() => {
       setOutbox(readOutbox());
       // 공유 메뉴로 받은 값은 새 입력이다. 작성 중이던 입력과 기다리던 응답 대신 받은 값을 채운다.
+      // 받은 값은 기기 보관함에 먼저 넣는다(D48). 넣지 못했으면 OS 저장소에 남고 보관함 오류를 안내한다.
       const receive = () => {
         const incoming = takeIncomingShare();
         if (!incoming) return;
         awaiting.current = null;
-        setDraft((current) => incomingDraft(incoming, current.tripId));
+        setOutbox(readOutbox());
+        setReceiveFailed(incoming.requestId === null);
+        setDraft((current) =>
+          incomingDraft(incoming, current.tripId, incoming.requestId ?? undefined),
+        );
       };
       receive();
       const linking = addEventListener('url', ({ url }) => {
@@ -312,10 +332,17 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       : draft.tripId;
   const value = input.trim();
   const canSave = tripId !== null && value.length > 0;
-  const pending = outbox.items.filter((item) => item.rejection === undefined);
+  const pending = outbox.items.filter(
+    (item) => item.rejection === undefined && item.trip_id !== null,
+  );
+  // 여행방을 고르지 않은 받은 공유. 입력에 채운 항목은 빼고 보여 주고, 입력을 지우면 다시 보여 준다.
+  const unassigned = outbox.items.filter(
+    (item) =>
+      item.trip_id === null && !(item.client_request_id === draft.received && input.length > 0),
+  );
   const rejected = outbox.items.filter((item) => item.rejection !== undefined);
   const storageMessage =
-    storageFailed || outbox.issue === 'io'
+    storageFailed || receiveFailed || outbox.issue === 'io'
       ? '보관함 파일을 읽거나 저장하지 못했어요. 다시 시도해 주세요.'
       : outbox.issue === 'damaged'
         ? '보관함 파일이 손상됐어요. 읽을 수 있는 요청은 보관함에 남겨 두었어요.'
@@ -332,15 +359,18 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       const item = addToOutbox(
         tripId,
         draft.fromSharedText ? { text: input } : shareRequest(mode, value, sharedText),
-        editing?.client_request_id,
+        editing?.client_request_id ?? draft.received,
       );
       savedDraft.current = draft;
       awaiting.current = {
         requestId: item.client_request_id,
         openPlace: draft.fromShareMenu === true,
       };
+      // 보관하지 못해 OS 저장소에 남긴 받은 값을 이제 보관했으니 지운다. 다음 실행에서 다시 받지 않는다(D48).
+      if (draft.fromShareMenu && draft.received === undefined) clearIncomingShare();
       setDraft({ tripId, mode, input: '' });
       setStorageFailed(false);
+      setReceiveFailed(false);
     } catch {
       setStorageFailed(true);
       setOutbox(readOutbox());
@@ -556,6 +586,33 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           <Button title="다시 보내기" onPress={() => sync.current?.flush()} />
         </View>
       ) : null}
+      {unassigned.map((item) => {
+        const label = item.url ?? item.text;
+        const name = shortLabel(label ?? '');
+        return (
+          <View key={item.client_request_id} style={styles.card}>
+            <Text style={styles.cardTitle}>여행방을 고르지 않은 공유</Text>
+            <Text style={styles.hint} numberOfLines={2}>
+              {label}
+            </Text>
+            <Button
+              title="이어서 쓰기"
+              accessibilityLabel={`${name} 이어서 쓰기`}
+              onPress={() => {
+                awaiting.current = null;
+                setDraft((current) => incomingDraft(item, current.tripId, item.client_request_id));
+              }}
+              disabled={input.length > 0 || editing !== undefined}
+            />
+            <Button
+              title="삭제"
+              color="#b3261e"
+              accessibilityLabel={`${name} 삭제`}
+              onPress={() => remove(item)}
+            />
+          </View>
+        );
+      })}
       {rejected
         .filter((item) => item.client_request_id !== editing?.client_request_id)
         .map((item) => {

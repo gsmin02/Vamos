@@ -177,6 +177,15 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
           {confirmed.merged ? '이미 후보에 있어요. 출처를 추가했어요' : '후보에 저장했어요'}
         </Text>
         <Text style={styles.text}>출처 {confirmed.source_count}개</Text>
+        <Button
+          title="후보 보기"
+          onPress={() =>
+            router.push({
+              pathname: '/candidates/[candidateId]',
+              params: { candidateId: confirmed.candidate_id },
+            })
+          }
+        />
         <Button title="완료" onPress={leave} />
       </View>
     );
