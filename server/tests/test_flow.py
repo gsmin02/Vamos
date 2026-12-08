@@ -86,12 +86,7 @@ def _result_rows(results: dict[str, Any], group: str) -> list[tuple[Any, ...]]:
 
 
 def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI) -> None:
-    link_fetcher = StubLinkFetcher(
-        {
-            INSTAGRAM: LinkMetadata(title="해운대 여행", description=f"📍{COFFEE_QUERY} 오션뷰"),
-            NAVER_BLOG: LinkFetchError(FetchFailure.TIMEOUT),
-        }
-    )
+    link_fetcher = StubLinkFetcher({NAVER_BLOG: LinkFetchError(FetchFailure.TIMEOUT)})
     app.dependency_overrides[shares.get_link_fetcher] = lambda: link_fetcher
     app.dependency_overrides[shares.get_place_search] = lambda: FakePlaceSearchProvider()
 
@@ -118,7 +113,8 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
     assert [t["member_count"] for t in haeun.get("/v1/trips").json()["trips"]] == [4]
 
     # 2. 공유를 저장한다. 같은 링크를 다시 공유하면 기존 항목을 돌려준다(D22).
-    insta = minjun.share(trip_id, url=INSTAGRAM)
+    # 인스타그램 링크는 메타데이터를 조회하지 않으므로 캡션을 함께 공유한다(D51).
+    insta = minjun.share(trip_id, url=INSTAGRAM, text=f"📍{COFFEE_QUERY} 오션뷰")
     assert (insta.status_code, insta.json()["status"], insta.json()["duplicate"]) == (
         201,
         "RECEIVED",
@@ -158,7 +154,7 @@ def test_must_flow_from_share_to_host_decision(client: TestClient, app: FastAPI)
         COFFEE_QUERY,
         [COFFEE],
     )
-    assert link_fetcher.calls == [INSTAGRAM, NAVER_BLOG]
+    assert link_fetcher.calls == [NAVER_BLOG]
     gukbap = haeun.post(f"/v1/shares/{gukbap_id}/resolve").json()
     assert (gukbap["status"], gukbap["query"], _place_ids(gukbap)) == (
         "NEEDS_CONFIRMATION",

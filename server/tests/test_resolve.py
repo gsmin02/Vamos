@@ -205,7 +205,7 @@ def test_resolve_reads_clues_from_link_metadata(
     link_fetcher: StubLinkFetcher,
 ) -> None:
     link_fetcher.metadata = LinkMetadata(title="여행 기록", description="📍바모스 전망대")
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
 
     body = _resolve(client, share_id, auth_headers).json()
 
@@ -216,6 +216,38 @@ def test_resolve_reads_clues_from_link_metadata(
     listed = client.get(f"/v1/trips/{trip_id}/shares", headers=auth_headers).json()["shares"]
     assert listed[0]["meta_title"] == "여행 기록"
     assert listed[0]["clues"] == [{"name": "바모스 전망대", "branch": None, "region": None}]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"text": "📍바모스커피 해운대점"},
+            ("NEEDS_CONFIRMATION", "바모스커피 해운대점", None),
+        ),
+        ({}, ("NEEDS_INPUT", None, "NO_CLUE")),
+    ],
+    ids=["caption", "link_only"],
+)
+def test_instagram_link_uses_only_shared_text(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    trip_id: str,
+    db_session: Session,
+    place_search: RecordingPlaceSearch,
+    link_fetcher: StubLinkFetcher,
+    fields: dict[str, str],
+    expected: tuple[str, str | None, str | None],
+) -> None:
+    """D51. 인스타그램 링크는 메타데이터를 조회하지 않고 공유 텍스트(캡션)에서만 단서를 찾는다."""
+    link_fetcher.metadata = LinkMetadata(title="여행 기록", description="📍바모스 전망대")
+    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM, **fields)
+
+    body = _resolve(client, share_id, auth_headers).json()
+
+    assert (body["status"], body["query"], body["fail_reason"]) == expected
+    assert link_fetcher.calls == []
+    assert _stored(db_session, share_id).meta_title is None
 
 
 def test_resolve_returns_at_most_five_suggestions(
@@ -652,7 +684,7 @@ def _fail_metadata(app: FastAPI, link_fetcher: StubLinkFetcher, failure: str) ->
 
 
 METADATA_FAILURES = [
-    ("timeout", INSTAGRAM),
+    ("timeout", NAVER_BLOG),
     ("internal", "http://127.0.0.1/admin"),
     ("internal", "http://169.254.169.254/latest/meta-data/"),
 ]
@@ -719,7 +751,7 @@ def test_resolve_without_metadata_and_text_clue_needs_input(
     assert response.json() == {
         "share_id": share_id,
         "status": "NEEDS_INPUT",
-        "source_type": "INSTAGRAM" if failure == "timeout" else "OTHER",
+        "source_type": "NAVER_BLOG" if failure == "timeout" else "OTHER",
         "query": None,
         "clues": [],
         "suggestions": [],
@@ -745,7 +777,7 @@ def test_resolve_with_metadata_but_without_clue_needs_input(
     link_fetcher: StubLinkFetcher,
 ) -> None:
     link_fetcher.metadata = LinkMetadata(title="Instagram", description="오늘의 기록")
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
 
     body = _resolve(client, share_id, auth_headers).json()
 
@@ -967,7 +999,7 @@ def test_resolve_does_not_search_after_metadata_used_budget(
 
     fetcher = SlowFetcher(LinkMetadata(title="📍바모스커피 해운대점"))
     app.dependency_overrides[shares.get_link_fetcher] = lambda: fetcher
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
 
     body = _resolve(client, share_id, auth_headers).json()
 
@@ -986,7 +1018,7 @@ def test_resolve_does_not_fetch_link_after_reading_share_used_budget(
     clock: FakeClock,
 ) -> None:
     """DB 읽기가 예산을 다 쓰면 링크를 조회하지 않고 EXTERNAL_TIMEOUT이다."""
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM, text="📍바모스커피 해운대점")
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG, text="📍바모스커피 해운대점")
     require_trip_member = permissions.require_trip_member
 
     def slow_membership_check(db: Session, trip: UUID, user: UUID) -> Any:
@@ -1240,7 +1272,7 @@ def test_search_received_share_before_resolve(
     place_search: RecordingPlaceSearch,
     link_fetcher: StubLinkFetcher,
 ) -> None:
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
 
     body = _search(client, share_id, auth_headers, {"query": "바모스 전망대"}).json()
 
@@ -1703,7 +1735,7 @@ def test_skipped_metadata_at_exact_deadline_is_external_timeout(
     place_search: RecordingPlaceSearch,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    share_id = _share(client, trip_id, auth_headers, url=INSTAGRAM)
+    share_id = _share(client, trip_id, auth_headers, url=NAVER_BLOG)
     read_share = resolve_service._read_share
 
     def read_until_deadline(

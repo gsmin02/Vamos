@@ -279,7 +279,8 @@ def _resolve(
     if url is not None and budget_expired():
         # 항목을 읽는 동안 예산을 다 썼으면 링크를 조회하지 않고 텍스트의 단서만 저장한다.
         no_clue_reason = FailReason.EXTERNAL_TIMEOUT
-    elif url is not None:
+    elif url is not None and share_input.source_type != SourceType.INSTAGRAM:
+        # 인스타그램은 메타데이터를 조회하지 않고 공유 텍스트에서만 단서를 찾는다(D51).
         try:
             metadata = _link_metadata(
                 url, share_input.normalized_url, place_id, link_fetcher, link_cache
