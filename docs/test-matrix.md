@@ -2,7 +2,7 @@
 
 설계서 18.2의 테스트 케이스 TC-01~TC-21과 그 케이스를 확인하는 실제 테스트의 대응표다(Q-02). 서버 테스트는 `server/tests/`, 앱 테스트는 `app/src/__tests__/` 아래 파일이다. 서버는 `파일::함수`, 앱은 `파일`과 `it` 설명으로 적는다. 매개변수로 여러 경우를 도는 테스트는 함수 이름만 적는다.
 
-TC-19는 Should인 X-01(AI로 다시 찾기)의 케이스다. 이 행은 X-01의 테스트를 적고, X-01이 Q-02보다 나중에 병합되므로 X-01이 채운다(plan.md 3.3). 지금은 LLM 연동이 없는 상태의 확인 테스트만 적는다.
+TC-19는 Should인 X-01(AI로 다시 찾기)의 케이스다. X-01은 확장 범위 제외([D52](decisions.md#d52-확장m5-범위-제외))로 이번 MVP에서 하지 않으므로, 이 행에는 LLM 연동이 없는 상태의 확인 테스트만 적는다.
 
 ## 대응표
 
@@ -26,7 +26,7 @@ TC-19는 Should인 X-01(AI로 다시 찾기)의 케이스다. 이 행은 X-01의
 | TC-16 | 예외 | 일행이 확정 시도 → 403 `HOST_ONLY` | `test_decisions.py::test_member_cannot_confirm_or_unconfirm`, `test_permissions.py::test_member_cannot_use_host_only_endpoint`, `test_flow.py::test_must_flow_from_share_to_host_decision` | `results-screen.test.tsx` "일행에게는 확정·확정 취소 버튼을 숨긴다" |
 | TC-17 | 예외 | 비멤버가 후보 목록 조회 → 403 `NOT_A_MEMBER` | `test_permissions.py::test_non_member_is_forbidden`, `test_candidates.py::test_list_error_precedence` | - |
 | TC-18 | 예외 | `http://127.0.0.1`, `http://169.254.169.254` 링크 → 조회 차단, NEEDS_INPUT | `test_link_fetcher.py::test_blocks_internal_ip_link_tc18`, `test_resolve.py::test_resolve_without_metadata_and_text_clue_needs_input` | - |
-| TC-19 | 예외 | LLM 응답이 스키마 불일치 → 규칙 기반 단서 유지 | X-01 예정(아래 참고). 현재: `test_resolve.py::test_ai_mode_without_llm_keeps_share` | - |
+| TC-19 | 예외 | LLM 응답이 스키마 불일치 → 규칙 기반 단서 유지 | 범위 제외(X-01, D52). LLM 없는 확인만: `test_resolve.py::test_ai_mode_without_llm_keeps_share` | - |
 | TC-20 | 예외 | 만료된 초대 링크 → 410 `INVITE_EXPIRED` | `test_invites.py::test_join_after_expiry`, `test_invites.py::test_join_with_reissued_token`, `test_invites.py::test_join_with_unknown_token`, `test_invites.py::test_invite_page_expired` | `join-screen.test.tsx` "만료된 초대(410)면 \"만료된 초대예요\"를 보여 주고 입력란을 닫는다(TC-20)" |
 | TC-21 | 경계값 | 4명 중 1명만 가고 싶어요, 3명 미투표 → 합의 가능, 미투표 3명 표시, 확정 시 확인 대화상자 | `test_decision_service.py::test_one_want_of_four_members_is_agreeable_with_three_not_voted` | `results-screen.test.tsx` "모든 후보에 참여 현황과 미투표 인원을 보여 준다(TC-21)", "미투표자가 있는 합의 가능 후보는 확인 대화상자에서 확인해야 확정한다(TC-21)" |
 
@@ -35,7 +35,7 @@ TC-19는 Should인 X-01(AI로 다시 찾기)의 케이스다. 이 행은 X-01의
 | 구분 | 테스트 | 확인하는 것 |
 |---|---|---|
 | 현재(규칙 기반, AI 미구현) | `test_resolve.py::test_ai_mode_without_llm_keeps_share` | LLM을 쓸 수 없을 때 `?mode=ai`가 422 `AI_NO_RESULT`이고, 규칙 기반 결과의 상태·단서·`fail_reason`이 그대로다(api.md 7.13, D25) |
-| X-01 예정 | X-01이 추가하고 이 행을 채운다 | fake LLM 어댑터가 스키마에 맞지 않는 응답을 주면 422 `AI_NO_RESULT`이고 규칙 기반 단서가 그대로다. 거부·8초 초과·결과 없음도 같은 경로다(README X-01) |
+| X-01(범위 제외, D52) | 없음. X-01을 다시 시작하면 추가하고 이 행을 채운다 | fake LLM 어댑터가 스키마에 맞지 않는 응답을 주면 422 `AI_NO_RESULT`이고 규칙 기반 단서가 그대로다. 거부·8초 초과·결과 없음도 같은 경로다(README X-01) |
 
 ## 통합·권한 테스트
 
