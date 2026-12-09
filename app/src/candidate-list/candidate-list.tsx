@@ -90,7 +90,7 @@ export function CandidateList({ tripId }: { tripId: string }) {
       data={current && 'candidates' in current ? current.candidates : []}
       keyExtractor={(candidate) => candidate.candidate_id}
       style={layoutStyles.screen}
-      contentContainerStyle={layoutStyles.content}
+      contentContainerStyle={[layoutStyles.content, styles.list]}
       ListHeaderComponent={
         <View style={styles.header}>
           {trip ? <TripHeader trip={trip} /> : null}
@@ -235,15 +235,21 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
       }}
       asChild
     >
-      <Touchable accessibilityRole="link" style={cardStyles.card}>
+      <Touchable accessibilityRole="link" style={styles.card}>
         <View style={styles.cardHeading}>
           <Text style={styles.name}>{place.name}</Text>
           {candidate.status === 'CONFIRMED' ? <Badge label="확정" /> : null}
         </View>
         {address ? <Text style={textStyles.secondary}>{address}</Text> : null}
-        <Text style={textStyles.caption}>
-          {candidate.categories.map((category) => CATEGORY_LABELS[category]).join(' · ')}
-        </Text>
+        {/* 범주와 내 의사는 한 줄에 둔다. 폭이 모자라면 내 의사가 다음 줄로 넘어간다. */}
+        <View style={styles.meta}>
+          <Text style={textStyles.caption}>
+            {candidate.categories.map((category) => CATEGORY_LABELS[category]).join(' · ')}
+          </Text>
+          <Text style={textStyles.caption}>
+            {`내 의사: ${myVote ? CHOICE_LABELS[myVote.choice] : '아직 표시하지 않았어요'}`}
+          </Text>
+        </View>
         <View style={styles.votes}>
           <VoteBar
             want={votes.want}
@@ -258,38 +264,49 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
               {`가고 싶어요 ${votes.want}`}
             </Text>
             {' · '}
-            <Text style={styles.voteNeutral}>{`상관없어요 ${votes.neutral}`}</Text>
+            <Text style={votes.neutral > 0 ? styles.voteNeutral : null}>
+              {`상관없어요 ${votes.neutral}`}
+            </Text>
             {' · '}
             <Text style={votes.hard > 0 ? styles.voteHard : null}>{`어려워요 ${votes.hard}`}</Text>
-            {` · 미투표 ${votes.not_voted}`}
+            {' · '}
+            <Text style={votes.not_voted > 0 ? styles.voteNotVoted : null}>
+              {`미투표 ${votes.not_voted}`}
+            </Text>
           </Text>
         </View>
-        <Text style={textStyles.caption}>
-          {`내 의사: ${myVote ? CHOICE_LABELS[myVote.choice] : '아직 표시하지 않았어요'}`}
-        </Text>
       </Touchable>
     </Link>
   );
 }
 
 const styles = StyleSheet.create({
+  // 첫 화면에서 세 후보의 의사 막대를 함께 볼 수 있게 목록과 카드의 간격을 줄인다.
+  list: { gap: spacing.md, paddingTop: spacing.md },
   header: { gap: spacing.md },
   loading: { paddingVertical: spacing.xxxl },
-  tripCard: { gap: spacing.md },
+  tripCard: { gap: spacing.sm },
   tripHeading: { gap: spacing.xs },
   nav: {
     flexDirection: 'row',
-    marginBottom: -spacing.sm,
+    marginBottom: -spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
   navLink: { flex: 1, minHeight: touchTarget, alignItems: 'center', justifyContent: 'center' },
-  navLabel: { ...typography.captionStrong, color: colors.primary },
-  navLabelAccent: { ...typography.captionStrong, color: colors.accentText },
+  // 다른 화면으로 가는 글자다. 다른 링크와 같이 본문 크기에 밑줄을 둔다.
+  navLabel: textStyles.link,
+  navLabelAccent: { ...textStyles.link, color: colors.accentText },
   errorBox: { gap: spacing.sm },
   chipScroll: { marginHorizontal: -spacing.xl },
   chips: { gap: spacing.sm, paddingHorizontal: spacing.xl },
-  sorts: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.xs },
+  // 누름 영역(44pt)은 그대로 두고, 글자보다 큰 만큼을 위아래 간격에 겹쳐 줄 높이를 줄인다.
+  sorts: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.xs,
+    marginVertical: -spacing.md,
+  },
   sort: { justifyContent: 'center', minHeight: touchTarget, paddingHorizontal: spacing.sm },
   sortLabel: { ...typography.caption, color: colors.textSecondary },
   sortLabelSelected: {
@@ -297,11 +314,20 @@ const styles = StyleSheet.create({
     color: colors.text,
     textDecorationLine: 'underline',
   },
+  card: { ...cardStyles.card, gap: spacing.xs },
   cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   name: { ...textStyles.heading, flex: 1 },
-  votes: { gap: spacing.sm, paddingTop: spacing.xs },
-  voteCounts: { ...typography.caption, color: voteColors.notVoted.text },
-  voteWant: { ...typography.captionStrong, color: voteColors.want.text },
-  voteNeutral: { color: voteColors.neutral.text },
-  voteHard: { ...typography.captionStrong, color: voteColors.hard.text },
+  meta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    columnGap: spacing.md,
+  },
+  votes: { gap: spacing.xs },
+  // 0명인 의사는 보조 글자색으로 두고, 0명이 아닌 의사만 그 의사의 색과 굵은 글자로 강조한다.
+  voteCounts: { ...typography.detail, color: colors.textSecondary },
+  voteWant: { ...typography.detailStrong, color: voteColors.want.text },
+  voteNeutral: { ...typography.detailStrong, color: voteColors.neutral.text },
+  voteHard: { ...typography.detailStrong, color: voteColors.hard.text },
+  voteNotVoted: { ...typography.detailStrong, color: voteColors.notVoted.text },
 });
