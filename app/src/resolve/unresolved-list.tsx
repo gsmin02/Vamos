@@ -1,6 +1,6 @@
 import { Link, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 
 import { discardShare, listShares } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -11,6 +11,7 @@ import { Card } from '@/ui/card';
 import { EmptyState } from '@/ui/empty-state';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 import { SOURCE_LABELS, UNRESOLVED_STATUS_LABELS } from './labels';
 import { useLatestRequest } from './latest-request';
@@ -123,7 +124,7 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
         const confirming = discardId === share.share_id;
         const locked = confirming && discarding;
         const row = (
-          <Pressable
+          <Touchable
             accessibilityRole="link"
             accessibilityHint="장소 확인 화면에서 다시 시도"
             disabled={locked}
@@ -141,7 +142,7 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
               {SOURCE_LABELS[share.source_type]}
               {status ? ` · ${UNRESOLVED_STATUS_LABELS[status]}` : ''}
             </Text>
-          </Pressable>
+          </Touchable>
         );
 
         return (

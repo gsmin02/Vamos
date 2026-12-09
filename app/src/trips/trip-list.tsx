@@ -1,6 +1,6 @@
 import { Link, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 
 import { listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -12,6 +12,7 @@ import { cardStyles } from '@/ui/card';
 import { EmptyState } from '@/ui/empty-state';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 type TripListState = { trips: TripSummary[] } | { error: string } | null;
 
@@ -48,14 +49,14 @@ export function TripList() {
         // 주요 행동은 새 여행방 하나만 채운 버튼으로 두고, 공유 추가는 테두리 버튼으로 둔다.
         <View style={layoutStyles.buttonRow}>
           <Link href="/trips/new" asChild>
-            <Pressable style={styles.createButton}>
+            <Touchable style={styles.createButton}>
               <Text style={buttonLabelStyles.primary}>새 여행방</Text>
-            </Pressable>
+            </Touchable>
           </Link>
           <Link href="/share" asChild>
-            <Pressable style={styles.shareButton}>
+            <Touchable style={styles.shareButton}>
               <Text style={buttonLabelStyles.secondary}>공유 추가</Text>
-            </Pressable>
+            </Touchable>
           </Link>
         </View>
       }
@@ -95,26 +96,26 @@ export function TripList() {
                 href={{ pathname: '/trips/[tripId]', params: { tripId: trip.trip_id } }}
                 asChild
               >
-                <Pressable style={styles.cardMain}>
+                <Touchable style={styles.cardMain}>
                   <Text style={textStyles.heading} accessibilityRole="header">
                     {trip.name}
                   </Text>
                   <Text style={textStyles.secondary}>{trip.region_name}</Text>
                   {dates ? <Text style={textStyles.caption}>{dates}</Text> : null}
-                </Pressable>
+                </Touchable>
               </Link>
               <Link
                 href={{ pathname: '/trips/[tripId]/unresolved', params: { tripId: trip.trip_id } }}
                 asChild
               >
-                <Pressable style={styles.badgeTarget}>
+                <Touchable style={styles.badgeTarget}>
                   {/* 확인할 항목이 있을 때만 주의 색으로 알린다. */}
                   <Text
                     style={trip.unresolved_count > 0 ? badgeStyles.accent : badgeStyles.neutral}
                   >
                     미확인 {trip.unresolved_count}
                   </Text>
-                </Pressable>
+                </Touchable>
               </Link>
             </View>
             {trip.my_role === 'HOST' ? (
@@ -123,9 +124,9 @@ export function TripList() {
                   href={{ pathname: '/trips/[tripId]/invite', params: { tripId: trip.trip_id } }}
                   asChild
                 >
-                  <Pressable style={layoutStyles.linkRow}>
+                  <Touchable style={layoutStyles.linkRow}>
                     <Text style={textStyles.link}>초대 공유</Text>
-                  </Pressable>
+                  </Touchable>
                 </Link>
               </View>
             ) : null}

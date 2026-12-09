@@ -1,14 +1,6 @@
 import { Link, useFocusEffect } from 'expo-router';
 import { useCallback, useState, type ReactNode } from 'react';
-import {
-  ActivityIndicator,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { getCandidate, getResults, getTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -31,6 +23,7 @@ import { EmptyState } from '@/ui/empty-state';
 import { Notice } from '@/ui/notice';
 import { SectionHeader } from '@/ui/section-header';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 import { VoteBar } from '@/ui/vote-bar';
 
 import {
@@ -131,9 +124,9 @@ export function TripResults({ tripId }: { tripId: string }) {
   return (
     <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
       <Link href={{ pathname: '/trips/[tripId]/decisions', params: { tripId } }} asChild>
-        <Pressable accessibilityRole="link" style={styles.topLink}>
+        <Touchable accessibilityRole="link" style={styles.topLink}>
           <Text style={textStyles.link}>확정 목록 보기</Text>
-        </Pressable>
+        </Touchable>
       </Link>
       {/* 다시 읽기가 실패하면 그 안내와 '다시 시도'만 보여 준다. */}
       {actionError && state.kind !== 'failed' ? (
@@ -244,13 +237,13 @@ function ResultCard({
           }}
           asChild
         >
-          <Pressable
+          <Touchable
             accessibilityRole="link"
             accessibilityHint="후보 상세 보기"
             style={styles.nameLink}
           >
             <Text style={styles.name}>{item.name}</Text>
-          </Pressable>
+          </Touchable>
         </Link>
         {item.status === 'CONFIRMED' ? <Badge label="확정됨" /> : null}
       </View>

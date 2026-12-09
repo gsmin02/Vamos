@@ -1,6 +1,6 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -12,6 +12,7 @@ import { Card, cardStyles } from '@/ui/card';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
 import { TextField } from '@/ui/text-field';
+import { Touchable } from '@/ui/touchable';
 
 import { ConfirmForm } from './confirm-form';
 import { CATEGORY_LABELS, FAIL_REASON_LABELS, SOURCE_LABELS, clueText } from './labels';
@@ -311,7 +312,7 @@ type SuggestionRowProps = {
 function SuggestionRow({ suggestion, checked, disabled, onPress }: SuggestionRowProps) {
   const address = suggestion.road_address ?? suggestion.address;
   return (
-    <Pressable
+    <Touchable
       accessibilityRole="radio"
       accessibilityLabel={suggestion.name}
       accessibilityState={{ checked, disabled }}
@@ -332,7 +333,7 @@ function SuggestionRow({ suggestion, checked, disabled, onPress }: SuggestionRow
           <Text style={checked ? textStyles.body : textStyles.secondary}>{address}</Text>
         ) : null}
       </View>
-    </Pressable>
+    </Touchable>
   );
 }
 

@@ -1,14 +1,6 @@
 import { Link, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { getTrip, listCandidates } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -21,6 +13,7 @@ import { Chip } from '@/ui/chip';
 import { EmptyState } from '@/ui/empty-state';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 import { VoteBar } from '@/ui/vote-bar';
 
 import { CATEGORIES, CATEGORY_LABELS, CHOICE_LABELS } from './labels';
@@ -137,7 +130,7 @@ export function CandidateList({ tripId }: { tripId: string }) {
             {SORTS.map(({ value, label }) => {
               const selected = query.sort === value;
               return (
-                <Pressable
+                <Touchable
                   key={value}
                   accessibilityRole="button"
                   accessibilityLabel={label}
@@ -150,7 +143,7 @@ export function CandidateList({ tripId }: { tripId: string }) {
                   <Text style={[styles.sortLabel, selected && styles.sortLabelSelected]}>
                     {label}
                   </Text>
-                </Pressable>
+                </Touchable>
               );
             })}
           </View>
@@ -195,34 +188,34 @@ function TripHeader({ trip }: { trip: Trip }) {
       </View>
       {/* 이 화면의 주요 행동은 공유 추가 하나다. 나머지 이동은 아래 줄에 같은 크기로 나눈다. */}
       <Link href={{ pathname: '/share', params }} asChild>
-        <Pressable style={buttonStyles.primary}>
+        <Touchable style={buttonStyles.primary}>
           <Text style={buttonLabelStyles.primary}>공유 추가</Text>
-        </Pressable>
+        </Touchable>
       </Link>
       <View style={styles.nav}>
         <Link href={{ pathname: '/trips/[tripId]/unresolved', params }} asChild>
-          <Pressable style={styles.navLink}>
+          <Touchable style={styles.navLink}>
             {/* 확인할 항목이 있을 때만 주의 색으로 알린다. */}
             <Text style={trip.unresolved_count > 0 ? styles.navLabelAccent : styles.navLabel}>
               미확인 {trip.unresolved_count}
             </Text>
-          </Pressable>
+          </Touchable>
         </Link>
         <Link href={{ pathname: '/trips/[tripId]/results', params }} asChild>
-          <Pressable style={styles.navLink}>
+          <Touchable style={styles.navLink}>
             <Text style={styles.navLabel}>결과 보기</Text>
-          </Pressable>
+          </Touchable>
         </Link>
         <Link href={{ pathname: '/trips/[tripId]/decisions', params }} asChild>
-          <Pressable style={styles.navLink}>
+          <Touchable style={styles.navLink}>
             <Text style={styles.navLabel}>확정 목록</Text>
-          </Pressable>
+          </Touchable>
         </Link>
         {trip.my_role === 'HOST' ? (
           <Link href={{ pathname: '/trips/[tripId]/invite', params }} asChild>
-            <Pressable style={styles.navLink}>
+            <Touchable style={styles.navLink}>
               <Text style={styles.navLabel}>초대 공유</Text>
-            </Pressable>
+            </Touchable>
           </Link>
         ) : null}
       </View>
@@ -242,7 +235,7 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
       }}
       asChild
     >
-      <Pressable accessibilityRole="link" style={cardStyles.card}>
+      <Touchable accessibilityRole="link" style={cardStyles.card}>
         <View style={styles.cardHeading}>
           <Text style={styles.name}>{place.name}</Text>
           {candidate.status === 'CONFIRMED' ? <Badge label="확정" /> : null}
@@ -274,7 +267,7 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
         <Text style={textStyles.caption}>
           {`내 의사: ${myVote ? CHOICE_LABELS[myVote.choice] : '아직 표시하지 않았어요'}`}
         </Text>
-      </Pressable>
+      </Touchable>
     </Link>
   );
 }

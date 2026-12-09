@@ -1,14 +1,6 @@
 import { Link, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import {
-  ActivityIndicator,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { getDecisions } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -22,6 +14,7 @@ import { EmptyState } from '@/ui/empty-state';
 import { Notice } from '@/ui/notice';
 import { SectionHeader } from '@/ui/section-header';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 import { needsReload, onDecisionSettled } from './decision-requests';
 import { SOURCE_NAMES, isSafeLink } from './labels';
@@ -76,9 +69,9 @@ export function TripDecisions({ tripId }: { tripId: string }) {
   return (
     <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
       <Link href={{ pathname: '/trips/[tripId]/results', params: { tripId } }} asChild>
-        <Pressable accessibilityRole="link" style={styles.topLink}>
+        <Touchable accessibilityRole="link" style={styles.topLink}>
           <Text style={textStyles.link}>결과 보기</Text>
-        </Pressable>
+        </Touchable>
       </Link>
       {linkError ? <Notice accessibilityRole="alert">{linkError}</Notice> : null}
       {state.kind === 'loading' ? (
@@ -126,36 +119,36 @@ function DecidedCard({
         }}
         asChild
       >
-        <Pressable
+        <Touchable
           accessibilityRole="link"
           accessibilityHint="후보 상세 보기"
           style={styles.nameLink}
         >
           <Text style={styles.name}>{candidate.name}</Text>
-        </Pressable>
+        </Touchable>
       </Link>
       {address ? <Text style={textStyles.secondary}>{address}</Text> : null}
       {/* 앱 밖으로 나가는 링크는 카드 아래쪽에 모은다. 링크마다 누름 영역은 44pt다. */}
       <View style={styles.links}>
         {isSafeLink(placeUrl) ? (
-          <Pressable
+          <Touchable
             accessibilityRole="link"
             onPress={() => onOpen(placeUrl)}
             style={layoutStyles.linkRow}
           >
             <Text style={textStyles.link}>카카오맵에서 보기</Text>
-          </Pressable>
+          </Touchable>
         ) : null}
         {candidate.sources.map(({ source_type, source_url }, index) =>
           isSafeLink(source_url) ? (
-            <Pressable
+            <Touchable
               key={index}
               accessibilityRole="link"
               onPress={() => onOpen(source_url)}
               style={layoutStyles.linkRow}
             >
               <Text style={textStyles.link}>{`${SOURCE_NAMES[source_type]} 원문 열기`}</Text>
-            </Pressable>
+            </Touchable>
           ) : null,
         )}
       </View>

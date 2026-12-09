@@ -1,6 +1,8 @@
-import { Pressable, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
 
 import { colors, radius, spacing, touchTarget, typography } from '@/theme/tokens';
+
+import { Touchable } from './touchable';
 
 /**
  * primary: 화면의 주요 행동 하나. secondary: 그다음 행동. ghost: 글자만 있는 가벼운 행동.
@@ -28,21 +30,16 @@ export function Button({
   style,
 }: ButtonProps) {
   return (
-    <Pressable
+    <Touchable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
-        buttonStyles[variant],
-        pressed && styles.pressed,
-        disabled && disabledStyles[variant],
-        style,
-      ]}
+      style={[buttonStyles[variant], disabled && disabledStyles[variant], style]}
     >
       <Text style={[buttonLabelStyles[variant], disabled && styles.labelDisabled]}>{title}</Text>
-    </Pressable>
+    </Touchable>
   );
 }
 
@@ -85,6 +82,5 @@ const disabledStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
-  pressed: { opacity: 0.7 },
   labelDisabled: { color: colors.textSecondary },
 });

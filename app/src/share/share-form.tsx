@@ -1,15 +1,7 @@
 import { addEventListener } from 'expo-linking';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  AppState,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { listShares, listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
@@ -25,6 +17,7 @@ import { Chip } from '@/ui/chip';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
 import { TextField } from '@/ui/text-field';
+import { Touchable } from '@/ui/touchable';
 
 import {
   clearIncomingShare,
@@ -462,7 +455,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         {MODES.map((item) => {
           const selected = item.mode === mode;
           return (
-            <Pressable
+            <Touchable
               key={item.mode}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
@@ -472,7 +465,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
               <Text style={[styles.tabLabel, selected && styles.tabLabelSelected]}>
                 {item.label}
               </Text>
-            </Pressable>
+            </Touchable>
           );
         })}
       </View>

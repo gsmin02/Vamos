@@ -1,12 +1,8 @@
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  type AccessibilityRole,
-  type AccessibilityState,
-} from 'react-native';
+import { StyleSheet, Text, type AccessibilityRole, type AccessibilityState } from 'react-native';
 
 import { colors, radius, spacing, touchTarget, typography } from '@/theme/tokens';
+
+import { Touchable } from './touchable';
 
 /** 선택했을 때의 면 색. primary는 기본 녹색, neutral은 회녹색, accent는 주의 신호의 주황이다. */
 type Tone = 'primary' | 'neutral' | 'accent';
@@ -35,7 +31,7 @@ export function Chip({
   accessibilityLabel,
 }: ChipProps) {
   return (
-    <Pressable
+    <Touchable
       accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
@@ -49,7 +45,7 @@ export function Chip({
       ]}
     >
       <Text style={[styles.label, selected && styles.labelSelected]}>{label}</Text>
-    </Pressable>
+    </Touchable>
   );
 }
 

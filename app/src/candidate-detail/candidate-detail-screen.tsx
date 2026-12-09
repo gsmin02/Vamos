@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, ScrollView, Text, View } from 'react-native';
 
 import { saveVote, updateCandidate } from '@/api/endpoints';
 import { SOURCE_LABELS } from '@/resolve/labels';
@@ -8,6 +8,7 @@ import { Button } from '@/ui/button';
 import { Card } from '@/ui/card';
 import { Notice } from '@/ui/notice';
 import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 import { CandidateEditor } from './candidate-editor';
 import { styles } from './styles';
@@ -88,14 +89,14 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
             const url = safeSourceUrl(source.source_url);
             // 누름 영역(44pt)은 줄 전체에 잡는다. 글자에 높이를 주면 링크 사이에 빈 줄이 생긴다.
             return url ? (
-              <Pressable
+              <Touchable
                 key={source.share_id}
                 accessibilityRole="link"
                 onPress={() => void openSource(url)}
                 style={layoutStyles.linkRow}
               >
                 <Text style={textStyles.link}>{title}</Text>
-              </Pressable>
+              </Touchable>
             ) : (
               <View key={source.share_id} style={layoutStyles.linkRow}>
                 <Text style={textStyles.body}>{title}</Text>
