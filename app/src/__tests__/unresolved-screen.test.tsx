@@ -8,6 +8,7 @@ import type { Share, TripSummary } from '@/api/types';
 import HomeScreen from '@/app/index';
 import PlaceConfirmScreen from '@/app/shares/[shareId]';
 import UnresolvedScreen from '@/app/trips/[tripId]/unresolved';
+import { pressIn } from '@/test-utils/press-in';
 
 jest.mock('@/api/endpoints', () => ({
   discardShare: jest.fn(),
@@ -105,6 +106,15 @@ it('목록 조회 오류 후 다시 시도할 수 있다', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent(/서버에 연결하지 못했어요/);
   await fireEvent.press(screen.getByRole('button', { name: '다시 시도' }));
   expect(await screen.findByText('해운대 카페')).toBeOnTheScreen();
+});
+
+it('항목 제목은 장소 확인으로 가는 링크임을 밑줄로 알리고, 누르는 동안 줄이 흐려진다', async () => {
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/unresolved' });
+
+  expect(await screen.findByText('해운대 카페')).toHaveStyle({ textDecorationLine: 'underline' });
+  const row = screen.getByRole('link', { name: /해운대 카페/ });
+  await pressIn(row);
+  expect(row).toHaveStyle({ opacity: 0.7 });
 });
 
 it('긴 공유 텍스트는 버리기 버튼의 접근성 이름에서 40자로 줄인다', async () => {

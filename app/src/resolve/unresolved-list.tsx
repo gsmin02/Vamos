@@ -130,7 +130,7 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
             disabled={locked}
             style={styles.row}
           >
-            <Text numberOfLines={2} style={textStyles.subheading}>
+            <Text numberOfLines={2} style={styles.title}>
               {title}
             </Text>
             {share.source_url && share.source_url !== title ? (
@@ -208,6 +208,8 @@ const styles = StyleSheet.create({
   // 카드의 주 영역 전체가 장소 확인으로 가는 링크다.
   top: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   row: { flex: 1, gap: spacing.xs, minHeight: touchTarget, justifyContent: 'center' },
+  // 제목에 밑줄을 두어 '버리기'만이 아니라 줄 전체를 누를 수 있음을 알린다(S9·S10의 후보 이름과 같다).
+  title: { ...textStyles.subheading, textDecorationLine: 'underline' },
   confirm: {
     gap: spacing.sm,
     paddingTop: spacing.md,
