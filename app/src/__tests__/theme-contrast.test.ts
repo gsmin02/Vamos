@@ -33,6 +33,16 @@ const TEXT_PAIRS: [name: string, foreground: string, background: string][] = [
   ['상관없어요 글자 / 카드', voteColors.neutral.text, colors.surface],
   ['어려워요 글자 / 카드', voteColors.hard.text, colors.surface],
   ['미투표 글자 / 카드', voteColors.notVoted.text, colors.surface],
+  ['입력란에서 선택한 글자 / 선택 바탕', colors.text, colors.selection],
+];
+
+// 고른 상태를 색 면으로 알리는 표시와 그 둘레 면의 조합이다.
+const SELECTED_PAIRS: [name: string, indicator: string, around: string][] = [
+  ['고른 탭 / 탭 바탕', colors.primary, colors.surfaceMuted],
+  ['고른 칩 / 카드', colors.primary, colors.surface],
+  ['고른 칩 / 화면 배경', colors.primary, colors.background],
+  ['고른 회녹색 칩 / 카드', colors.textSecondary, colors.surface],
+  ['고른 주의 칩 / 카드', colors.accentText, colors.surface],
 ];
 
 describe('디자인 토큰의 색 대비', () => {
@@ -45,10 +55,7 @@ describe('디자인 토큰의 색 대비', () => {
     expect(contrast(colors.borderStrong, colors.background)).toBeGreaterThanOrEqual(3);
   });
 
-  it('보조 글자색은 옅은 녹색 면에서 기준에 못 미쳐 비활성 요소에만 쓴다', () => {
-    // 이 값이 4.5를 넘게 바뀌면 tokens.ts의 사용 제한 주석과 화면의 우회(기본 글자색 사용)를 걷어 낼 수 있다.
-    // 이 조합을 쓰는 곳은 누를 수 없는 주요 버튼과 읽기 전용 입력란뿐이다(비활성 요소는 1.4.3 대상이 아니다).
-    expect(contrast(colors.textSecondary, colors.surfaceMuted)).toBeLessThan(4.5);
-    expect(contrast(colors.textSecondary, colors.surfaceSelected)).toBeLessThan(4.5);
+  it.each(SELECTED_PAIRS)('%s 조합은 비텍스트 기준(3:1)을 지킨다', (_, indicator, around) => {
+    expect(contrast(indicator, around)).toBeGreaterThanOrEqual(3);
   });
 });
