@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { colors, radius, spacing, touchTarget } from '@/theme/tokens';
+import { colors, radius, spacing } from '@/theme/tokens';
 
 import { textStyles } from './styles';
 
@@ -31,7 +31,8 @@ export function SectionHeader({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: touchTarget },
+  // 제목은 누르는 요소가 아니므로 높이를 글자에 맞춘다. 오른쪽에 버튼을 두면 줄이 버튼 높이로 늘어난다.
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   marker: { width: 4, height: 18, borderRadius: radius.sm },
   title: { ...textStyles.heading, flexShrink: 1 },
 });

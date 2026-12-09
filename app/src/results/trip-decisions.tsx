@@ -161,6 +161,6 @@ const styles = StyleSheet.create({
   section: { gap: spacing.sm },
   topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end' },
   card: { gap: spacing.xs },
-  name: { ...textStyles.heading, textDecorationLine: 'underline' },
+  name: { ...textStyles.subheading, textDecorationLine: 'underline' },
   links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg },
 });

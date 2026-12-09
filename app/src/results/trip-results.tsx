@@ -247,9 +247,15 @@ function ResultCard({
         </Link>
         {item.status === 'CONFIRMED' ? <Badge label="확정됨" /> : null}
       </View>
-      <Text style={textStyles.caption}>
-        {item.categories.map((category) => CATEGORY_LABELS[category]).join(' · ')}
-      </Text>
+      {/* 범주와 참여 현황은 한 줄에 둔다. 폭이 모자라면 참여 현황이 다음 줄로 넘어간다. */}
+      <View style={styles.meta}>
+        <Text style={textStyles.caption}>
+          {item.categories.map((category) => CATEGORY_LABELS[category]).join(' · ')}
+        </Text>
+        <Text style={textStyles.caption}>
+          {`의사 표시 ${item.voted}/${memberCount}명 · 미투표 ${item.not_voted}명`}
+        </Text>
+      </View>
       <View style={styles.votes}>
         <VoteBar
           want={item.want}
@@ -262,12 +268,11 @@ function ResultCard({
         <Text style={styles.voteCounts}>
           <Text style={item.want > 0 ? styles.voteWant : null}>{`가고 싶어요 ${item.want}`}</Text>
           {' · '}
-          <Text style={styles.voteNeutral}>{`상관없어요 ${item.neutral}`}</Text>
+          <Text style={item.neutral > 0 ? styles.voteNeutral : null}>
+            {`상관없어요 ${item.neutral}`}
+          </Text>
           {' · '}
           <Text style={item.hard > 0 ? styles.voteHard : null}>{`어려워요 ${item.hard}`}</Text>
-        </Text>
-        <Text style={textStyles.caption}>
-          {`의사 표시 ${item.voted}/${memberCount}명 · 미투표 ${item.not_voted}명`}
         </Text>
       </View>
       {item.hard > 0 ? <Text style={styles.hard}>{hardText(item)}</Text> : null}
@@ -360,17 +365,33 @@ function ConfirmDialog({
 const styles = StyleSheet.create({
   loading: { paddingVertical: spacing.xxxl },
   section: { gap: spacing.sm },
-  topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end' },
+  // 세 묶음이 한 화면에 들어오도록 줄 높이를 글자 높이로 줄인다. 누름 영역(44pt)은 그대로 두고,
+  // 글자보다 큰 만큼을 음수 여백으로 둘레의 빈 곳(화면·카드의 안쪽 여백, 줄 사이 간격)에 겹친다.
+  // 겹치는 곳에 다른 요소가 없으므로 누름 영역은 줄지 않는다.
+  topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end', marginVertical: -spacing.sm },
   // 제목이 남는 폭을 차지하지 않으므로 접기·펼치기 버튼을 오른쪽 끝으로 민다.
-  toggle: { marginLeft: 'auto', paddingHorizontal: spacing.sm },
+  toggle: { marginLeft: 'auto', marginVertical: -spacing.sm, paddingHorizontal: spacing.sm },
   cardHeading: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  nameLink: { flex: 1, minHeight: touchTarget, justifyContent: 'center' },
-  name: { ...textStyles.heading, textDecorationLine: 'underline' },
-  votes: { gap: spacing.sm },
-  voteCounts: { ...typography.caption, color: voteColors.notVoted.text },
-  voteWant: { ...typography.captionStrong, color: voteColors.want.text },
-  voteNeutral: { color: voteColors.neutral.text },
-  voteHard: { ...typography.captionStrong, color: voteColors.hard.text },
+  nameLink: {
+    flex: 1,
+    minHeight: touchTarget,
+    justifyContent: 'center',
+    marginTop: -spacing.md,
+    marginBottom: -spacing.sm,
+  },
+  name: { ...textStyles.subheading, textDecorationLine: 'underline' },
+  meta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    columnGap: spacing.md,
+  },
+  votes: { gap: spacing.xs },
+  // 0명인 의사는 보조 글자색으로 두고, 0명이 아닌 의사만 그 의사의 색과 굵은 글자로 강조한다.
+  voteCounts: { ...typography.detail, color: colors.textSecondary },
+  voteWant: { ...typography.detailStrong, color: voteColors.want.text },
+  voteNeutral: { ...typography.detailStrong, color: voteColors.neutral.text },
+  voteHard: { ...typography.detailStrong, color: voteColors.hard.text },
   hard: { ...typography.bodyStrong, color: colors.accentText },
   /** 어려워요 메모. 주의 면 위에 주의 글자색으로 둔다. */
   memo: {
