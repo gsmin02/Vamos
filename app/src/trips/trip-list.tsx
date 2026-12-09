@@ -1,18 +1,17 @@
 import { Link, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Button,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { listTrips } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { TripSummary } from '@/api/types';
+import { colors, spacing, touchTarget } from '@/theme/tokens';
+import { badgeStyles } from '@/ui/badge';
+import { Button, buttonLabelStyles, buttonStyles } from '@/ui/button';
+import { cardStyles } from '@/ui/card';
+import { EmptyState } from '@/ui/empty-state';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
 
 type TripListState = { trips: TripSummary[] } | { error: string } | null;
 
@@ -43,30 +42,36 @@ export function TripList() {
     <FlatList
       data={trips}
       keyExtractor={(trip) => trip.trip_id}
-      style={styles.screen}
-      contentContainerStyle={styles.content}
+      style={layoutStyles.screen}
+      contentContainerStyle={layoutStyles.content}
       ListHeaderComponent={
-        <View style={styles.actions}>
+        // 주요 행동은 새 여행방 하나만 채운 버튼으로 두고, 공유 추가는 테두리 버튼으로 둔다.
+        <View style={layoutStyles.buttonRow}>
           <Link href="/trips/new" asChild>
             <Pressable style={styles.createButton}>
-              <Text style={styles.createLabel}>새 여행방</Text>
+              <Text style={buttonLabelStyles.primary}>새 여행방</Text>
             </Pressable>
           </Link>
           <Link href="/share" asChild>
-            <Pressable style={styles.createButton}>
-              <Text style={styles.createLabel}>공유 추가</Text>
+            <Pressable style={styles.shareButton}>
+              <Text style={buttonLabelStyles.secondary}>공유 추가</Text>
             </Pressable>
           </Link>
         </View>
       }
       ListEmptyComponent={
         state === null ? (
-          <ActivityIndicator accessibilityLabel="여행방 불러오는 중" />
+          <ActivityIndicator
+            accessibilityLabel="여행방 불러오는 중"
+            color={colors.primary}
+            style={styles.loading}
+          />
         ) : 'error' in state ? (
-          <View>
-            <Text accessibilityRole="alert">{state.error}</Text>
+          <View style={styles.errorBox}>
+            <Notice accessibilityRole="alert">{state.error}</Notice>
             <Button
               title="다시 시도"
+              variant="secondary"
               onPress={() => {
                 setState(null);
                 setAttempt(attempt + 1);
@@ -74,13 +79,16 @@ export function TripList() {
             />
           </View>
         ) : (
-          <Text style={styles.empty}>아직 여행방이 없어요.</Text>
+          <EmptyState
+            title="아직 여행방이 없어요."
+            description="새 여행방을 만들고 일행을 초대해 보세요."
+          />
         )
       }
       renderItem={({ item: trip }) => {
         const dates = [trip.start_date, trip.end_date].filter(Boolean).join(' ~ ');
         return (
-          <View style={styles.card}>
+          <View style={cardStyles.card}>
             <View style={styles.cardHeading}>
               {/* 주 영역은 후보 목록(S7)을 연다. 미확인 배지와 초대 공유는 이 링크 밖의 형제 링크라 누름이 겹치지 않는다. */}
               <Link
@@ -88,29 +96,38 @@ export function TripList() {
                 asChild
               >
                 <Pressable style={styles.cardMain}>
-                  <Text style={styles.name} accessibilityRole="header">
+                  <Text style={textStyles.heading} accessibilityRole="header">
                     {trip.name}
                   </Text>
-                  <Text style={styles.details}>{trip.region_name}</Text>
-                  {dates ? <Text style={styles.details}>{dates}</Text> : null}
+                  <Text style={textStyles.secondary}>{trip.region_name}</Text>
+                  {dates ? <Text style={textStyles.caption}>{dates}</Text> : null}
                 </Pressable>
               </Link>
               <Link
                 href={{ pathname: '/trips/[tripId]/unresolved', params: { tripId: trip.trip_id } }}
-                style={styles.badge}
+                asChild
               >
-                미확인 {trip.unresolved_count}
+                <Pressable style={styles.badgeTarget}>
+                  {/* 확인할 항목이 있을 때만 주의 색으로 알린다. */}
+                  <Text
+                    style={trip.unresolved_count > 0 ? badgeStyles.accent : badgeStyles.neutral}
+                  >
+                    미확인 {trip.unresolved_count}
+                  </Text>
+                </Pressable>
               </Link>
             </View>
             {trip.my_role === 'HOST' ? (
-              <Link
-                href={{ pathname: '/trips/[tripId]/invite', params: { tripId: trip.trip_id } }}
-                asChild
-              >
-                <Pressable style={styles.inviteLink}>
-                  <Text style={styles.inviteLabel}>초대 공유</Text>
-                </Pressable>
-              </Link>
+              <View style={styles.cardFooter}>
+                <Link
+                  href={{ pathname: '/trips/[tripId]/invite', params: { tripId: trip.trip_id } }}
+                  asChild
+                >
+                  <Pressable style={layoutStyles.linkRow}>
+                    <Text style={textStyles.link}>초대 공유</Text>
+                  </Pressable>
+                </Link>
+              </View>
             ) : null}
           </View>
         );
@@ -120,38 +137,23 @@ export function TripList() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 12, padding: 20 },
-  actions: { gap: 8 },
-  createButton: {
-    alignItems: 'center',
-    backgroundColor: '#1456ad',
-    borderRadius: 12,
-    padding: 14,
+  createButton: { ...buttonStyles.primary, flex: 1 },
+  shareButton: { ...buttonStyles.secondary, flex: 1 },
+  loading: { paddingVertical: spacing.xxxl },
+  errorBox: { gap: spacing.md },
+  cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  cardMain: { flex: 1, gap: spacing.xs },
+  // 배지는 작게 보이지만 누름 영역은 44pt다. 카드 위쪽 줄에 맞추려고 세로 여백만큼 당긴다.
+  badgeTarget: {
+    minHeight: touchTarget,
+    minWidth: touchTarget,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    marginVertical: -spacing.sm,
   },
-  createLabel: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  card: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
+  cardFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: spacing.xs,
   },
-  cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  cardMain: { flex: 1, gap: 8 },
-  name: { fontSize: 18, fontWeight: '700', color: '#182a40' },
-  details: { fontSize: 14, color: '#475b72' },
-  inviteLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
-  inviteLabel: { color: '#1456ad', fontSize: 15, fontWeight: '600' },
-  badge: {
-    overflow: 'hidden',
-    borderRadius: 8,
-    backgroundColor: '#fff0cc',
-    color: '#70470a',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    fontWeight: '600',
-  },
-  empty: { color: '#475b72', textAlign: 'center', paddingVertical: 24 },
 });
