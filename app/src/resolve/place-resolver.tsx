@@ -1,20 +1,17 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Button,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { confirmShare, resolveShare, searchShare } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Category, ConfirmShareResult, PlaceSuggestion, ResolveResult } from '@/api/types';
+import { colors, spacing } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card, cardStyles } from '@/ui/card';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import { ConfirmForm } from './confirm-form';
 import { CATEGORY_LABELS, FAIL_REASON_LABELS, SOURCE_LABELS, clueText } from './labels';
@@ -161,10 +158,10 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   if (phase.kind === 'resolving') {
     return (
-      <View style={styles.progress}>
-        <ActivityIndicator accessibilityLabel="장소를 찾는 중" />
-        <Text style={styles.text}>장소를 찾고 있어요.</Text>
-        <Button title="나중에" onPress={leave} />
+      <View style={[layoutStyles.screen, styles.progress]}>
+        <ActivityIndicator accessibilityLabel="장소를 찾는 중" color={colors.primary} />
+        <Text style={textStyles.secondary}>장소를 찾고 있어요.</Text>
+        <Button title="나중에" variant="ghost" onPress={leave} />
       </View>
     );
   }
@@ -172,11 +169,17 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   if (phase.kind === 'confirmed') {
     const { confirmed } = phase;
     return (
-      <View style={styles.content}>
-        <Text style={styles.title} accessibilityRole="header" accessibilityLiveRegion="polite">
-          {confirmed.merged ? '이미 후보에 있어요. 출처를 추가했어요' : '후보에 저장했어요'}
-        </Text>
-        <Text style={styles.text}>출처 {confirmed.source_count}개</Text>
+      <View style={[layoutStyles.screen, layoutStyles.content]}>
+        <View style={styles.heading}>
+          <Text
+            style={textStyles.title}
+            accessibilityRole="header"
+            accessibilityLiveRegion="polite"
+          >
+            {confirmed.merged ? '이미 후보에 있어요. 출처를 추가했어요' : '후보에 저장했어요'}
+          </Text>
+          <Text style={textStyles.secondary}>출처 {confirmed.source_count}개</Text>
+        </View>
         <Button
           title="후보 보기"
           onPress={() =>
@@ -186,38 +189,41 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
             })
           }
         />
-        <Button title="완료" onPress={leave} />
+        <Button title="완료" variant="secondary" onPress={leave} />
       </View>
     );
   }
 
   const searchForm = (
-    <View style={styles.card}>
-      <Text style={styles.label}>검색어 고치기</Text>
-      <TextInput
+    <Card>
+      <Text style={textStyles.label}>검색어 고치기</Text>
+      <TextField
         accessibilityLabel="검색어"
         value={queryText}
         onChangeText={setQueryText}
         onSubmitEditing={search}
         editable={!busy}
+        invalid={queryError !== null}
         returnKeyType="search"
-        style={styles.input}
       />
       {queryError ? (
-        <Text style={styles.error} accessibilityRole="alert">
+        <Text style={textStyles.fieldError} accessibilityRole="alert">
           {queryError}
         </Text>
       ) : null}
-      <Button title={searching ? '검색하는 중' : '다시 검색'} disabled={busy} onPress={search} />
-    </View>
+      <Button
+        title={searching ? '검색하는 중' : '다시 검색'}
+        variant="secondary"
+        disabled={busy}
+        onPress={search}
+      />
+    </Card>
   );
 
   if (phase.kind === 'failed' && phase.final) {
     return (
-      <View style={styles.content}>
-        <Text style={styles.error} accessibilityRole="alert">
-          {phase.message}
-        </Text>
+      <View style={[layoutStyles.screen, layoutStyles.content]}>
+        <Notice accessibilityRole="alert">{phase.message}</Notice>
         <Button title="돌아가기" onPress={leave} />
       </View>
     );
@@ -225,14 +231,12 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
 
   if (phase.kind === 'failed') {
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-        <Text style={styles.error} accessibilityRole="alert">
-          {phase.message}
-        </Text>
-        <Text style={styles.text}>{SEARCH_GUIDANCE}</Text>
+      <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
+        <Notice accessibilityRole="alert">{phase.message}</Notice>
+        <Text style={textStyles.secondary}>{SEARCH_GUIDANCE}</Text>
         <Button title="다시 시도" disabled={busy} onPress={() => setPhase({ kind: 'resolving' })} />
         {searchForm}
-        <Button title="나중에" onPress={leave} />
+        <Button title="나중에" variant="ghost" onPress={leave} />
       </ScrollView>
     );
   }
@@ -241,27 +245,29 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
   const selected = result.suggestions.find((place) => place.provider_place_id === selectedId);
   const foundQuery = result.query;
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      {result.status === 'NEEDS_CONFIRMATION' ? (
-        <Text style={styles.title} accessibilityRole="header">
-          {SOURCE_LABELS[result.source_type]}에서 찾았어요
-        </Text>
-      ) : (
-        <View>
-          <Text style={styles.title} accessibilityRole="header">
-            장소를 찾지 못했어요
+    <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
+      <View style={styles.heading}>
+        {result.status === 'NEEDS_CONFIRMATION' ? (
+          <Text style={textStyles.title} accessibilityRole="header">
+            {SOURCE_LABELS[result.source_type]}에서 찾았어요
           </Text>
-          {result.fail_reason ? (
-            <Text style={styles.text}>{FAIL_REASON_LABELS[result.fail_reason]}</Text>
-          ) : null}
-          <Text style={styles.text}>{SEARCH_GUIDANCE}</Text>
-        </View>
-      )}
-      <Text style={styles.text}>
-        {result.clues.length > 0
-          ? `단서: ${result.clues.map(clueText).join(', ')}`
-          : '찾은 단서가 없어요.'}
-      </Text>
+        ) : (
+          <View style={styles.heading}>
+            <Text style={textStyles.title} accessibilityRole="header">
+              장소를 찾지 못했어요
+            </Text>
+            {result.fail_reason ? (
+              <Text style={textStyles.secondary}>{FAIL_REASON_LABELS[result.fail_reason]}</Text>
+            ) : null}
+            <Text style={textStyles.secondary}>{SEARCH_GUIDANCE}</Text>
+          </View>
+        )}
+        <Text style={textStyles.secondary}>
+          {result.clues.length > 0
+            ? `단서: ${result.clues.map(clueText).join(', ')}`
+            : '찾은 단서가 없어요.'}
+        </Text>
+      </View>
       {result.suggestions.length > 0 ? (
         <View accessibilityRole="radiogroup" style={styles.list}>
           {result.suggestions.slice(0, 5).map((suggestion) => (
@@ -290,7 +296,7 @@ export function PlaceResolver({ shareId }: { shareId: string }) {
       ) : null}
 
       {searchForm}
-      <Button title="나중에" disabled={saving} onPress={leave} />
+      <Button title="나중에" variant="ghost" disabled={saving} onPress={leave} />
     </ScrollView>
   );
 }
@@ -311,42 +317,53 @@ function SuggestionRow({ suggestion, checked, disabled, onPress }: SuggestionRow
       accessibilityState={{ checked, disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.card, checked && styles.cardChecked]}
+      style={[cardStyles.card, styles.suggestion, checked && cardStyles.selected]}
     >
-      <Text style={styles.name}>{suggestion.name}</Text>
-      <Text style={styles.text}>
-        {suggestion.category_hint.map((category) => CATEGORY_LABELS[category]).join(', ')}
-      </Text>
-      {address ? <Text style={styles.text}>{address}</Text> : null}
+      {/* 고른 장소는 테두리·면 색과 함께 앞의 동그라미로도 알린다. 색만으로 구분하지 않는다. */}
+      <View style={[styles.radio, checked && styles.radioChecked]}>
+        {checked ? <View style={styles.radioDot} /> : null}
+      </View>
+      <View style={styles.suggestionText}>
+        <Text style={textStyles.subheading}>{suggestion.name}</Text>
+        <Text style={checked ? textStyles.body : textStyles.secondary}>
+          {suggestion.category_hint.map((category) => CATEGORY_LABELS[category]).join(', ')}
+        </Text>
+        {address ? (
+          <Text style={checked ? textStyles.body : textStyles.secondary}>{address}</Text>
+        ) : null}
+      </View>
     </Pressable>
   );
 }
 
+const RADIO_SIZE = 22;
+
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 12, padding: 20 },
-  progress: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20 },
-  title: { fontSize: 18, fontWeight: '700', color: '#182a40' },
-  text: { fontSize: 15, color: '#475b72' },
-  label: { fontSize: 15, fontWeight: '600', color: '#182a40' },
-  error: { fontSize: 15, color: '#b3261e' },
-  card: {
-    gap: 4,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
+  progress: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    padding: spacing.xl,
   },
-  cardChecked: { borderColor: '#1456ad', borderWidth: 2 },
-  list: { gap: 12 },
-  name: { fontSize: 16, fontWeight: '700', color: '#182a40' },
-  input: {
-    borderWidth: 1,
-    borderColor: '#b8c6d6',
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 16,
-    color: '#182a40',
+  heading: { gap: spacing.xs },
+  list: { gap: spacing.md },
+  suggestion: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  suggestionText: { flex: 1, gap: spacing.xs },
+  radio: {
+    width: RADIO_SIZE,
+    height: RADIO_SIZE,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: colors.borderStrong,
+    borderRadius: RADIO_SIZE / 2,
+    backgroundColor: colors.surface,
+  },
+  radioChecked: { borderColor: colors.primary },
+  radioDot: {
+    width: RADIO_SIZE / 2,
+    height: RADIO_SIZE / 2,
+    borderRadius: RADIO_SIZE / 4,
+    backgroundColor: colors.primary,
   },
 });
