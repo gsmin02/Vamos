@@ -7,7 +7,7 @@ import { errorGuidance } from '@/api/error-guidance';
 import type { DecidedCandidate, DecisionGroup } from '@/api/types';
 import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
-import { colors, spacing, touchTarget } from '@/theme/tokens';
+import { colors, spacing } from '@/theme/tokens';
 import { Button } from '@/ui/button';
 import { Card } from '@/ui/card';
 import { EmptyState } from '@/ui/empty-state';
@@ -122,7 +122,7 @@ function DecidedCard({
         <Touchable
           accessibilityRole="link"
           accessibilityHint="후보 상세 보기"
-          style={styles.nameLink}
+          style={layoutStyles.linkRowFull}
         >
           <Text style={styles.name}>{candidate.name}</Text>
         </Touchable>
@@ -159,9 +159,8 @@ function DecidedCard({
 const styles = StyleSheet.create({
   loading: { paddingVertical: spacing.xxxl },
   section: { gap: spacing.sm },
-  topLink: { minHeight: touchTarget, justifyContent: 'center', alignSelf: 'flex-end' },
+  topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end' },
   card: { gap: spacing.xs },
-  nameLink: { minHeight: touchTarget, justifyContent: 'center', alignSelf: 'flex-start' },
   name: { ...textStyles.heading, textDecorationLine: 'underline' },
   links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg },
 });

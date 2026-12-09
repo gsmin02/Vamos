@@ -87,18 +87,18 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
           {detail.sources.map((source) => {
             const title = source.meta_title || SOURCE_LABELS[source.source_type];
             const url = safeSourceUrl(source.source_url);
-            // 누름 영역(44pt)은 줄 전체에 잡는다. 글자에 높이를 주면 링크 사이에 빈 줄이 생긴다.
+            // 누름 영역은 줄 전체에 잡는다. 제목이 한두 글자여도 너비가 44pt보다 줄지 않는다.
             return url ? (
               <Touchable
                 key={source.share_id}
                 accessibilityRole="link"
                 onPress={() => void openSource(url)}
-                style={layoutStyles.linkRow}
+                style={layoutStyles.linkRowFull}
               >
                 <Text style={textStyles.link}>{title}</Text>
               </Touchable>
             ) : (
-              <View key={source.share_id} style={layoutStyles.linkRow}>
+              <View key={source.share_id} style={layoutStyles.linkRowFull}>
                 <Text style={textStyles.body}>{title}</Text>
               </View>
             );

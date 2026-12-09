@@ -360,7 +360,7 @@ function ConfirmDialog({
 const styles = StyleSheet.create({
   loading: { paddingVertical: spacing.xxxl },
   section: { gap: spacing.sm },
-  topLink: { minHeight: touchTarget, justifyContent: 'center', alignSelf: 'flex-end' },
+  topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end' },
   // 제목이 남는 폭을 차지하지 않으므로 접기·펼치기 버튼을 오른쪽 끝으로 민다.
   toggle: { marginLeft: 'auto', paddingHorizontal: spacing.sm },
   cardHeading: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

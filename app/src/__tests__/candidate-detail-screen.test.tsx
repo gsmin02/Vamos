@@ -6,6 +6,8 @@ import type { CandidateDetail, CandidateSource } from '@/api/types';
 import CandidateDetailScreen from '@/app/candidates/[candidateId]';
 import { getDeviceToken } from '@/auth/device-token';
 import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
+import { pressIn } from '@/test-utils/press-in';
+import { hasTouchArea } from '@/test-utils/touch-area';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 
@@ -827,4 +829,18 @@ it('도로명 주소와 지번 주소가 모두 없으면 주소 줄을 그리�
 
   expect(await screen.findByText(candidate.place.name)).toBeOnTheScreen();
   expect(emptyTexts(screen.toJSON())).toBe(0);
+});
+
+it('출처 제목이 한 글자여도 줄 전체를 누를 수 있고, 누르는 동안 흐려진다', async () => {
+  fakeFetch(BASE_URL, {
+    [GET]: [jsonResponse(200, { ...candidate, sources: [{ ...source, meta_title: 'A' }] })],
+  });
+  await openCandidate();
+
+  const link = await screen.findByRole('link', { name: 'A' });
+  expect(hasTouchArea(link)).toBe(true);
+  expect(link).toHaveStyle({ alignSelf: 'stretch' });
+
+  await pressIn(link);
+  expect(link).toHaveStyle({ opacity: 0.7 });
 });
