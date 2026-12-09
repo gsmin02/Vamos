@@ -1,7 +1,7 @@
 import { Stack, useCanGoBack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Button } from 'react-native';
 
 import { CandidateList } from '@/candidate-list/candidate-list';
+import { TopAction } from '@/ui/top-action';
 
 export default function CandidateListScreen() {
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
@@ -12,7 +12,7 @@ export default function CandidateListScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: true, title: '후보 목록' }} />
-      {canGoBack ? null : <Button title="여행방 목록으로" onPress={() => router.replace('/')} />}
+      {canGoBack ? null : <TopAction title="여행방 목록으로" onPress={() => router.replace('/')} />}
       <CandidateList key={tripId} tripId={tripId} />
     </>
   );
