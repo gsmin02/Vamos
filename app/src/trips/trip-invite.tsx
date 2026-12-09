@@ -222,7 +222,7 @@ export function TripInvite({ tripId }: { tripId: string }) {
           ) : null}
         </>
       ) : (
-        <Text style={textStyles.secondary}>방장에게 초대 링크를 요청해 주세요.</Text>
+        <Notice tone="info">방장에게 초대 링크를 요청해 주세요.</Notice>
       )}
     </ScrollView>
   );

@@ -17,6 +17,7 @@ import { ApiError } from '@/api/errors';
 import type { Invite, Trip } from '@/api/types';
 import InviteScreen from '@/app/trips/[tripId]/invite';
 import { items } from '@/test-utils/fake-secure-store';
+import { colors, typography } from '@/theme/tokens';
 import { saveRecentInvite } from '@/trips/recent-invite';
 
 jest.mock('@/api/endpoints', () => ({ getTrip: jest.fn(), reissueInvite: jest.fn() }));
@@ -288,7 +289,11 @@ describe('초대 공유', () => {
     jest.mocked(getTrip).mockResolvedValue({ ...trip, my_role: 'MEMBER' });
     await openInvite();
 
-    expect(await screen.findByText('방장에게 초대 링크를 요청해 주세요.')).toBeOnTheScreen();
+    // 일행에게 보이는 유일한 안내이므로 안내 상자의 글자로 그린다.
+    expect(await screen.findByText('방장에게 초대 링크를 요청해 주세요.')).toHaveStyle({
+      ...typography.body,
+      color: colors.text,
+    });
     expect(screen.queryByText(SHOWN_INVITE)).toBeNull();
     expect(screen.queryByRole('button', { name: '초대 링크 재발급' })).toBeNull();
     expect(reissueInvite).not.toHaveBeenCalled();

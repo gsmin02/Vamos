@@ -22,9 +22,7 @@ export function ExpiredInvite() {
   const router = useRouter();
   return (
     <View style={[layoutStyles.screen, styles.content]}>
-      <Text accessibilityRole="alert" style={textStyles.title}>
-        {INVITE_EXPIRED_GUIDANCE}
-      </Text>
+      <Notice accessibilityRole="alert">{INVITE_EXPIRED_GUIDANCE}</Notice>
       <Button
         onPress={() => {
           // 다른 화면 위에 딥링크로 열렸으면 쌓인 화면을 정리해 처음 화면이 겹치지 않게 한다.
