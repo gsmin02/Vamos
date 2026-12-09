@@ -1,8 +1,13 @@
-import { Button, Pressable, Text, TextInput, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import type { CandidatePatch, Category } from '@/api/types';
 import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { checkReason, REASON_MAX } from '@/resolve/text';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { Chip } from '@/ui/chip';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import { styles } from './styles';
 import { useDraft } from './use-draft';
@@ -50,52 +55,57 @@ export function CandidateEditor({ categories, reason, disabled, saving, onSave }
   }
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.heading}>범주(1~3개)</Text>
-      <View style={styles.options}>
-        {CATEGORIES.map((category) => {
-          const checked = selected.includes(category);
-          return (
-            <Pressable
-              key={category}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked, disabled }}
-              disabled={disabled}
-              onPress={() => toggle(category)}
-              style={[styles.option, checked && styles.selected]}
-            >
-              <Text style={checked ? styles.selectedLabel : styles.text}>
-                {CATEGORY_LABELS[category]}
-              </Text>
-            </Pressable>
-          );
-        })}
+    <Card style={styles.card}>
+      <View style={styles.group}>
+        <Text style={textStyles.label}>범주(1~3개)</Text>
+        <View style={layoutStyles.chips}>
+          {CATEGORIES.map((category) => {
+            const checked = selected.includes(category);
+            return (
+              <Chip
+                key={category}
+                label={CATEGORY_LABELS[category]}
+                selected={checked}
+                disabled={disabled}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked, disabled }}
+                onPress={() => toggle(category)}
+              />
+            );
+          })}
+        </View>
+        {selected.length > 0 && (
+          <Text style={textStyles.caption}>대표 범주: {CATEGORY_LABELS[selected[0]]}</Text>
+        )}
+        {!validCategories && <Text style={textStyles.fieldError}>범주는 1~3개를 골라 주세요.</Text>}
       </View>
-      {selected.length > 0 && (
-        <Text style={styles.text}>대표 범주: {CATEGORY_LABELS[selected[0]]}</Text>
-      )}
-      {!validCategories && <Text style={styles.error}>범주는 1~3개를 골라 주세요.</Text>}
 
-      <Text style={styles.heading}>추천 이유(선택)</Text>
-      <TextInput
-        accessibilityLabel="추천 이유"
-        style={styles.input}
-        value={reasonText}
-        onChangeText={setReasonText}
-        editable={!disabled}
-        multiline
-      />
-      <Text style={styles.counter}>
-        {checkedReason.length}/{REASON_MAX}
-      </Text>
-      {'error' in checkedReason && <Text style={styles.error}>{checkedReason.error}</Text>}
+      <View style={styles.group}>
+        <Text style={textStyles.label}>추천 이유(선택)</Text>
+        <TextField
+          accessibilityLabel="추천 이유"
+          value={reasonText}
+          onChangeText={setReasonText}
+          editable={!disabled}
+          invalid={'error' in checkedReason}
+          multiline
+        />
+        <Text style={styles.counter}>
+          {checkedReason.length}/{REASON_MAX}
+        </Text>
+        {'error' in checkedReason && (
+          <Text style={textStyles.fieldError}>{checkedReason.error}</Text>
+        )}
+      </View>
+      {/* 이 화면의 주요 행동은 의사 표시 저장이다. 후보 정보 저장은 보조 버튼으로 둔다. */}
       <Button
         title={saving ? '후보 정보 저장 중' : '후보 정보 저장'}
+        variant="secondary"
         disabled={!canSave}
         onPress={() => {
           if (canSave) onSave(patch);
         }}
       />
-    </View>
+    </Card>
   );
 }

@@ -1,16 +1,13 @@
 import { useState } from 'react';
-import {
-  ActivityIndicator,
-  Button,
-  Linking,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { saveVote, updateCandidate } from '@/api/endpoints';
 import { SOURCE_LABELS } from '@/resolve/labels';
+import { colors } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
 
 import { CandidateEditor } from './candidate-editor';
 import { styles } from './styles';
@@ -36,14 +33,18 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
   const [linkError, setLinkError] = useState<string | null>(null);
 
   if (state.kind === 'loading') {
-    return <ActivityIndicator accessibilityLabel="후보 정보 불러오는 중" style={styles.loading} />;
+    return (
+      <ActivityIndicator
+        accessibilityLabel="후보 정보 불러오는 중"
+        color={colors.primary}
+        style={layoutStyles.loading}
+      />
+    );
   }
   if (state.kind === 'failed') {
     return (
-      <View style={styles.content}>
-        <Text accessibilityRole="alert" style={styles.error}>
-          {state.message}
-        </Text>
+      <View style={[layoutStyles.screen, layoutStyles.content]}>
+        <Notice accessibilityRole="alert">{state.message}</Notice>
         <Button title="다시 시도" onPress={() => void load()} />
       </View>
     );
@@ -63,39 +64,47 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <View style={styles.card}>
-        <Text accessibilityRole="header" style={styles.title}>
-          {detail.place.name}
-        </Text>
-        {address ? <Text style={styles.text}>{address}</Text> : null}
-        <Text accessibilityRole="header" style={styles.heading}>
-          출처
-        </Text>
-        {detail.sources.length === 0 && <Text style={styles.text}>등록된 출처가 없어요.</Text>}
-        {detail.sources.map((source) => {
-          const title = source.meta_title || SOURCE_LABELS[source.source_type];
-          const url = safeSourceUrl(source.source_url);
-          return url ? (
-            <Pressable
-              key={source.share_id}
-              accessibilityRole="link"
-              onPress={() => void openSource(url)}
-            >
-              <Text style={styles.link}>{title}</Text>
-            </Pressable>
-          ) : (
-            <Text key={source.share_id} style={styles.text}>
-              {title}
-            </Text>
-          );
-        })}
-        {linkError && (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {linkError}
+    <ScrollView
+      style={layoutStyles.screen}
+      contentContainerStyle={layoutStyles.content}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Card style={styles.card}>
+        <View style={styles.group}>
+          <Text accessibilityRole="header" style={textStyles.title}>
+            {detail.place.name}
           </Text>
-        )}
-      </View>
+          {address ? <Text style={textStyles.secondary}>{address}</Text> : null}
+        </View>
+        <View>
+          <Text accessibilityRole="header" style={textStyles.label}>
+            출처
+          </Text>
+          {detail.sources.length === 0 && (
+            <Text style={textStyles.secondary}>등록된 출처가 없어요.</Text>
+          )}
+          {detail.sources.map((source) => {
+            const title = source.meta_title || SOURCE_LABELS[source.source_type];
+            const url = safeSourceUrl(source.source_url);
+            // 누름 영역(44pt)은 줄 전체에 잡는다. 글자에 높이를 주면 링크 사이에 빈 줄이 생긴다.
+            return url ? (
+              <Pressable
+                key={source.share_id}
+                accessibilityRole="link"
+                onPress={() => void openSource(url)}
+                style={layoutStyles.linkRow}
+              >
+                <Text style={textStyles.link}>{title}</Text>
+              </Pressable>
+            ) : (
+              <View key={source.share_id} style={layoutStyles.linkRow}>
+                <Text style={textStyles.body}>{title}</Text>
+              </View>
+            );
+          })}
+          {linkError && <Notice accessibilityRole="alert">{linkError}</Notice>}
+        </View>
+      </Card>
       <CandidateEditor
         key={keys.candidate}
         categories={detail.categories}
@@ -117,11 +126,7 @@ export function CandidateDetailScreen({ candidateId }: { candidateId: string }) 
         hard_reasons={detail.hard_reasons}
         hard_memos={detail.hard_memos}
       />
-      {errorMessage && (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {errorMessage}
-        </Text>
-      )}
+      {errorMessage && <Notice accessibilityRole="alert">{errorMessage}</Notice>}
     </ScrollView>
   );
 }
