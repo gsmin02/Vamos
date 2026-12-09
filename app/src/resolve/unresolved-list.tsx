@@ -146,16 +146,32 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
 
         return (
           <Card>
-            {locked ? (
-              row
-            ) : (
-              <Link
-                href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
-                asChild
-              >
-                {row}
-              </Link>
-            )}
+            {/* 버리기는 내용 오른쪽에 두어 카드가 한 줄 높이로 끝나게 한다. */}
+            <View style={styles.top}>
+              {locked ? (
+                row
+              ) : (
+                <Link
+                  href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
+                  asChild
+                >
+                  {row}
+                </Link>
+              )}
+              {confirming ? null : (
+                <Button
+                  title="버리기"
+                  variant="ghost"
+                  accessibilityLabel={`${shortLabel(title)} 버리기`}
+                  disabled={discarding}
+                  onPress={() => {
+                    setDiscardError(null);
+                    setDiscardId(share.share_id);
+                  }}
+                  style={styles.discard}
+                />
+              )}
+            </View>
             {confirming ? (
               <View style={styles.confirm}>
                 <Text style={textStyles.label}>이 공유 항목을 버릴까요?</Text>
@@ -177,19 +193,7 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
                   />
                 </View>
               </View>
-            ) : (
-              <Button
-                title="버리기"
-                variant="ghost"
-                accessibilityLabel={`${shortLabel(title)} 버리기`}
-                disabled={discarding}
-                onPress={() => {
-                  setDiscardError(null);
-                  setDiscardId(share.share_id);
-                }}
-                style={styles.discard}
-              />
-            )}
+            ) : null}
           </Card>
         );
       }}
@@ -201,12 +205,13 @@ const styles = StyleSheet.create({
   loading: { paddingVertical: spacing.xxxl },
   failed: { gap: spacing.md },
   // 카드의 주 영역 전체가 장소 확인으로 가는 링크다.
-  row: { gap: spacing.xs, minHeight: touchTarget, justifyContent: 'center' },
+  top: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  row: { flex: 1, gap: spacing.xs, minHeight: touchTarget, justifyContent: 'center' },
   confirm: {
     gap: spacing.sm,
     paddingTop: spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
-  discard: { alignSelf: 'flex-end', paddingHorizontal: spacing.sm },
+  discard: { paddingHorizontal: spacing.sm },
 });

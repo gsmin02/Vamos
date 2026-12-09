@@ -259,12 +259,15 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
             notVoted={votes.not_voted}
           />
           {/* 한 문장으로 읽히도록 글자 하나에 두고, 의사 종류만 막대와 같은 색으로 나눈다. */}
+          {/* 0명인 의사는 강조하지 않는다. 어려워요가 없는데 주의 색이 보이면 잘못된 신호가 된다. */}
           <Text style={styles.voteCounts}>
-            <Text style={styles.voteWant}>{`가고 싶어요 ${votes.want}`}</Text>
+            <Text style={votes.want > 0 ? styles.voteWant : null}>
+              {`가고 싶어요 ${votes.want}`}
+            </Text>
             {' · '}
             <Text style={styles.voteNeutral}>{`상관없어요 ${votes.neutral}`}</Text>
             {' · '}
-            <Text style={styles.voteHard}>{`어려워요 ${votes.hard}`}</Text>
+            <Text style={votes.hard > 0 ? styles.voteHard : null}>{`어려워요 ${votes.hard}`}</Text>
             {` · 미투표 ${votes.not_voted}`}
           </Text>
         </View>

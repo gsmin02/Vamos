@@ -151,9 +151,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginVertical: -spacing.sm,
   },
+  // 링크의 누름 영역(44pt)이 카드 아래 여백과 겹쳐 보이도록 아래쪽을 당긴다.
   cardFooter: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     paddingTop: spacing.xs,
+    marginBottom: -spacing.sm,
   },
 });
