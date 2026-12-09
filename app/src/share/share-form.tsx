@@ -413,6 +413,14 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   }
 
   const current = MODES.find((item) => item.mode === mode) ?? MODES[0];
+  // 주요 버튼이 카드마다 붙지 않도록 가장 최근에 저장한 항목의 '장소 확인하기'만 강조한다.
+  const latestSavedId = Object.entries(savedByRequest)
+    .filter(
+      ([, saved]) =>
+        saved.status !== 'DISCARDED' &&
+        !(saved.status === 'CONFIRMED' && saved.candidate_id !== null),
+    )
+    .pop()?.[0];
 
   return (
     <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
@@ -559,6 +567,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
                 </Text>
                 <Button
                   title="장소 확인하기"
+                  variant={requestId === latestSavedId ? 'primary' : 'secondary'}
                   disabled={staleTrips.has(saved.trip_id)}
                   onPress={() => openPlace(saved)}
                 />
@@ -655,7 +664,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
 const styles = StyleSheet.create({
   intro: { gap: spacing.xs, paddingHorizontal: spacing.xl, paddingTop: spacing.xl },
   group: { gap: spacing.sm },
-  /** 링크·장소명 전환 탭. 바탕 위에 고른 탭만 흰 면으로 올린다. */
+  /** 링크·장소명 전환 탭. 고른 탭은 고른 칩과 같이 기본 색 면에 흰 글자로 둔다(탭 바탕과 10.39:1). */
   tabs: {
     flexDirection: 'row',
     padding: spacing.xs,
@@ -669,8 +678,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: radius.sm,
   },
-  tabSelected: { backgroundColor: colors.surface },
+  tabSelected: { backgroundColor: colors.primary },
   // 보조 글자색은 옅은 녹색 면에서 4.5:1에 못 미쳐 고르지 않은 탭도 기본 글자색을 쓴다.
   tabLabel: { ...typography.body, color: colors.text },
-  tabLabelSelected: typography.bodyStrong,
+  tabLabelSelected: { ...typography.bodyStrong, color: colors.onPrimary },
 });
