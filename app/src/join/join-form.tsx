@@ -1,12 +1,17 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { Button, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { joinTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Trip } from '@/api/types';
+import { spacing } from '@/theme/tokens';
 import { trimTripText } from '@/trips/create-trip-validation';
+import { Button } from '@/ui/button';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import { hasNicknameLength, NICKNAME_RULE, validateNickname } from './nickname';
 
@@ -16,10 +21,8 @@ const INVITE_EXPIRED_GUIDANCE = errorGuidance(new ApiError('INVITE_EXPIRED', '',
 export function ExpiredInvite() {
   const router = useRouter();
   return (
-    <View style={styles.screen}>
-      <Text accessibilityRole="alert" style={styles.title}>
-        {INVITE_EXPIRED_GUIDANCE}
-      </Text>
+    <View style={[layoutStyles.screen, styles.content]}>
+      <Notice accessibilityRole="alert">{INVITE_EXPIRED_GUIDANCE}</Notice>
       <Button
         onPress={() => {
           // 다른 화면 위에 딥링크로 열렸으면 쌓인 화면을 정리해 처음 화면이 겹치지 않게 한다.
@@ -110,15 +113,20 @@ export function JoinForm({
   if (expired) return <ExpiredInvite />;
 
   return (
-    <View style={styles.screen}>
-      <Text style={styles.title}>여행방에 참여해요</Text>
-      <Text style={styles.description}>일행에게 보일 닉네임만 입력하면 바로 참여할 수 있어요.</Text>
+    <View style={[layoutStyles.screen, styles.content]}>
+      <View style={styles.intro}>
+        <Text style={textStyles.display}>여행방에 참여해요</Text>
+        <Text style={textStyles.secondary}>
+          일행에게 보일 닉네임만 입력하면 바로 참여할 수 있어요.
+        </Text>
+      </View>
       <View style={styles.field}>
-        <Text style={styles.label}>닉네임</Text>
-        <TextInput
+        <Text style={textStyles.label}>닉네임</Text>
+        <TextField
           accessibilityLabel="닉네임"
           autoFocus
           editable={!submitting}
+          invalid={!!nicknameError}
           onChangeText={(text) => {
             setNickname(text);
             setNicknameError(null);
@@ -126,53 +134,18 @@ export function JoinForm({
           onSubmitEditing={submit}
           placeholder="2~12자"
           returnKeyType="done"
-          style={[styles.input, nicknameError ? styles.inputInvalid : null]}
           value={nickname}
         />
-        {nicknameError ? <Text style={styles.error}>{nicknameError}</Text> : null}
+        {nicknameError ? <Text style={textStyles.fieldError}>{nicknameError}</Text> : null}
       </View>
-      {error ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {error}
-        </Text>
-      ) : null}
+      {error ? <Notice accessibilityRole="alert">{error}</Notice> : null}
       <Button disabled={submitting} onPress={submit} title="참여하기" />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    gap: 16,
-    padding: 24,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '700',
-  },
-  description: {
-    fontSize: 15,
-  },
-  field: {
-    gap: 6,
-  },
-  label: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  input: {
-    borderColor: '#C7C7CC',
-    borderRadius: 8,
-    borderWidth: 1,
-    fontSize: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  inputInvalid: {
-    borderColor: '#D70015',
-  },
-  error: {
-    color: '#D70015',
-  },
+  content: { gap: spacing.xl, padding: spacing.xxl },
+  intro: { gap: spacing.sm },
+  field: { gap: spacing.sm },
 });

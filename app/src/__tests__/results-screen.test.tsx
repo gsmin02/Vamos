@@ -21,6 +21,8 @@ import type {
 } from '@/api/types';
 import DecisionsScreen from '@/app/trips/[tripId]/decisions';
 import ResultsScreen from '@/app/trips/[tripId]/results';
+import { hasTouchArea } from '@/test-utils/touch-area';
+import { colors, typography, voteColors } from '@/theme/tokens';
 
 jest.mock('@/api/endpoints', () => ({
   confirmCandidate: jest.fn(),
@@ -156,6 +158,40 @@ it('모든 후보에 참여 현황과 미투표 인원을 보여 준다(TC-21)',
   expect(screen.getAllByText('의사 표시 1/4명 · 미투표 3명')).toHaveLength(2);
   expect(screen.getByText('의사 표시 4/4명 · 미투표 0명')).toBeOnTheScreen();
   expect(screen.getByText('가고 싶어요 1 · 상관없어요 0 · 어려워요 0')).toBeOnTheScreen();
+});
+
+it('0명이 아닌 의사 수만 그 의사의 색과 굵은 글자로 강조한다', async () => {
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+  await fireEvent.press(await screen.findByRole('button', { name: '관심 낮음 펼치기' }));
+  const strong = typography.detailStrong;
+
+  // 문장 전체는 보조 글자색이고, 0명이 아닌 의사만 스타일을 덮어쓴다.
+  expect(screen.getByText('가고 싶어요 1 · 상관없어요 0 · 어려워요 0')).toHaveStyle({
+    ...typography.detail,
+    color: colors.textSecondary,
+  });
+  expect(screen.getByText('가고 싶어요 1')).toHaveStyle({ ...strong, color: voteColors.want.text });
+  expect(screen.getByText('상관없어요 1')).toHaveStyle({
+    ...strong,
+    color: voteColors.neutral.text,
+  });
+  expect(screen.getByText('어려워요 2')).toHaveStyle({ ...strong, color: voteColors.hard.text });
+  const zeros = [
+    screen.getByText('가고 싶어요 0'),
+    ...screen.getAllByText('상관없어요 0'),
+    ...screen.getAllByText('어려워요 0'),
+  ];
+  for (const zero of zeros) expect(zero.props.style).toBeNull();
+});
+
+it('후보 이름이 한 글자여도 화면의 모든 링크는 누름 영역이 44pt 이상이다', async () => {
+  jest.mocked(getResults).mockResolvedValue({ ...results, agreeable: [{ ...cafe, name: 'A' }] });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/results' });
+
+  await screen.findByRole('link', { name: 'A' });
+  const links = screen.getAllByRole('link');
+  expect(links).toHaveLength(3);
+  for (const link of links) expect(hasTouchArea(link)).toBe(true);
 });
 
 it('조율 필요 후보에 어려워요 인원·사유와 작성자 없는 메모를 보여 준다(D16)', async () => {

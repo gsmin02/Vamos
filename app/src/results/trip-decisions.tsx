@@ -1,21 +1,20 @@
 import { Link, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import {
-  ActivityIndicator,
-  Button,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { getDecisions } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { DecidedCandidate, DecisionGroup } from '@/api/types';
 import { CATEGORIES, CATEGORY_LABELS } from '@/resolve/labels';
 import { useLatestRequest } from '@/resolve/latest-request';
+import { colors, spacing } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { EmptyState } from '@/ui/empty-state';
+import { Notice } from '@/ui/notice';
+import { SectionHeader } from '@/ui/section-header';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 import { needsReload, onDecisionSettled } from './decision-requests';
 import { SOURCE_NAMES, isSafeLink } from './labels';
@@ -68,34 +67,30 @@ export function TripDecisions({ tripId }: { tripId: string }) {
   }
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
       <Link href={{ pathname: '/trips/[tripId]/results', params: { tripId } }} asChild>
-        <Pressable accessibilityRole="link">
-          <Text style={styles.link}>결과 보기</Text>
-        </Pressable>
+        <Touchable accessibilityRole="link" style={styles.topLink}>
+          <Text style={textStyles.link}>결과 보기</Text>
+        </Touchable>
       </Link>
-      {linkError ? (
-        <Text style={styles.error} accessibilityRole="alert">
-          {linkError}
-        </Text>
-      ) : null}
+      {linkError ? <Notice accessibilityRole="alert">{linkError}</Notice> : null}
       {state.kind === 'loading' ? (
-        <ActivityIndicator accessibilityLabel="확정 목록 불러오는 중" />
+        <ActivityIndicator
+          accessibilityLabel="확정 목록 불러오는 중"
+          color={colors.primary}
+          style={styles.loading}
+        />
       ) : state.kind === 'failed' ? (
         <View style={styles.section}>
-          <Text style={styles.error} accessibilityRole="alert">
-            {state.message}
-          </Text>
-          <Button title="다시 시도" onPress={load} />
+          <Notice accessibilityRole="alert">{state.message}</Notice>
+          <Button title="다시 시도" variant="secondary" onPress={load} />
         </View>
       ) : state.groups.length === 0 ? (
-        <Text style={styles.details}>아직 확정한 장소가 없어요.</Text>
+        <EmptyState title="아직 확정한 장소가 없어요." />
       ) : (
         state.groups.map(({ category, candidates }) => (
           <View key={category} style={styles.section}>
-            <Text style={styles.heading} accessibilityRole="header">
-              {CATEGORY_LABELS[category]}
-            </Text>
+            <SectionHeader title={CATEGORY_LABELS[category]} />
             {candidates.map((candidate) => (
               <DecidedCard key={candidate.candidate_id} candidate={candidate} onOpen={open} />
             ))}
@@ -116,7 +111,7 @@ function DecidedCard({
   const address = candidate.road_address ?? candidate.address;
   const placeUrl = candidate.place_url;
   return (
-    <View style={styles.card}>
+    <Card style={styles.card}>
       <Link
         href={{
           pathname: '/candidates/[candidateId]',
@@ -124,42 +119,48 @@ function DecidedCard({
         }}
         asChild
       >
-        <Pressable accessibilityRole="link" accessibilityHint="후보 상세 보기">
-          <Text style={styles.title}>{candidate.name}</Text>
-        </Pressable>
+        <Touchable
+          accessibilityRole="link"
+          accessibilityHint="후보 상세 보기"
+          style={layoutStyles.linkRowFull}
+        >
+          <Text style={styles.name}>{candidate.name}</Text>
+        </Touchable>
       </Link>
-      {address ? <Text style={styles.details}>{address}</Text> : null}
-      {isSafeLink(placeUrl) ? (
-        <Pressable accessibilityRole="link" onPress={() => onOpen(placeUrl)}>
-          <Text style={styles.link}>카카오맵에서 보기</Text>
-        </Pressable>
-      ) : null}
-      {candidate.sources.map(({ source_type, source_url }, index) =>
-        isSafeLink(source_url) ? (
-          <Pressable key={index} accessibilityRole="link" onPress={() => onOpen(source_url)}>
-            <Text style={styles.link}>{`${SOURCE_NAMES[source_type]} 원문 열기`}</Text>
-          </Pressable>
-        ) : null,
-      )}
-    </View>
+      {address ? <Text style={textStyles.secondary}>{address}</Text> : null}
+      {/* 앱 밖으로 나가는 링크는 카드 아래쪽에 모은다. 링크마다 누름 영역은 44pt다. */}
+      <View style={styles.links}>
+        {isSafeLink(placeUrl) ? (
+          <Touchable
+            accessibilityRole="link"
+            onPress={() => onOpen(placeUrl)}
+            style={layoutStyles.linkRow}
+          >
+            <Text style={textStyles.link}>카카오맵에서 보기</Text>
+          </Touchable>
+        ) : null}
+        {candidate.sources.map(({ source_type, source_url }, index) =>
+          isSafeLink(source_url) ? (
+            <Touchable
+              key={index}
+              accessibilityRole="link"
+              onPress={() => onOpen(source_url)}
+              style={layoutStyles.linkRow}
+            >
+              <Text style={textStyles.link}>{`${SOURCE_NAMES[source_type]} 원문 열기`}</Text>
+            </Touchable>
+          ) : null,
+        )}
+      </View>
+    </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 16, padding: 20 },
-  section: { gap: 8 },
-  heading: { fontSize: 18, fontWeight: '700', color: '#1f2d3d' },
-  card: {
-    gap: 6,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
-  },
-  title: { fontSize: 16, fontWeight: '700', color: '#1456ad' },
-  link: { fontSize: 15, fontWeight: '600', color: '#1456ad' },
-  details: { fontSize: 14, color: '#475b72' },
-  error: { fontSize: 14, color: '#b3261e' },
+  loading: { paddingVertical: spacing.xxxl },
+  section: { gap: spacing.sm },
+  topLink: { ...layoutStyles.linkRow, alignSelf: 'flex-end' },
+  card: { gap: spacing.xs },
+  name: { ...textStyles.subheading, textDecorationLine: 'underline' },
+  links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.lg },
 });

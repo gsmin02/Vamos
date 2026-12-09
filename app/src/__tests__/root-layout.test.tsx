@@ -1,5 +1,7 @@
+import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { renderRouter, screen, waitFor } from 'expo-router/testing-library';
+import * as SplashScreen from 'expo-splash-screen';
 import { Text } from 'react-native';
 import type { ReactTestRendererJSON } from 'react-test-renderer';
 
@@ -16,8 +18,23 @@ jest.mock('expo-glass-effect', () => ({
   isLiquidGlassAvailable: () => true,
 }));
 
+// 글꼴을 불러오는 중, 다 불러옴, 실패의 세 경우를 테스트가 정한다. 기본은 다 불러온 상태다.
+jest.mock('expo-font', () => ({
+  ...jest.requireActual('expo-font'),
+  useFonts: jest.fn(),
+}));
+jest.mock('expo-splash-screen', () => ({
+  preventAutoHideAsync: jest.fn(async () => true),
+  hideAsync: jest.fn(async () => undefined),
+}));
+
 const BASE_URL = 'https://api.test';
 process.env.EXPO_PUBLIC_API_BASE_URL = BASE_URL;
+
+beforeEach(() => {
+  jest.mocked(useFonts).mockReturnValue([true, null]);
+  jest.mocked(SplashScreen.hideAsync).mockClear();
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -74,5 +91,54 @@ describe('앱 레이아웃', () => {
     expect(headerConfigProps(screen.toJSON())).toEqual(
       expect.objectContaining({ hidden: false, title: '여행방', translucent: false }),
     );
+  });
+});
+
+describe('앱 레이아웃의 글꼴 불러오기', () => {
+  const routes = {
+    _layout: RootLayout,
+    index: () => (
+      <>
+        <Stack.Screen options={{ headerShown: true, title: '여행방' }} />
+        <Text>첫 화면</Text>
+      </>
+    ),
+  };
+
+  beforeEach(() => {
+    fakeFetch(BASE_URL, {
+      'POST /v1/devices': [jsonResponse(201, { user_id: 'user-1', device_token: 'token-1' })],
+    });
+  });
+
+  it('글꼴을 불러오는 동안에는 화면을 그리지 않고 스플래시를 그대로 둔다', async () => {
+    jest.mocked(useFonts).mockReturnValue([false, null]);
+
+    await renderRouter(routes);
+
+    expect(screen.queryByText('첫 화면')).toBeNull();
+    expect(headerConfigProps(screen.toJSON())).toBeUndefined();
+    expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
+  });
+
+  it('글꼴을 다 불러오면 화면을 열고 스플래시를 닫는다', async () => {
+    jest.mocked(useFonts).mockReturnValue([true, null]);
+
+    await renderRouter(routes);
+
+    expect(screen.getByText('첫 화면')).toBeOnTheScreen();
+    expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('글꼴을 불러오지 못해도 시스템 글꼴로 화면과 헤더를 열고 스플래시를 닫는다', async () => {
+    jest.mocked(useFonts).mockReturnValue([false, new Error('글꼴 파일을 읽지 못함')]);
+
+    await renderRouter(routes);
+
+    expect(screen.getByText('첫 화면')).toBeOnTheScreen();
+    expect(headerConfigProps(screen.toJSON())).toEqual(
+      expect.objectContaining({ hidden: false, title: '여행방', translucent: false }),
+    );
+    expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
   });
 });

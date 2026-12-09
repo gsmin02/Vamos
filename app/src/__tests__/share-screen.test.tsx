@@ -20,6 +20,7 @@ import {
   requestLines,
   type RecordedRequest,
 } from '@/test-utils/fake-fetch';
+import { colors } from '@/theme/tokens';
 
 jest.mock('expo-secure-store', () => jest.requireActual('@/test-utils/fake-secure-store'));
 jest.mock('expo-file-system', () => jest.requireActual('@/test-utils/fake-file-system'));
@@ -234,6 +235,20 @@ describe('S5 공유 받기: 붙여넣기 등록', () => {
     expect(shareBodies(requests)).toEqual([
       { client_request_id: expect.stringMatching(UUID), url: null, text: '○○커피 해운대점' },
     ]);
+  });
+
+  it('고른 탭은 기본 색 면으로 표시해 고르지 않은 탭과 구분한다', async () => {
+    fakeFetch(BASE_URL, { [TRIPS]: [jsonResponse(200, { trips: [TRIP] })] });
+    await renderShareScreen();
+    const selectedTab = { backgroundColor: colors.primary };
+
+    expect(screen.getByRole('tab', { name: '링크' })).toHaveStyle(selectedTab);
+    expect(screen.getByRole('tab', { name: '장소명' })).not.toHaveStyle(selectedTab);
+
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+
+    expect(screen.getByRole('tab', { name: '장소명' })).toHaveStyle(selectedTab);
+    expect(screen.getByRole('tab', { name: '링크' })).not.toHaveStyle(selectedTab);
   });
 
   it('한 프레임 안에 저장을 두 번 눌러도 요청은 하나만 보관하고 보낸다', async () => {
@@ -556,6 +571,34 @@ describe('S5 공유 받기: 저장 완료', () => {
 
     expect(screen).toHavePathname(`/shares/${SHARE_ID}`);
     expect(screen.getByText(`장소 확인 ${SHARE_ID}`)).toBeOnTheScreen();
+  });
+
+  it('저장 결과가 여러 개면 가장 최근 것의 장소 확인하기만 주요 버튼으로 강조한다', async () => {
+    fakeFetch(BASE_URL, {
+      [TRIPS]: [jsonResponse(200, { trips: [TRIP] })],
+      [SHARES]: [
+        jsonResponse(201, share()),
+        jsonResponse(
+          201,
+          share({ share_id: OTHER_SHARE_ID, source_url: null, shared_text: '새 장소' }),
+        ),
+      ],
+    });
+    await renderShareScreen();
+    await fireEvent.changeText(screen.getByLabelText('링크'), LINK);
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByRole('button', { name: '장소 확인하기' })).toHaveStyle({
+      backgroundColor: colors.primary,
+    });
+
+    await fireEvent.press(screen.getByRole('tab', { name: '장소명' }));
+    await fireEvent.changeText(screen.getByLabelText('장소명'), '새 장소');
+    await fireEvent.press(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findAllByText('저장했어요')).toHaveLength(2);
+
+    const [older, latest] = screen.getAllByRole('button', { name: '장소 확인하기' });
+    expect(older).toHaveStyle({ backgroundColor: colors.surface });
+    expect(latest).toHaveStyle({ backgroundColor: colors.primary });
   });
 });
 

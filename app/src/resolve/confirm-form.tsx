@@ -1,7 +1,14 @@
 import { useState } from 'react';
-import { Button, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import type { Category } from '@/api/types';
+import { spacing } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { Chip } from '@/ui/chip';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import { CATEGORIES, CATEGORY_LABELS } from './labels';
 import { REASON_MAX, checkReason } from './text';
@@ -44,54 +51,47 @@ export function ConfirmForm({ categoryHint, disabled, saving, error, onSubmit }:
   }
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.label}>범주(1~3개)</Text>
-      <View style={styles.chips}>
-        {CATEGORIES.map((category) => {
-          const checked = categories.includes(category);
-          const chipDisabled = disabled || (!checked && categories.length >= CATEGORY_MAX);
-          return (
-            <Pressable
-              key={category}
-              accessibilityRole="checkbox"
-              accessibilityLabel={CATEGORY_LABELS[category]}
-              accessibilityState={{ checked, disabled: chipDisabled }}
-              disabled={chipDisabled}
-              onPress={() => toggle(category)}
-              style={[
-                styles.chip,
-                checked && styles.chipChecked,
-                chipDisabled && styles.chipDisabled,
-              ]}
-            >
-              <Text style={[styles.chipLabel, checked && styles.chipLabelChecked]}>
-                {CATEGORY_LABELS[category]}
-              </Text>
-            </Pressable>
-          );
-        })}
+    <Card style={styles.card}>
+      <View style={styles.group}>
+        <Text style={textStyles.label}>범주(1~3개)</Text>
+        <View style={layoutStyles.chips}>
+          {CATEGORIES.map((category) => {
+            const checked = categories.includes(category);
+            const chipDisabled = disabled || (!checked && categories.length >= CATEGORY_MAX);
+            return (
+              <Chip
+                key={category}
+                label={CATEGORY_LABELS[category]}
+                selected={checked}
+                disabled={chipDisabled}
+                accessibilityRole="checkbox"
+                accessibilityLabel={CATEGORY_LABELS[category]}
+                accessibilityState={{ checked, disabled: chipDisabled }}
+                onPress={() => toggle(category)}
+              />
+            );
+          })}
+        </View>
+        {categoryError ? <Text style={textStyles.fieldError}>{categoryError}</Text> : null}
       </View>
-      {categoryError ? <Text style={styles.error}>{categoryError}</Text> : null}
 
-      <Text style={styles.label}>추천 이유(선택)</Text>
-      <TextInput
-        accessibilityLabel="추천 이유"
-        value={reasonText}
-        onChangeText={setReasonText}
-        editable={!disabled}
-        multiline
-        style={styles.input}
-      />
-      <Text style={styles.counter}>
-        {reason.length}/{REASON_MAX}
-      </Text>
-      {'error' in reason ? <Text style={styles.error}>{reason.error}</Text> : null}
-
-      {error ? (
-        <Text style={styles.error} accessibilityRole="alert">
-          {error}
+      <View style={styles.group}>
+        <Text style={textStyles.label}>추천 이유(선택)</Text>
+        <TextField
+          accessibilityLabel="추천 이유"
+          value={reasonText}
+          onChangeText={setReasonText}
+          editable={!disabled}
+          invalid={'error' in reason}
+          multiline
+        />
+        <Text style={styles.counter}>
+          {reason.length}/{REASON_MAX}
         </Text>
-      ) : null}
+        {'error' in reason ? <Text style={textStyles.fieldError}>{reason.error}</Text> : null}
+      </View>
+
+      {error ? <Notice accessibilityRole="alert">{error}</Notice> : null}
       <Button
         title={saving ? '저장하는 중' : '이 장소로 저장'}
         disabled={!canSave}
@@ -99,43 +99,12 @@ export function ConfirmForm({ categoryHint, disabled, saving, error, onSubmit }:
           if (canSave && !('error' in reason)) onSubmit(categories, reason.reason);
         }}
       />
-    </View>
+    </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
-  },
-  label: { fontSize: 15, fontWeight: '600', color: '#182a40' },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: '#b8c6d6',
-    borderRadius: 22,
-  },
-  chipChecked: { backgroundColor: '#1456ad', borderColor: '#1456ad' },
-  chipDisabled: { opacity: 0.5 },
-  chipLabel: { fontSize: 14, color: '#182a40' },
-  chipLabelChecked: { color: '#fff', fontWeight: '600' },
-  input: {
-    minHeight: 80,
-    borderWidth: 1,
-    borderColor: '#b8c6d6',
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 16,
-    color: '#182a40',
-    textAlignVertical: 'top',
-  },
-  counter: { alignSelf: 'flex-end', fontSize: 13, color: '#52647a' },
-  error: { fontSize: 14, color: '#b3261e' },
+  card: { gap: spacing.lg },
+  group: { gap: spacing.sm },
+  counter: { ...textStyles.caption, alignSelf: 'flex-end' },
 });

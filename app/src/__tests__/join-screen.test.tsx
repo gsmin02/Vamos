@@ -5,6 +5,7 @@ import { Text } from 'react-native';
 import type { Trip } from '@/api/types';
 import JoinScreen from '@/app/join/[token]';
 import { fakeFetch, jsonResponse, requestLines } from '@/test-utils/fake-fetch';
+import { colors, typography } from '@/theme/tokens';
 
 // 기기 등록은 A-01 테스트가 확인한다. 여기서는 등록한 토큰이 있다고 보고 참여 요청만 가짜 서버로 보낸다.
 jest.mock('@/auth/device-token', () => ({
@@ -275,6 +276,8 @@ describe('참여 예외', () => {
     await submitNickname('지우');
 
     expect(screen.getByRole('alert')).toHaveTextContent(/^만료된 초대예요/);
+    // 화면 제목처럼 보이지 않게 오류 안내 상자의 글자로 그린다.
+    expect(screen.getByRole('alert')).toHaveStyle({ ...typography.body, color: colors.accentText });
     expect(screen.queryByLabelText('닉네임')).toBeNull();
     await fireEvent.press(screen.getByRole('button', { name: '처음 화면으로' }));
     expect(screen).toHavePathname('/');

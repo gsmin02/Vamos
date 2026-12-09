@@ -1,7 +1,7 @@
 import { Stack, useCanGoBack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Button } from 'react-native';
 
 import { ShareForm } from '@/share/share-form';
+import { TopAction } from '@/ui/top-action';
 
 export default function ShareScreen() {
   const router = useRouter();
@@ -14,7 +14,7 @@ export default function ShareScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: true, title: '공유 받기' }} />
-      {canGoBack ? null : <Button title="여행방 목록으로" onPress={() => router.replace('/')} />}
+      {canGoBack ? null : <TopAction title="여행방 목록으로" onPress={() => router.replace('/')} />}
       <ShareForm initialTripId={typeof tripId === 'string' ? tripId : undefined} />
     </>
   );

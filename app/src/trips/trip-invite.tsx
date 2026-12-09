@@ -1,12 +1,17 @@
 import * as Clipboard from 'expo-clipboard';
 import { useCanGoBack, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Button, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 
 import { getTrip } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { Role } from '@/api/types';
+import { colors, radius, spacing, typography } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
 
 import {
   forgetRecentInvite,
@@ -45,13 +50,12 @@ export function TripUnavailable({ message }: { message: string }) {
   const router = useRouter();
   const canGoBack = useCanGoBack();
   return (
-    <View style={styles.content}>
-      <Text style={styles.error} accessibilityRole="alert">
-        {message}
-      </Text>
+    <View style={[layoutStyles.screen, layoutStyles.content]}>
+      <Notice accessibilityRole="alert">{message}</Notice>
       {canGoBack ? <Button title="이전 화면으로" onPress={() => router.back()} /> : null}
       <Button
         title="여행방 목록으로"
+        variant={canGoBack ? 'secondary' : 'primary'}
         onPress={() => {
           if (router.canDismiss()) router.dismissAll();
           router.replace('/');
@@ -96,17 +100,21 @@ export function TripInvite({ tripId }: { tripId: string }) {
   }, [tripId, attempt]);
 
   if (state === null) {
-    return <ActivityIndicator accessibilityLabel="초대 정보 불러오는 중" style={styles.loading} />;
+    return (
+      <ActivityIndicator
+        accessibilityLabel="초대 정보 불러오는 중"
+        color={colors.primary}
+        style={layoutStyles.loading}
+      />
+    );
   }
   if ('error' in state) {
     if (state.code !== null && FINAL_ERRORS.includes(state.code)) {
       return <TripUnavailable message={state.error} />;
     }
     return (
-      <View style={styles.content}>
-        <Text style={styles.error} accessibilityRole="alert">
-          {state.error}
-        </Text>
+      <View style={[layoutStyles.screen, layoutStyles.content]}>
+        <Notice accessibilityRole="alert">{state.error}</Notice>
         <Button
           title="다시 시도"
           onPress={() => {
@@ -157,16 +165,16 @@ export function TripInvite({ tripId }: { tripId: string }) {
   const activeInvite = isActive(invite) ? invite : null;
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.title} accessibilityRole="header">
+    <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
+      <Text style={textStyles.title} accessibilityRole="header">
         {name}
       </Text>
       {role === 'HOST' ? (
         <>
           {activeInvite ? (
-            <View style={styles.card}>
-              <Text style={styles.text}>{maskedUrl(activeInvite.url)}</Text>
-              <Text style={styles.text}>{expiryText(activeInvite.expires_at)}</Text>
+            <Card style={styles.card}>
+              <Text style={styles.url}>{maskedUrl(activeInvite.url)}</Text>
+              <Text style={textStyles.caption}>{expiryText(activeInvite.expires_at)}</Text>
               <Button
                 title="링크 복사"
                 disabled={reissuing}
@@ -174,60 +182,61 @@ export function TripInvite({ tripId }: { tripId: string }) {
               />
               <Button
                 title="공유하기"
+                variant="secondary"
                 disabled={reissuing}
                 onPress={() => sendInviteLink('share')}
               />
-            </View>
+            </Card>
           ) : invite || !storageError ? (
-            <Text style={styles.text}>
+            <Text style={textStyles.secondary}>
               {invite ? '초대 링크가 만료됐어요.' : '기기에 저장된 초대 링크가 없어요.'}
             </Text>
           ) : null}
-          <View style={styles.card}>
-            <Text style={styles.text}>새 링크를 발급하면 이전 링크는 사용할 수 없어요.</Text>
+          {feedback ? (
+            <Notice
+              tone={feedback.isError ? 'error' : 'info'}
+              accessibilityRole={feedback.isError ? 'alert' : undefined}
+              accessibilityLiveRegion="polite"
+            >
+              {feedback.message}
+            </Notice>
+          ) : null}
+          <Card style={styles.card}>
+            <Text style={textStyles.secondary}>
+              새 링크를 발급하면 이전 링크는 사용할 수 없어요.
+            </Text>
+            {/* 쓸 수 있는 링크가 없으면 재발급이 이 화면의 주요 행동이다. */}
             <Button
               title={reissuing ? '발급하는 중' : '초대 링크 재발급'}
+              variant={activeInvite ? 'secondary' : 'primary'}
               disabled={reissuing}
               onPress={reissue}
             />
-          </View>
+          </Card>
           {storageError ? (
-            <Text accessibilityRole="alert" style={styles.error}>
+            <Notice accessibilityRole="alert">
               {activeInvite
                 ? '기기 보안 저장소에 접근하지 못했어요. 앱을 닫으면 이 링크가 사라질 수 있어요. 그때는 초대 링크를 다시 발급해 주세요.'
                 : '기기 보안 저장소에 접근하지 못해 저장된 초대 링크를 불러오지 못했어요. 초대 링크를 다시 발급해 주세요.'}
-            </Text>
-          ) : null}
-          {feedback ? (
-            <Text
-              accessibilityRole={feedback.isError ? 'alert' : undefined}
-              accessibilityLiveRegion="polite"
-              style={feedback.isError ? styles.error : styles.text}
-            >
-              {feedback.message}
-            </Text>
+            </Notice>
           ) : null}
         </>
       ) : (
-        <Text style={styles.text}>방장에게 초대 링크를 요청해 주세요.</Text>
+        <Notice tone="info">방장에게 초대 링크를 요청해 주세요.</Notice>
       )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 16, padding: 20 },
-  loading: { flex: 1 },
-  title: { color: '#182a40', fontSize: 22, fontWeight: '700' },
-  text: { color: '#475b72', fontSize: 15 },
-  card: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
+  card: { gap: spacing.md },
+  /** 가린 초대 링크. 읽기 전용 값이라 보조 면에 둔다. */
+  url: {
+    ...typography.bodyStrong,
+    overflow: 'hidden',
+    padding: spacing.md,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceMuted,
+    color: colors.text,
   },
-  error: { color: '#9d241f' },
 });

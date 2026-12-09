@@ -7,6 +7,8 @@ import { ApiError } from '@/api/errors';
 import type { CandidateSummary, DecidedCandidate, DecisionGroup } from '@/api/types';
 import DecisionsScreen from '@/app/trips/[tripId]/decisions';
 import { sendDecision } from '@/results/decision-requests';
+import { pressIn } from '@/test-utils/press-in';
+import { hasTouchArea } from '@/test-utils/touch-area';
 
 jest.mock('@/api/endpoints', () => ({
   confirmCandidate: jest.fn(),
@@ -221,4 +223,19 @@ describe('확정 요청이 끝났을 때', () => {
     expect(await screen.findByText('○○커피 해운대점')).toBeOnTheScreen();
     expect(screen.queryByText('○○횟집')).toBeNull();
   });
+});
+
+it('후보 이름이 한 글자여도 링크의 누름 영역은 44pt 이상이고, 누르는 동안 흐려진다', async () => {
+  jest
+    .mocked(getDecisions)
+    .mockResolvedValue({ groups: [{ category: 'CAFE', candidates: [{ ...cafe, name: 'A' }] }] });
+  await renderRouter(routes, { initialUrl: '/trips/trip-1/decisions' });
+
+  const nameLink = await screen.findByRole('link', { name: 'A' });
+  for (const link of screen.getAllByRole('link')) {
+    expect(hasTouchArea(link)).toBe(true);
+  }
+
+  await pressIn(nameLink);
+  expect(nameLink).toHaveStyle({ opacity: 0.7 });
 });

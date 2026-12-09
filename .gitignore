@@ -33,6 +33,9 @@ node_modules/
 .expo/
 web-build/
 
+# 화면 디자인 개선 전후 비교 캡처(리뷰용, 저장소에는 넣지 않는다)
+.design-shots/
+
 # 편집기·OS
 .DS_Store
 .idea/

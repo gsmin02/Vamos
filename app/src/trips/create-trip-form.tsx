@@ -2,12 +2,10 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Button,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
+  useWindowDimensions,
   View,
   type TextInputProps,
 } from 'react-native';
@@ -16,6 +14,12 @@ import { createTrip, listRegions } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreateTripResponse, Region } from '@/api/types';
+import { colors, spacing } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Chip } from '@/ui/chip';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import {
   trimTripDate,
@@ -28,12 +32,21 @@ import {
 type RegionState = { regions: Region[] } | { error: string } | null;
 type RegionSelection = Region | 'custom' | null;
 
+/**
+ * 날짜 두 칸을 한 줄에 둘 수 있는 화면 폭(pt, 글자 배율 1 기준).
+ * 한 칸의 글자 영역은 폭 320pt에서 108pt이고 "YYYY-MM-DD"는 16pt 글자로 103pt다. 여유를 두어 360pt로 잡는다.
+ */
+const DATE_ROW_MIN_WIDTH = 360;
+
 export function CreateTripForm({
   onCreated,
 }: {
   /** 만든 여행방을 받는다. isCurrent()가 false면 요청한 뒤 화면을 떠났던 것이므로 화면을 바꾸지 않는다. */
   onCreated: (response: CreateTripResponse, isCurrent: () => boolean) => void | Promise<void>;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  // 글자를 크게 쓰거나 폭이 좁으면 한 칸에 YYYY-MM-DD가 다 들어가지 않는다. 그때는 두 칸을 세로로 쌓는다.
+  const stackDates = width / fontScale < DATE_ROW_MIN_WIDTH;
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -143,7 +156,7 @@ export function CreateTripForm({
     <ScrollView
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
-      style={styles.screen}
+      style={layoutStyles.screen}
     >
       <TripField
         label="여행방 이름"
@@ -153,15 +166,16 @@ export function CreateTripForm({
         editable={!submitting}
       />
       <View style={styles.field}>
-        <Text style={styles.label}>지역</Text>
-        {regionState === null ? <ActivityIndicator accessibilityLabel="지역 불러오는 중" /> : null}
+        <Text style={textStyles.label}>지역</Text>
+        {regionState === null ? (
+          <ActivityIndicator accessibilityLabel="지역 불러오는 중" color={colors.primary} />
+        ) : null}
         {regionState && 'error' in regionState ? (
           <>
-            <Text style={styles.error} accessibilityRole="alert">
-              {regionState.error}
-            </Text>
+            <Notice accessibilityRole="alert">{regionState.error}</Notice>
             <Button
               title="지역 다시 불러오기"
+              variant="secondary"
               disabled={submitting}
               onPress={() => {
                 setRegionState(null);
@@ -170,7 +184,7 @@ export function CreateTripForm({
             />
           </>
         ) : null}
-        <View style={styles.regions} accessibilityRole="radiogroup">
+        <View style={layoutStyles.chips} accessibilityRole="radiogroup">
           {regions.map((region) => (
             <RegionOption
               key={region.code}
@@ -199,22 +213,29 @@ export function CreateTripForm({
           <FieldError label="지역" error={fieldErrors.region_name} />
         )}
       </View>
-      <TripField
-        label="시작일 (선택)"
-        placeholder="YYYY-MM-DD"
-        value={startDate}
-        onChangeText={edit('start_date', setStartDate)}
-        error={fieldErrors.start_date}
-        editable={!submitting}
-      />
-      <TripField
-        label="종료일 (선택)"
-        placeholder="YYYY-MM-DD"
-        value={endDate}
-        onChangeText={edit('end_date', setEndDate)}
-        error={fieldErrors.end_date}
-        editable={!submitting}
-      />
+      {/* 날짜 두 칸은 한 줄에 나란히 둔다. 한 칸에 오류가 생겨도 다른 칸이 밀리지 않게 위쪽에 맞춘다. */}
+      <View style={stackDates ? styles.datesStacked : styles.dates}>
+        <View style={stackDates ? undefined : layoutStyles.flex}>
+          <TripField
+            label="시작일 (선택)"
+            placeholder="YYYY-MM-DD"
+            value={startDate}
+            onChangeText={edit('start_date', setStartDate)}
+            error={fieldErrors.start_date}
+            editable={!submitting}
+          />
+        </View>
+        <View style={stackDates ? undefined : layoutStyles.flex}>
+          <TripField
+            label="종료일 (선택)"
+            placeholder="YYYY-MM-DD"
+            value={endDate}
+            onChangeText={edit('end_date', setEndDate)}
+            error={fieldErrors.end_date}
+            editable={!submitting}
+          />
+        </View>
+      </View>
       <TripField
         label="내 닉네임"
         value={nickname}
@@ -222,15 +243,11 @@ export function CreateTripForm({
         error={fieldErrors.nickname}
         editable={!submitting}
       />
-      {error ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {error}
-        </Text>
-      ) : null}
+      {error ? <Notice accessibilityRole="alert">{error}</Notice> : null}
       {notice ? (
-        <Text accessibilityLiveRegion="polite" style={styles.label}>
+        <Notice tone="info" accessibilityLiveRegion="polite">
           {notice}
-        </Text>
+        </Notice>
       ) : null}
       <Button title={submitting ? '만드는 중' : '만들기'} onPress={submit} disabled={submitting} />
     </ScrollView>
@@ -240,13 +257,8 @@ export function CreateTripForm({
 function TripField({ label, error, ...input }: TextInputProps & { label: string; error?: string }) {
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label}</Text>
-      <TextInput
-        {...input}
-        accessibilityLabel={label}
-        placeholderTextColor="#52647a"
-        style={[styles.input, error && styles.invalidInput]}
-      />
+      <Text style={textStyles.label}>{label}</Text>
+      <TextField {...input} accessibilityLabel={label} invalid={!!error} />
       <FieldError label={label} error={error} />
     </View>
   );
@@ -258,7 +270,7 @@ function FieldError({ label, error }: { label: string; error?: string }) {
     <Text
       accessibilityLabel={`${label} 오류. ${error}`}
       accessibilityRole="alert"
-      style={styles.error}
+      style={textStyles.fieldError}
     >
       {error}
     </Text>
@@ -277,46 +289,20 @@ function RegionOption({
   onPress: () => void;
 }) {
   return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ selected, disabled }}
+    <Chip
+      label={label}
+      selected={selected}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.region, selected && styles.selectedRegion]}
-    >
-      <Text style={selected ? styles.selectedText : styles.label}>{label}</Text>
-    </Pressable>
+      accessibilityRole="radio"
+      accessibilityState={{ selected, disabled }}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 20, padding: 20 },
-  field: { gap: 8 },
-  label: { color: '#182a40', fontSize: 15, fontWeight: '600' },
-  input: {
-    backgroundColor: '#fff',
-    borderColor: '#a0afc2',
-    borderRadius: 8,
-    borderWidth: 1,
-    color: '#182a40',
-    fontSize: 16,
-    minHeight: 48,
-    paddingHorizontal: 12,
-  },
-  regions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  region: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#fff',
-    borderColor: '#a0afc2',
-    borderRadius: 8,
-    borderWidth: 1,
-    minHeight: 44,
-    paddingHorizontal: 12,
-  },
-  selectedRegion: { backgroundColor: '#1456ad', borderColor: '#1456ad' },
-  selectedText: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  invalidInput: { borderColor: '#9d241f' },
-  error: { color: '#9d241f' },
+  content: { gap: spacing.xl, padding: spacing.xl, paddingBottom: spacing.xxxl },
+  field: { gap: spacing.sm },
+  dates: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  datesStacked: { gap: spacing.xl },
 });

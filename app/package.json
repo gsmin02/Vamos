@@ -58,7 +58,10 @@
     "check:bundle-secrets": "node scripts/check-bundle-secrets.js"
   },
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "transform": {
+      "\\.txt$": "jest-expo/src/preset/assetFileTransformer.js"
+    }
   },
   "private": true
 }

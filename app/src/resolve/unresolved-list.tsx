@@ -1,18 +1,17 @@
 import { Link, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Button,
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 
 import { discardShare, listShares } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { Share } from '@/api/types';
+import { colors, spacing, touchTarget } from '@/theme/tokens';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { EmptyState } from '@/ui/empty-state';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { Touchable } from '@/ui/touchable';
 
 import { SOURCE_LABELS, UNRESOLVED_STATUS_LABELS } from './labels';
 import { useLatestRequest } from './latest-request';
@@ -97,20 +96,22 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
     <FlatList
       data={state.kind === 'ready' ? state.shares : []}
       keyExtractor={(share) => share.share_id}
-      style={styles.screen}
-      contentContainerStyle={styles.content}
+      style={layoutStyles.screen}
+      contentContainerStyle={layoutStyles.content}
       ListEmptyComponent={
         state.kind === 'loading' ? (
-          <ActivityIndicator accessibilityLabel="미확인 항목 불러오는 중" />
+          <ActivityIndicator
+            accessibilityLabel="미확인 항목 불러오는 중"
+            color={colors.primary}
+            style={styles.loading}
+          />
         ) : state.kind === 'failed' ? (
-          <View>
-            <Text style={styles.error} accessibilityRole="alert">
-              {state.message}
-            </Text>
-            <Button title="다시 시도" onPress={load} />
+          <View style={styles.failed}>
+            <Notice accessibilityRole="alert">{state.message}</Notice>
+            <Button title="다시 시도" variant="secondary" onPress={load} />
           </View>
         ) : (
-          <Text style={styles.details}>미확인 항목이 없어요.</Text>
+          <EmptyState title="미확인 항목이 없어요." />
         )
       }
       renderItem={({ item: share }) => {
@@ -123,66 +124,78 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
         const confirming = discardId === share.share_id;
         const locked = confirming && discarding;
         const row = (
-          <Pressable
+          <Touchable
             accessibilityRole="link"
             accessibilityHint="장소 확인 화면에서 다시 시도"
             disabled={locked}
+            style={styles.row}
           >
             <Text numberOfLines={2} style={styles.title}>
               {title}
             </Text>
             {share.source_url && share.source_url !== title ? (
-              <Text numberOfLines={1} style={styles.details}>
+              <Text numberOfLines={1} style={textStyles.secondary}>
                 {share.source_url}
               </Text>
             ) : null}
-            <Text style={styles.details}>
+            <Text style={textStyles.caption}>
               {SOURCE_LABELS[share.source_type]}
               {status ? ` · ${UNRESOLVED_STATUS_LABELS[status]}` : ''}
             </Text>
-          </Pressable>
+          </Touchable>
         );
 
         return (
-          <View style={styles.card}>
-            {locked ? (
-              row
-            ) : (
-              <Link
-                href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
-                asChild
-              >
-                {row}
-              </Link>
-            )}
-            {confirming ? (
-              <>
-                <Text style={styles.details}>이 공유 항목을 버릴까요?</Text>
-                {discardError ? (
-                  <Text style={styles.error} accessibilityRole="alert">
-                    {discardError}
-                  </Text>
-                ) : null}
+          <Card>
+            {/* 버리기는 내용 오른쪽에 두어 카드가 한 줄 높이로 끝나게 한다. */}
+            <View style={styles.top}>
+              {locked ? (
+                row
+              ) : (
+                <Link
+                  href={{ pathname: '/shares/[shareId]', params: { shareId: share.share_id } }}
+                  asChild
+                >
+                  {row}
+                </Link>
+              )}
+              {confirming ? null : (
                 <Button
-                  title={discarding ? '버리는 중' : '항목 버리기'}
-                  color="#b3261e"
+                  title="버리기"
+                  variant="ghost"
+                  accessibilityLabel={`${shortLabel(title)} 버리기`}
                   disabled={discarding}
-                  onPress={() => discard(share.share_id)}
+                  onPress={() => {
+                    setDiscardError(null);
+                    setDiscardId(share.share_id);
+                  }}
+                  style={styles.discard}
                 />
-                <Button title="취소" disabled={discarding} onPress={() => setDiscardId(null)} />
-              </>
-            ) : (
-              <Button
-                title="버리기"
-                accessibilityLabel={`${shortLabel(title)} 버리기`}
-                disabled={discarding}
-                onPress={() => {
-                  setDiscardError(null);
-                  setDiscardId(share.share_id);
-                }}
-              />
-            )}
-          </View>
+              )}
+            </View>
+            {confirming ? (
+              <View style={styles.confirm}>
+                <Text style={textStyles.label}>이 공유 항목을 버릴까요?</Text>
+                {discardError ? <Notice accessibilityRole="alert">{discardError}</Notice> : null}
+                <View style={layoutStyles.buttonRow}>
+                  <Button
+                    title="취소"
+                    variant="secondary"
+                    disabled={discarding}
+                    onPress={() => setDiscardId(null)}
+                    style={layoutStyles.flex}
+                  />
+                  <Button
+                    title={discarding ? '버리는 중' : '항목 버리기'}
+                    variant="danger"
+                    disabled={discarding}
+                    onPress={() => discard(share.share_id)}
+                    style={layoutStyles.flex}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </Card>
         );
       }}
     />
@@ -190,17 +203,18 @@ export function UnresolvedList({ tripId }: { tripId: string }) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 12, padding: 20 },
-  card: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
+  loading: { paddingVertical: spacing.xxxl },
+  failed: { gap: spacing.md },
+  // 카드의 주 영역 전체가 장소 확인으로 가는 링크다.
+  top: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  row: { flex: 1, gap: spacing.xs, minHeight: touchTarget, justifyContent: 'center' },
+  // 제목에 밑줄을 두어 '버리기'만이 아니라 줄 전체를 누를 수 있음을 알린다(S9·S10의 후보 이름과 같다).
+  title: { ...textStyles.subheading, textDecorationLine: 'underline' },
+  confirm: {
+    gap: spacing.sm,
+    paddingTop: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
-  title: { fontSize: 16, fontWeight: '700', color: '#1456ad' },
-  details: { fontSize: 14, color: '#475b72' },
-  error: { fontSize: 14, color: '#b3261e' },
+  discard: { paddingHorizontal: spacing.sm },
 });

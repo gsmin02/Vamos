@@ -16,6 +16,7 @@ import type { CandidateSummary, Trip, TripSummary } from '@/api/types';
 import HomeScreen from '@/app/index';
 import JoinScreen from '@/app/join/[token]';
 import CandidateListScreen from '@/app/trips/[tripId]/index';
+import { colors, typography, voteColors } from '@/theme/tokens';
 
 jest.mock('@/api/endpoints', () => ({
   getTrip: jest.fn(),
@@ -134,6 +135,47 @@ describe('후보 목록 화면', () => {
     ).toBeOnTheScreen();
     expect(second.getByText('내 의사: 어려워요')).toBeOnTheScreen();
     expect(second.getByText('확정')).toBeOnTheScreen();
+  });
+
+  it('0명이 아닌 의사 수만 그 의사의 색과 굵은 글자로 강조한다', async () => {
+    await openList();
+    await screen.findByText('바다 카페');
+    const strong = typography.detailStrong;
+
+    const first = card('바다 카페');
+    // 문장 전체는 보조 글자색이고, 0명이 아닌 의사만 스타일을 덮어쓴다.
+    expect(first.getByText('가고 싶어요 1 · 상관없어요 1 · 어려워요 0 · 미투표 0')).toHaveStyle({
+      ...typography.detail,
+      color: colors.textSecondary,
+    });
+    expect(first.getByText('가고 싶어요 1')).toHaveStyle({
+      ...strong,
+      color: voteColors.want.text,
+    });
+    expect(first.getByText('상관없어요 1')).toHaveStyle({
+      ...strong,
+      color: voteColors.neutral.text,
+    });
+    expect(first.getByText('어려워요 0').props.style).toBeNull();
+    expect(first.getByText('미투표 0').props.style).toBeNull();
+
+    const second = card('해운대 횟집');
+    expect(second.getByText('가고 싶어요 0').props.style).toBeNull();
+    expect(second.getByText('어려워요 1')).toHaveStyle({ ...strong, color: voteColors.hard.text });
+    expect(second.getByText('미투표 1')).toHaveStyle({
+      ...strong,
+      color: voteColors.notVoted.text,
+    });
+  });
+
+  it('여행방 카드의 이동 링크는 밑줄 있는 본문 크기 글자로 그리고, 미확인 항목이 있으면 주의 색을 쓴다', async () => {
+    await openList();
+    const link = { ...typography.bodyStrong, textDecorationLine: 'underline' } as const;
+
+    expect(await screen.findByText('미확인 3')).toHaveStyle({ ...link, color: colors.accentText });
+    for (const label of ['결과 보기', '확정 목록', '초대 공유']) {
+      expect(screen.getByText(label)).toHaveStyle({ ...link, color: colors.primary });
+    }
   });
 
   it('의사를 표시하지 않은 후보는 그렇게 안내한다', async () => {
