@@ -36,6 +36,6 @@ export function VoteBar(counts: VoteBarProps) {
 }
 
 const styles = StyleSheet.create({
-  bar: { flexDirection: 'row', gap: 2, height: 8, borderRadius: radius.pill, overflow: 'hidden' },
-  segment: { height: 8 },
+  bar: { flexDirection: 'row', gap: 3, height: 10, borderRadius: radius.pill, overflow: 'hidden' },
+  segment: { height: 10 },
 });
