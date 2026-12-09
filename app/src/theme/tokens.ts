@@ -3,7 +3,10 @@
 
 import { Platform, type TextStyle, type ViewStyle } from 'react-native';
 
-/** 발표 자료에서 가져온 기준 색. 아래 colors의 모든 값은 여기서 나온다. */
+/**
+ * 발표 자료에서 가져온 기준 색. 발표 자료에 없는 값(accentText, accentSoft, borderStrong, overlay)은
+ * 아래 colors에 직접 적고 이유를 붙인다.
+ */
 const palette = {
   green: '#143D35',
   grayGreen: '#5E7169',
@@ -43,6 +46,8 @@ export const colors = {
   surfaceMuted: palette.paleGreen,
   /** 옅은 강조 면: 선택 배경, 보조 배지. */
   surfaceSelected: palette.softGreen,
+  /** 입력란에서 선택한 글자의 바탕(Android). 글자색과 9.48:1이다. */
+  selection: palette.softGreen,
   /** 카드·구분선. */
   border: palette.line,
   /** 입력란 테두리. */
@@ -122,6 +127,12 @@ export const typography = {
   input: { fontFamily: fontFamily.regular, fontSize: 16, lineHeight: 22 },
   /** 버튼 이름. */
   button: { fontFamily: fontFamily.semiBold, fontSize: 16, lineHeight: 22 },
+  /** 내비게이션 헤더의 화면 제목. */
+  header: { fontFamily: fontFamily.semiBold, fontSize: 17, lineHeight: 22 },
+  /** 의사 표시 인원수처럼 본문보다 한 단계 작은 정보. */
+  detail: { fontFamily: fontFamily.regular, fontSize: 14, lineHeight: 20 },
+  /** detail의 강조(0이 아닌 인원수). */
+  detailStrong: { fontFamily: fontFamily.semiBold, fontSize: 14, lineHeight: 20 },
   /** 보조 정보, 글자 수. */
   caption: { fontFamily: fontFamily.regular, fontSize: 13, lineHeight: 18 },
   /** 배지. */

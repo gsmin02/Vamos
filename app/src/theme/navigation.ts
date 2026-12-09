@@ -15,8 +15,8 @@ export const stackScreenOptions = {
   headerShadowVisible: false,
   headerTintColor: colors.primary,
   headerTitleStyle: {
-    fontFamily: typography.subheading.fontFamily,
-    fontSize: 17,
+    fontFamily: typography.header.fontFamily,
+    fontSize: typography.header.fontSize,
     color: colors.text,
   },
   contentStyle: { backgroundColor: colors.background },
