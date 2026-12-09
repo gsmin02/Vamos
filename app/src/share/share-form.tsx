@@ -4,12 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
-  Button,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -18,8 +16,15 @@ import { errorGuidance } from '@/api/error-guidance';
 import { ApiError } from '@/api/errors';
 import type { CreatedShare, CreateTripResponse, Trip, TripSummary } from '@/api/types';
 import { shortLabel } from '@/resolve/text';
+import { colors, radius, spacing, touchTarget, typography } from '@/theme/tokens';
 import { CreateTripForm } from '@/trips/create-trip-form';
 import { saveRecentInvite } from '@/trips/recent-invite';
+import { Button } from '@/ui/button';
+import { Card } from '@/ui/card';
+import { Chip } from '@/ui/chip';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { TextField } from '@/ui/text-field';
 
 import {
   clearIncomingShare,
@@ -400,11 +405,11 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
 
   if (tripsState !== null && 'trips' in tripsState && tripsState.trips.length === 0) {
     return (
-      <View style={styles.screen}>
+      <View style={layoutStyles.screen}>
         <View style={styles.intro}>
-          <Text style={styles.label}>공유를 담을 여행방을 먼저 만들어 주세요.</Text>
+          <Text style={textStyles.subheading}>공유를 담을 여행방을 먼저 만들어 주세요.</Text>
           {value ? (
-            <Text style={styles.hint} numberOfLines={2}>
+            <Text style={textStyles.secondary} numberOfLines={2}>
               {value}
             </Text>
           ) : null}
@@ -417,41 +422,41 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
   const current = MODES.find((item) => item.mode === mode) ?? MODES[0];
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.label}>여행방</Text>
-      {tripsState === null ? (
-        <ActivityIndicator accessibilityLabel="여행방 불러오는 중" />
-      ) : 'error' in tripsState ? (
-        <View>
-          <Text accessibilityRole="alert">{tripsState.error}</Text>
-          <Button
-            title="다시 시도"
-            onPress={() => {
-              setTripsState(null);
-              setTripsAttempt(tripsAttempt + 1);
-            }}
-          />
-        </View>
-      ) : (
-        <View style={styles.chips} accessibilityRole="radiogroup">
-          {tripsState.trips.map((trip) => {
-            const selected = trip.trip_id === tripId;
-            return (
-              <Pressable
-                key={trip.trip_id}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: selected }}
-                onPress={() => changeDraft({ tripId: trip.trip_id })}
-                style={[styles.chip, selected && styles.chipSelected]}
-              >
-                <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>
-                  {trip.name}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
+    <ScrollView style={layoutStyles.screen} contentContainerStyle={layoutStyles.content}>
+      <View style={styles.group}>
+        <Text style={textStyles.label}>여행방</Text>
+        {tripsState === null ? (
+          <ActivityIndicator accessibilityLabel="여행방 불러오는 중" color={colors.primary} />
+        ) : 'error' in tripsState ? (
+          <View style={styles.group}>
+            <Notice accessibilityRole="alert">{tripsState.error}</Notice>
+            <Button
+              title="다시 시도"
+              variant="secondary"
+              onPress={() => {
+                setTripsState(null);
+                setTripsAttempt(tripsAttempt + 1);
+              }}
+            />
+          </View>
+        ) : (
+          <View style={layoutStyles.chips} accessibilityRole="radiogroup">
+            {tripsState.trips.map((trip) => {
+              const selected = trip.trip_id === tripId;
+              return (
+                <Chip
+                  key={trip.trip_id}
+                  label={trip.name}
+                  selected={selected}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  onPress={() => changeDraft({ tripId: trip.trip_id })}
+                />
+              );
+            })}
+          </View>
+        )}
+      </View>
 
       <View style={styles.tabs} accessibilityRole="tablist">
         {MODES.map((item) => {
@@ -471,7 +476,7 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           );
         })}
       </View>
-      <TextInput
+      <TextField
         accessibilityLabel={current.label}
         placeholder={current.placeholder}
         value={input}
@@ -481,28 +486,28 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
         autoCorrect={false}
         multiline
         keyboardType={mode === 'link' ? 'url' : 'default'}
-        style={styles.input}
+        invalid={editing !== undefined}
       />
       {mode === 'link' && sharedText ? (
         // 링크와 함께 받은 글은 저장할 때 단서로 같이 보낸다(D42). 보내기 전에 보고 지울 수 있게 한다.
-        <View style={styles.card}>
-          <Text style={styles.label}>함께 받은 글</Text>
-          <Text style={styles.hint} numberOfLines={3}>
+        <Card>
+          <Text style={textStyles.label}>함께 받은 글</Text>
+          <Text style={textStyles.secondary} numberOfLines={3}>
             {sharedText}
           </Text>
-          <Button title="함께 받은 글 지우기" onPress={() => changeDraft({ sharedText: null })} />
-        </View>
+          <Button
+            title="함께 받은 글 지우기"
+            variant="ghost"
+            onPress={() => changeDraft({ sharedText: null })}
+          />
+        </Card>
       ) : null}
       {draft.noLink ? (
-        <Text accessibilityRole="alert" style={styles.hint}>
+        <Notice tone="info" accessibilityRole="alert">
           링크를 찾지 못했어요. 장소명으로 검색할게요.
-        </Text>
+        </Notice>
       ) : null}
-      {editing ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {rejectionGuidance(editing)}
-        </Text>
-      ) : null}
+      {editing ? <Notice accessibilityRole="alert">{rejectionGuidance(editing)}</Notice> : null}
       <Button
         title={draft.fromShareMenu ? '장소 확인' : '저장'}
         onPress={save}
@@ -511,30 +516,32 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
       {editing ? (
         <Button
           title="수정 취소"
+          variant="ghost"
           onPress={() => changeDraft({ editing: undefined, input: '', sharedText: null })}
         />
       ) : null}
 
       {refreshError ? (
-        <View>
-          <Text accessibilityRole="alert">{refreshError}</Text>
-          <Button title="공유 상태 다시 불러오기" onPress={refreshShares} />
+        <View style={styles.group}>
+          <Notice accessibilityRole="alert">{refreshError}</Notice>
+          <Button title="공유 상태 다시 불러오기" variant="secondary" onPress={refreshShares} />
         </View>
       ) : null}
       {Object.entries(savedByRequest).map(([requestId, saved]) => {
         // 클로저 안에서도 null이 아님을 유지하도록 지역 상수로 받는다.
         const candidateId = saved.candidate_id;
         return (
-          <View key={requestId} style={styles.card} accessibilityLiveRegion="polite">
+          <Card key={requestId} accessibilityLiveRegion="polite">
             {saved.status === 'CONFIRMED' && candidateId !== null ? (
               // 이미 후보가 된 링크를 다시 공유했다. 확정된 항목은 다시 해석하지 않고 후보 상세로 안내한다(D22).
               <>
-                <Text style={styles.cardTitle}>이미 후보에 있어요</Text>
-                <Text style={styles.hint} numberOfLines={1}>
+                <Text style={textStyles.subheading}>이미 후보에 있어요</Text>
+                <Text style={textStyles.secondary} numberOfLines={1}>
                   {saved.source_url ?? saved.shared_text}
                 </Text>
                 <Button
                   title="후보 보기"
+                  variant="secondary"
                   onPress={() =>
                     router.push({
                       pathname: '/candidates/[candidateId]',
@@ -546,15 +553,15 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
             ) : saved.status === 'DISCARDED' ? (
               // 버린 항목은 해석·확정할 수 없다(api.md 8.1). 장소 확인하기를 두지 않는다.
               <>
-                <Text style={styles.cardTitle}>버린 공유 항목이에요</Text>
-                <Text style={styles.hint} numberOfLines={1}>
+                <Text style={textStyles.subheading}>버린 공유 항목이에요</Text>
+                <Text style={textStyles.secondary} numberOfLines={1}>
                   {saved.source_url ?? saved.shared_text}
                 </Text>
               </>
             ) : (
               <>
-                <Text style={styles.cardTitle}>저장했어요</Text>
-                <Text style={styles.hint} numberOfLines={1}>
+                <Text style={textStyles.subheading}>저장했어요</Text>
+                <Text style={textStyles.secondary} numberOfLines={1}>
                   {saved.source_url ?? saved.shared_text}
                 </Text>
                 <Button
@@ -564,53 +571,56 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
                 />
               </>
             )}
-          </View>
+          </Card>
         );
       })}
 
-      {storageMessage ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {storageMessage}
-        </Text>
-      ) : null}
+      {storageMessage ? <Notice accessibilityRole="alert">{storageMessage}</Notice> : null}
       {pending.length > 0 || storageMessage ? (
-        <View style={styles.card}>
+        <Card>
           {pending.length > 0 ? (
-            <Text style={styles.cardTitle}>연결되면 자동으로 저장할게요.</Text>
+            <Text style={textStyles.subheading}>연결되면 자동으로 저장할게요.</Text>
           ) : null}
           {pending.map((item) => (
-            <Text key={item.client_request_id} style={styles.hint} numberOfLines={1}>
+            <Text key={item.client_request_id} style={textStyles.secondary} numberOfLines={1}>
               {item.url ?? item.text}
             </Text>
           ))}
-          <Button title="다시 보내기" onPress={() => sync.current?.flush()} />
-        </View>
+          <Button title="다시 보내기" variant="secondary" onPress={() => sync.current?.flush()} />
+        </Card>
       ) : null}
       {unassigned.map((item) => {
         const label = item.url ?? item.text;
         const name = shortLabel(label ?? '');
         return (
-          <View key={item.client_request_id} style={styles.card}>
-            <Text style={styles.cardTitle}>여행방을 고르지 않은 공유</Text>
-            <Text style={styles.hint} numberOfLines={2}>
+          <Card key={item.client_request_id}>
+            <Text style={textStyles.subheading}>여행방을 고르지 않은 공유</Text>
+            <Text style={textStyles.secondary} numberOfLines={2}>
               {label}
             </Text>
-            <Button
-              title="이어서 쓰기"
-              accessibilityLabel={`${name} 이어서 쓰기`}
-              onPress={() => {
-                awaiting.current = null;
-                setDraft((current) => incomingDraft(item, current.tripId, item.client_request_id));
-              }}
-              disabled={input.length > 0 || editing !== undefined}
-            />
-            <Button
-              title="삭제"
-              color="#b3261e"
-              accessibilityLabel={`${name} 삭제`}
-              onPress={() => remove(item)}
-            />
-          </View>
+            <View style={layoutStyles.buttonRow}>
+              <Button
+                title="이어서 쓰기"
+                variant="secondary"
+                accessibilityLabel={`${name} 이어서 쓰기`}
+                onPress={() => {
+                  awaiting.current = null;
+                  setDraft((current) =>
+                    incomingDraft(item, current.tripId, item.client_request_id),
+                  );
+                }}
+                disabled={input.length > 0 || editing !== undefined}
+                style={layoutStyles.flex}
+              />
+              <Button
+                title="삭제"
+                variant="danger"
+                accessibilityLabel={`${name} 삭제`}
+                onPress={() => remove(item)}
+                style={layoutStyles.flex}
+              />
+            </View>
+          </Card>
         );
       })}
       {rejected
@@ -619,25 +629,30 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
           const label = item.url ?? item.text;
           const name = shortLabel(label ?? '');
           return (
-            <View key={item.client_request_id} style={styles.card}>
-              <Text style={styles.cardTitle}>{label}</Text>
-              <Text style={styles.error}>{rejectionGuidance(item)}</Text>
-              <Button
-                title="수정하기"
-                accessibilityLabel={`${name} 수정하기`}
-                onPress={() => {
-                  awaiting.current = null;
-                  setDraft(editDraft(item));
-                }}
-                disabled={input.length > 0 || editing !== undefined}
-              />
-              <Button
-                title="삭제"
-                color="#b3261e"
-                accessibilityLabel={`${name} 삭제`}
-                onPress={() => remove(item)}
-              />
-            </View>
+            <Card key={item.client_request_id}>
+              <Text style={textStyles.subheading}>{label}</Text>
+              <Text style={textStyles.fieldError}>{rejectionGuidance(item)}</Text>
+              <View style={layoutStyles.buttonRow}>
+                <Button
+                  title="수정하기"
+                  variant="secondary"
+                  accessibilityLabel={`${name} 수정하기`}
+                  onPress={() => {
+                    awaiting.current = null;
+                    setDraft(editDraft(item));
+                  }}
+                  disabled={input.length > 0 || editing !== undefined}
+                  style={layoutStyles.flex}
+                />
+                <Button
+                  title="삭제"
+                  variant="danger"
+                  accessibilityLabel={`${name} 삭제`}
+                  onPress={() => remove(item)}
+                  style={layoutStyles.flex}
+                />
+              </View>
+            </Card>
           );
         })}
     </ScrollView>
@@ -645,46 +660,24 @@ export function ShareForm({ initialTripId }: { initialTripId?: string }) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 12, padding: 20 },
-  intro: { gap: 4, paddingHorizontal: 20, paddingTop: 20 },
-  label: { fontSize: 15, fontWeight: '700', color: '#182a40' },
-  hint: { fontSize: 14, color: '#475b72' },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    minHeight: 44,
+  intro: { gap: spacing.xs, paddingHorizontal: spacing.xl, paddingTop: spacing.xl },
+  group: { gap: spacing.sm },
+  /** 링크·장소명 전환 탭. 바탕 위에 고른 탭만 흰 면으로 올린다. */
+  tabs: {
+    flexDirection: 'row',
+    padding: spacing.xs,
+    borderRadius: radius.md,
+    backgroundColor: colors.surfaceMuted,
+  },
+  tab: {
+    flex: 1,
+    minHeight: touchTarget,
+    alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 22,
-    backgroundColor: '#fff',
+    borderRadius: radius.sm,
   },
-  chipSelected: { borderColor: '#1456ad', backgroundColor: '#1456ad' },
-  chipLabel: { fontSize: 15, color: '#182a40' },
-  chipLabelSelected: { color: '#fff', fontWeight: '700' },
-  tabs: { flexDirection: 'row', marginTop: 8, borderRadius: 10, backgroundColor: '#e3e9f1' },
-  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  tabSelected: { backgroundColor: '#fff' },
-  tabLabel: { fontSize: 15, color: '#475b72' },
-  tabLabelSelected: { color: '#182a40', fontWeight: '700' },
-  input: {
-    minHeight: 48,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 10,
-    backgroundColor: '#fff',
-    fontSize: 16,
-  },
-  error: { fontSize: 14, color: '#b3261e' },
-  card: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
-  },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: '#182a40' },
+  tabSelected: { backgroundColor: colors.surface },
+  // 보조 글자색은 옅은 녹색 면에서 4.5:1에 못 미쳐 고르지 않은 탭도 기본 글자색을 쓴다.
+  tabLabel: { ...typography.body, color: colors.text },
+  tabLabelSelected: typography.bodyStrong,
 });
