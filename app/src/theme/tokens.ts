@@ -30,7 +30,10 @@ export const colors = {
   onPrimary: palette.white,
   /** 기본 글자. */
   text: palette.green,
-  /** 부제, 설명 글. 흰 면과 배경에서만 쓴다(옅은 녹색 면에서는 4.5:1에 못 미친다). */
+  /**
+   * 부제, 설명 글. 흰 면과 배경에서만 쓴다(옅은 녹색 면에서는 4.5:1에 못 미친다).
+   * 누를 수 없는 요소의 글자만 예외다. 비활성 요소는 WCAG 1.4.3의 대비 기준 대상이 아니다(D55).
+   */
   textSecondary: palette.grayGreen,
   /** 화면 배경. */
   background: palette.beige,

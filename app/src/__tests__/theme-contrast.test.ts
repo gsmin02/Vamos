@@ -45,8 +45,9 @@ describe('디자인 토큰의 색 대비', () => {
     expect(contrast(colors.borderStrong, colors.background)).toBeGreaterThanOrEqual(3);
   });
 
-  it('보조 글자색은 옅은 녹색 면에서 기준에 못 미쳐 그 위에는 쓰지 않는다', () => {
+  it('보조 글자색은 옅은 녹색 면에서 기준에 못 미쳐 비활성 요소에만 쓴다', () => {
     // 이 값이 4.5를 넘게 바뀌면 tokens.ts의 사용 제한 주석과 화면의 우회(기본 글자색 사용)를 걷어 낼 수 있다.
+    // 이 조합을 쓰는 곳은 누를 수 없는 주요 버튼과 읽기 전용 입력란뿐이다(비활성 요소는 1.4.3 대상이 아니다).
     expect(contrast(colors.textSecondary, colors.surfaceMuted)).toBeLessThan(4.5);
     expect(contrast(colors.textSecondary, colors.surfaceSelected)).toBeLessThan(4.5);
   });
