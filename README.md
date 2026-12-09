@@ -241,13 +241,15 @@ TEST_DATABASE_URL=postgresql+psycopg://vamos:vamos@localhost:5432/vamos uv run p
    ├─ src/
    │  ├─ app/                    # Expo Router 화면(S1~S10, 미확인 목록)
    │  ├─ api/, auth/             # API 클라이언트, 기기 토큰
+   │  ├─ theme/                  # 디자인 토큰(색·간격·글자), 글꼴, 헤더 모양
+   │  ├─ ui/                     # 화면이 함께 쓰는 버튼·카드·칩 등 공용 컴포넌트
    │  ├─ trips/, join/           # 여행방·초대 참여 화면 모듈
    │  ├─ share/, resolve/        # 공유 받기·임시 보관함, 장소 확인 화면 모듈
    │  ├─ candidate-list/         # 후보 목록 화면 모듈
    │  ├─ candidate-detail/       # 후보 상세·의사 표시 화면 모듈
    │  ├─ results/                # 결과·확정 목록 화면 모듈
    │  └─ __tests__/
-   └─ assets/
+   └─ assets/                    # 앱 아이콘·이미지, fonts/(Pretendard와 라이선스)
 ```
 
 화면별 경로 파일과 모듈 폴더는 [plan.md](docs/plan.md) 3.4에 있다.
