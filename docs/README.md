@@ -275,8 +275,8 @@ iOS 26.5 시뮬레이터 2대와 API 일행 2명으로 공유 메뉴를 뺀 4인
 
 ### X-03 후보 의견 `server`
 
-- [ ] 의견 작성·목록 — `POST·GET /v1/candidates/{candidate_id}/comments` (FR-019)
-- [ ] 예외: 본문 1~300자 (13.2 Comment)
+- [x] 의견 작성·목록 — `POST·GET /v1/candidates/{candidate_id}/comments` (FR-019)
+- [x] 예외: 본문 1~300자 (13.2 Comment)
 
 ### X-04 앱 AI로 다시 찾기·스크린샷 `app`
 
