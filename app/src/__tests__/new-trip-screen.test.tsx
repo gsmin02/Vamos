@@ -8,7 +8,7 @@ import {
 } from 'expo-router/testing-library';
 import { userEvent } from '@testing-library/react-native';
 import { Stack } from 'expo-router';
-import { Text } from 'react-native';
+import { Dimensions, StyleSheet, Text } from 'react-native';
 import { createTrip, getTrip, listRegions } from '@/api/endpoints';
 import { ApiError } from '@/api/errors';
 import type { CreateTripResponse } from '@/api/types';
@@ -430,5 +430,42 @@ describe('여행방 만들기', () => {
       '입력값을 확인해 주세요.',
     );
     expect(screen).toHavePathname('/trips/new');
+  });
+});
+
+describe('여행방 만들기의 날짜 입력 배치', () => {
+  const original = Dimensions.get('window');
+
+  afterEach(() => {
+    Dimensions.set({ window: original });
+  });
+
+  /** 입력란이 가로로 나란히 놓는 묶음 안에 있는지 본다. */
+  function isInRow(label: string): boolean {
+    for (let node = screen.getByLabelText(label).parent; node; node = node.parent) {
+      if (StyleSheet.flatten(node.props.style)?.flexDirection === 'row') return true;
+    }
+    return false;
+  }
+
+  it('기본 글자 크기에서는 시작일과 종료일을 한 줄에 둔다', async () => {
+    Dimensions.set({ window: { ...original, width: 402, fontScale: 1 } });
+
+    await openForm();
+
+    expect(isInRow('시작일 (선택)')).toBe(true);
+    expect(isInRow('종료일 (선택)')).toBe(true);
+  });
+
+  it.each([
+    ['글자를 크게 쓰는 기기', { width: 402, fontScale: 1.5 }],
+    ['폭이 좁은 기기', { width: 320, fontScale: 1 }],
+  ])('%s에서는 날짜가 잘리지 않게 두 칸을 세로로 쌓는다', async (_, window) => {
+    Dimensions.set({ window: { ...original, ...window } });
+
+    await openForm();
+
+    expect(isInRow('시작일 (선택)')).toBe(false);
+    expect(isInRow('종료일 (선택)')).toBe(false);
   });
 });

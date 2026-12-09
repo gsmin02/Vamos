@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type TextInputProps,
 } from 'react-native';
@@ -31,12 +32,21 @@ import {
 type RegionState = { regions: Region[] } | { error: string } | null;
 type RegionSelection = Region | 'custom' | null;
 
+/**
+ * 날짜 두 칸을 한 줄에 둘 수 있는 화면 폭(pt, 글자 배율 1 기준).
+ * 한 칸의 글자 영역은 폭 320pt에서 108pt이고 "YYYY-MM-DD"는 16pt 글자로 103pt다. 여유를 두어 360pt로 잡는다.
+ */
+const DATE_ROW_MIN_WIDTH = 360;
+
 export function CreateTripForm({
   onCreated,
 }: {
   /** 만든 여행방을 받는다. isCurrent()가 false면 요청한 뒤 화면을 떠났던 것이므로 화면을 바꾸지 않는다. */
   onCreated: (response: CreateTripResponse, isCurrent: () => boolean) => void | Promise<void>;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  // 글자를 크게 쓰거나 폭이 좁으면 한 칸에 YYYY-MM-DD가 다 들어가지 않는다. 그때는 두 칸을 세로로 쌓는다.
+  const stackDates = width / fontScale < DATE_ROW_MIN_WIDTH;
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -204,8 +214,8 @@ export function CreateTripForm({
         )}
       </View>
       {/* 날짜 두 칸은 한 줄에 나란히 둔다. 한 칸에 오류가 생겨도 다른 칸이 밀리지 않게 위쪽에 맞춘다. */}
-      <View style={styles.dates}>
-        <View style={layoutStyles.flex}>
+      <View style={stackDates ? styles.datesStacked : styles.dates}>
+        <View style={stackDates ? undefined : layoutStyles.flex}>
           <TripField
             label="시작일 (선택)"
             placeholder="YYYY-MM-DD"
@@ -215,7 +225,7 @@ export function CreateTripForm({
             editable={!submitting}
           />
         </View>
-        <View style={layoutStyles.flex}>
+        <View style={stackDates ? undefined : layoutStyles.flex}>
           <TripField
             label="종료일 (선택)"
             placeholder="YYYY-MM-DD"
@@ -294,4 +304,5 @@ const styles = StyleSheet.create({
   content: { gap: spacing.xl, padding: spacing.xl, paddingBottom: spacing.xxxl },
   field: { gap: spacing.sm },
   dates: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  datesStacked: { gap: spacing.xl },
 });
