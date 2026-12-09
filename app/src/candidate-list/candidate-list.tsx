@@ -2,7 +2,6 @@ import { Link, useIsFocused } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Button,
   FlatList,
   Pressable,
   ScrollView,
@@ -14,6 +13,15 @@ import {
 import { getTrip, listCandidates } from '@/api/endpoints';
 import { errorGuidance } from '@/api/error-guidance';
 import type { CandidateListOptions, CandidateSummary, Category, Trip } from '@/api/types';
+import { colors, spacing, touchTarget, typography, voteColors } from '@/theme/tokens';
+import { Badge } from '@/ui/badge';
+import { Button, buttonLabelStyles, buttonStyles } from '@/ui/button';
+import { Card, cardStyles } from '@/ui/card';
+import { Chip } from '@/ui/chip';
+import { EmptyState } from '@/ui/empty-state';
+import { Notice } from '@/ui/notice';
+import { layoutStyles, textStyles } from '@/ui/styles';
+import { VoteBar } from '@/ui/vote-bar';
 
 import { CATEGORIES, CATEGORY_LABELS, CHOICE_LABELS } from './labels';
 
@@ -88,43 +96,40 @@ export function CandidateList({ tripId }: { tripId: string }) {
     <FlatList
       data={current && 'candidates' in current ? current.candidates : []}
       keyExtractor={(candidate) => candidate.candidate_id}
-      style={styles.screen}
-      contentContainerStyle={styles.content}
+      style={layoutStyles.screen}
+      contentContainerStyle={layoutStyles.content}
       ListHeaderComponent={
         <View style={styles.header}>
           {trip ? <TripHeader trip={trip} /> : null}
           {error ? (
             <View style={styles.errorBox}>
-              <Text style={styles.error} accessibilityRole="alert">
-                {error}
-              </Text>
-              <Button title="다시 시도" onPress={retry} />
+              <Notice accessibilityRole="alert">{error}</Notice>
+              <Button title="다시 시도" variant="secondary" onPress={retry} />
             </View>
           ) : null}
+          {/* 범주 칩은 화면 양끝까지 흐르게 본문 여백만큼 밖으로 뺀다. */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             accessibilityRole="tablist"
+            style={styles.chipScroll}
             contentContainerStyle={styles.chips}
           >
             {[undefined, ...CATEGORIES].map((category) => {
               const label = category ? CATEGORY_LABELS[category] : '전체';
               const selected = query.category === category;
               return (
-                <Pressable
+                <Chip
                   key={label}
+                  label={label}
+                  selected={selected}
                   accessibilityRole="tab"
                   accessibilityLabel={label}
                   accessibilityState={{ selected }}
-                  style={[styles.chip, selected && styles.chipSelected]}
                   onPress={() => {
                     if (!selected) setQuery({ ...query, category });
                   }}
-                >
-                  <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>
-                    {label}
-                  </Text>
-                </Pressable>
+                />
               );
             })}
           </ScrollView>
@@ -153,13 +158,19 @@ export function CandidateList({ tripId }: { tripId: string }) {
       }
       ListEmptyComponent={
         current === null ? (
-          <ActivityIndicator accessibilityLabel="후보 불러오는 중" />
+          <ActivityIndicator
+            accessibilityLabel="후보 불러오는 중"
+            color={colors.primary}
+            style={styles.loading}
+          />
         ) : 'error' in current ? undefined : (
-          <Text style={styles.empty}>
-            {query.category
-              ? `${CATEGORY_LABELS[query.category]} 후보가 없어요.`
-              : '아직 후보가 없어요. 공유 추가로 장소를 담아 보세요.'}
-          </Text>
+          <EmptyState
+            title={
+              query.category
+                ? `${CATEGORY_LABELS[query.category]} 후보가 없어요.`
+                : '아직 후보가 없어요. 공유 추가로 장소를 담아 보세요.'
+            }
+          />
         )
       }
       renderItem={({ item }) => <CandidateCard candidate={item} />}
@@ -175,41 +186,47 @@ function TripHeader({ trip }: { trip: Trip }) {
   const params = { tripId: trip.trip_id };
 
   return (
-    <View style={styles.tripCard}>
-      <Text style={styles.tripName} accessibilityRole="header">
-        {trip.name}
-      </Text>
-      <Text style={styles.details}>{details}</Text>
-      <View style={styles.links}>
-        <Link href={{ pathname: '/share', params }} asChild>
-          <Pressable style={styles.primaryLink}>
-            <Text style={styles.primaryLabel}>공유 추가</Text>
-          </Pressable>
-        </Link>
+    <Card style={styles.tripCard}>
+      <View style={styles.tripHeading}>
+        <Text style={textStyles.title} accessibilityRole="header">
+          {trip.name}
+        </Text>
+        <Text style={textStyles.secondary}>{details}</Text>
+      </View>
+      {/* 이 화면의 주요 행동은 공유 추가 하나다. 나머지 이동은 아래 줄에 같은 크기로 나눈다. */}
+      <Link href={{ pathname: '/share', params }} asChild>
+        <Pressable style={buttonStyles.primary}>
+          <Text style={buttonLabelStyles.primary}>공유 추가</Text>
+        </Pressable>
+      </Link>
+      <View style={styles.nav}>
         <Link href={{ pathname: '/trips/[tripId]/unresolved', params }} asChild>
-          <Pressable style={styles.link}>
-            <Text style={styles.linkLabel}>미확인 {trip.unresolved_count}</Text>
+          <Pressable style={styles.navLink}>
+            {/* 확인할 항목이 있을 때만 주의 색으로 알린다. */}
+            <Text style={trip.unresolved_count > 0 ? styles.navLabelAccent : styles.navLabel}>
+              미확인 {trip.unresolved_count}
+            </Text>
           </Pressable>
         </Link>
         <Link href={{ pathname: '/trips/[tripId]/results', params }} asChild>
-          <Pressable style={styles.link}>
-            <Text style={styles.linkLabel}>결과 보기</Text>
+          <Pressable style={styles.navLink}>
+            <Text style={styles.navLabel}>결과 보기</Text>
           </Pressable>
         </Link>
         <Link href={{ pathname: '/trips/[tripId]/decisions', params }} asChild>
-          <Pressable style={styles.link}>
-            <Text style={styles.linkLabel}>확정 목록</Text>
+          <Pressable style={styles.navLink}>
+            <Text style={styles.navLabel}>확정 목록</Text>
           </Pressable>
         </Link>
         {trip.my_role === 'HOST' ? (
           <Link href={{ pathname: '/trips/[tripId]/invite', params }} asChild>
-            <Pressable style={styles.link}>
-              <Text style={styles.linkLabel}>초대 공유</Text>
+            <Pressable style={styles.navLink}>
+              <Text style={styles.navLabel}>초대 공유</Text>
             </Pressable>
           </Link>
         ) : null}
       </View>
-    </View>
+    </Card>
   );
 }
 
@@ -225,19 +242,33 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
       }}
       asChild
     >
-      <Pressable accessibilityRole="link" style={styles.card}>
+      <Pressable accessibilityRole="link" style={cardStyles.card}>
         <View style={styles.cardHeading}>
           <Text style={styles.name}>{place.name}</Text>
-          {candidate.status === 'CONFIRMED' ? <Text style={styles.badge}>확정</Text> : null}
+          {candidate.status === 'CONFIRMED' ? <Badge label="확정" /> : null}
         </View>
-        {address ? <Text style={styles.details}>{address}</Text> : null}
-        <Text style={styles.details}>
+        {address ? <Text style={textStyles.secondary}>{address}</Text> : null}
+        <Text style={textStyles.caption}>
           {candidate.categories.map((category) => CATEGORY_LABELS[category]).join(' · ')}
         </Text>
-        <Text style={styles.votes}>
-          {`가고 싶어요 ${votes.want} · 상관없어요 ${votes.neutral} · 어려워요 ${votes.hard} · 미투표 ${votes.not_voted}`}
-        </Text>
-        <Text style={styles.details}>
+        <View style={styles.votes}>
+          <VoteBar
+            want={votes.want}
+            neutral={votes.neutral}
+            hard={votes.hard}
+            notVoted={votes.not_voted}
+          />
+          {/* 한 문장으로 읽히도록 글자 하나에 두고, 의사 종류만 막대와 같은 색으로 나눈다. */}
+          <Text style={styles.voteCounts}>
+            <Text style={styles.voteWant}>{`가고 싶어요 ${votes.want}`}</Text>
+            {' · '}
+            <Text style={styles.voteNeutral}>{`상관없어요 ${votes.neutral}`}</Text>
+            {' · '}
+            <Text style={styles.voteHard}>{`어려워요 ${votes.hard}`}</Text>
+            {` · 미투표 ${votes.not_voted}`}
+          </Text>
+        </View>
+        <Text style={textStyles.caption}>
           {`내 의사: ${myVote ? CHOICE_LABELS[myVote.choice] : '아직 표시하지 않았어요'}`}
         </Text>
       </Pressable>
@@ -246,68 +277,35 @@ function CandidateCard({ candidate }: { candidate: CandidateSummary }) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f3f6fa' },
-  content: { gap: 12, padding: 20 },
-  header: { gap: 12 },
-  tripCard: {
-    gap: 8,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
+  header: { gap: spacing.md },
+  loading: { paddingVertical: spacing.xxxl },
+  tripCard: { gap: spacing.md },
+  tripHeading: { gap: spacing.xs },
+  nav: {
+    flexDirection: 'row',
+    marginBottom: -spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
-  tripName: { fontSize: 20, fontWeight: '700', color: '#182a40' },
-  links: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  primaryLink: {
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: '#1456ad',
+  navLink: { flex: 1, minHeight: touchTarget, alignItems: 'center', justifyContent: 'center' },
+  navLabel: { ...typography.captionStrong, color: colors.primary },
+  navLabelAccent: { ...typography.captionStrong, color: colors.accentText },
+  errorBox: { gap: spacing.sm },
+  chipScroll: { marginHorizontal: -spacing.xl },
+  chips: { gap: spacing.sm, paddingHorizontal: spacing.xl },
+  sorts: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.xs },
+  sort: { justifyContent: 'center', minHeight: touchTarget, paddingHorizontal: spacing.sm },
+  sortLabel: { ...typography.caption, color: colors.textSecondary },
+  sortLabelSelected: {
+    ...typography.captionStrong,
+    color: colors.text,
+    textDecorationLine: 'underline',
   },
-  primaryLabel: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  link: { justifyContent: 'center', minHeight: 44, paddingHorizontal: 8 },
-  linkLabel: { color: '#1456ad', fontSize: 15, fontWeight: '600' },
-  errorBox: { gap: 8 },
-  error: { color: '#9d241f' },
-  chips: { gap: 8 },
-  chip: {
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 22,
-    backgroundColor: '#fff',
-  },
-  chipSelected: { borderColor: '#1456ad', backgroundColor: '#1456ad' },
-  chipLabel: { color: '#475b72', fontSize: 15 },
-  chipLabelSelected: { color: '#fff', fontWeight: '700' },
-  sorts: { flexDirection: 'row', justifyContent: 'flex-end', gap: 4 },
-  sort: { justifyContent: 'center', minHeight: 44, paddingHorizontal: 8 },
-  sortLabel: { color: '#475b72', fontSize: 14 },
-  sortLabelSelected: { color: '#182a40', fontWeight: '700' },
-  card: {
-    gap: 6,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#dce4ee',
-    borderRadius: 12,
-    backgroundColor: '#fff',
-  },
-  cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  name: { flex: 1, fontSize: 17, fontWeight: '700', color: '#182a40' },
-  details: { fontSize: 14, color: '#475b72' },
-  votes: { fontSize: 14, color: '#182a40' },
-  badge: {
-    overflow: 'hidden',
-    borderRadius: 8,
-    backgroundColor: '#dff3e4',
-    color: '#1d5b2c',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    fontWeight: '600',
-  },
-  empty: { color: '#475b72', textAlign: 'center', paddingVertical: 24 },
+  cardHeading: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  name: { ...textStyles.heading, flex: 1 },
+  votes: { gap: spacing.sm, paddingTop: spacing.xs },
+  voteCounts: { ...typography.caption, color: voteColors.notVoted.text },
+  voteWant: { ...typography.captionStrong, color: voteColors.want.text },
+  voteNeutral: { color: voteColors.neutral.text },
+  voteHard: { ...typography.captionStrong, color: voteColors.hard.text },
 });
